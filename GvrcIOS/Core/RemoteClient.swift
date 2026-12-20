@@ -1,0 +1,326 @@
+import Foundation
+import CryptoKit
+
+struct RemoteConfig {
+    let host: String
+    var port: UInt16 = Limits.defaultControlPort
+    var mediaPort: UInt16 = Limits.defaultMediaPort
+    let password: String
+    var clientName: String = "GVRC-iOS"
+    var fps: Int = 30
+    var kbps: Int = 4000
+    var setVideo: Bool = true
+}
+
+/// 与 Gvrc.Host 的完整会话：TCP 控制通道 + UDP 媒体通道。
+/// 握手：Hello -> Challenge(16B nonce) -> Auth(HMAC-SHA256(password, nonce)) -> AuthResult(HostInfo)。
+final class RemoteClient {
+    struct Listener {
+        var onConnected: (HostInfo) -> Void = { _ in }
+        var onGap: () -> Void = {}
+        var onAccessUnit: ([UInt8], Bool) -> Void = { _, _ in }
+        var onDisconnected: (String) -> Void = { _ in }
+        var onStatsChanged: () -> Void = {}
+    }
+
+    struct Snapshot {
+        var info: HostInfo?
+        var rttMs = 0
+        var hostFps = 0
+        var hostKbps: UInt32 = 0
+        var hostViewers = 0
+        var rxFps = 0
+        var rxKbps: Float = 0
+        var auCount: UInt64 = 0
+        var auLost: UInt64 = 0
+        var keyframeCount: UInt64 = 0
+        var mediaPathOk = false
+        var connected = false
+    }
+
+    private let cfg: RemoteConfig
+    private let listener: Listener
+
+    private let statsLock = NSLock()
+    private var _info: HostInfo?
+    private var _rttMs = 0
+    private var _hostFps = 0
+    private var _hostKbps: UInt32 = 0
+    private var _hostViewers = 0
+    private var _rxFps = 0
+    private var _rxKbps: Float = 0
+    private var _auCount: UInt64 = 0
+    private var _auLost: UInt64 = 0
+    private var _keyframeCount: UInt64 = 0
+    private var _mediaPathOk = false
+    private var _connected = false
+    private var rxBytesTotal: UInt64 = 0
+
+    private var tcp: TcpConnection?
+    private var udp: UdpSocket?
+    private var sessionId: UInt32 = 0
+    private let writerQueue = DispatchQueue(label: "gvrc.writer")
+
+    private let closedLock = NSLock()
+    private var closedFlag = false
+
+    private let notifyLock = NSLock()
+    private var disconnectNotified = false
+
+    private let kfLock = NSLock()
+    private var lastKfRequest: UInt64 = 0
+
+    init(config: RemoteConfig, listener: Listener) {
+        self.cfg = config
+        self.listener = listener
+    }
+
+    private var isClosed: Bool {
+        closedLock.lock()
+        defer { closedLock.unlock() }
+        return closedFlag
+    }
+
+    static func nowMs() -> UInt64 {
+        DispatchTime.now().uptimeNanoseconds / 1_000_000
+    }
+
+    func snapshot() -> Snapshot {
+        statsLock.lock()
+        defer { statsLock.unlock() }
+        return Snapshot(
+            info: _info,
+            rttMs: _rttMs,
+            hostFps: _hostFps,
+            hostKbps: _hostKbps,
+            hostViewers: _hostViewers,
+            rxFps: _rxFps,
+            rxKbps: _rxKbps,
+            auCount: _auCount,
+            auLost: _auLost,
+            keyframeCount: _keyframeCount,
+            mediaPathOk: _mediaPathOk,
+            connected: _connected
+        )
+    }
+
+    /// 阻塞完成握手并启动收发线程；失败抛异常（消息可直接展示）。在后台线程调用。
+    func connect() throws {
+        let conn = try TcpConnection(host: cfg.host, port: cfg.port, timeout: 6.0)
+        tcp = conn
+        let deadline = Date().addingTimeInterval(8.0)
+
+        try conn.write(Data(Wire.frameBytes(type: MsgType.hello.rawValue, body: Msg.hello(clientName: cfg.clientName))))
+        guard let chal = try Wire.readFrame(conn, deadline: deadline) else {
+            throw GvrcError.connect("主机未响应握手")
+        }
+        guard chal.type == MsgType.challenge.rawValue, chal.body.count == Limits.nonceSize else {
+            throw GvrcError.connect("握手协议错误")
+        }
+        let key = SymmetricKey(data: Data(cfg.password.utf8))
+        let mac = Array(HMAC<SHA256>.authenticationCode(for: Data(chal.body), using: key))
+        try conn.write(Data(Wire.frameBytes(type: MsgType.auth.rawValue, body: mac)))
+
+        guard let res = try Wire.readFrame(conn, deadline: deadline) else {
+            throw GvrcError.connect("主机未返回鉴权结果")
+        }
+        guard res.type == MsgType.authResult.rawValue else {
+            throw GvrcError.connect("鉴权协议错误")
+        }
+        let ar = try Msg.parseAuthResult(res.body)
+        guard ar.ok, let inf = ar.info else {
+            throw GvrcError.auth("鉴权失败：\(ar.message)")
+        }
+
+        statsLock.lock()
+        _info = inf
+        statsLock.unlock()
+        sessionId = inf.sessionId
+
+        if cfg.setVideo {
+            try conn.write(Data(Wire.frameBytes(type: MsgType.setVideo.rawValue, body: Msg.setVideo(fps: cfg.fps, kbps: cfg.kbps))))
+        }
+
+        let media = try UdpSocket(broadcast: false)
+        udp = media
+        let bind = MediaPacket.encodeBind(sessionId: inf.sessionId)
+        for _ in 0..<3 {
+            media.send(bind, to: cfg.host, port: cfg.mediaPort)
+        }
+
+        statsLock.lock()
+        _connected = true
+        statsLock.unlock()
+
+        listener.onConnected(inf)
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in self?.controlLoop() }
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in self?.udpLoop() }
+        DispatchQueue.global(qos: .utility).async { [weak self] in self?.statsLoop() }
+    }
+
+    private func controlLoop() {
+        guard let conn = tcp else { return }
+        while !isClosed {
+            let frame: Frame?
+            do {
+                frame = try Wire.readFrame(conn, deadline: nil)
+            } catch {
+                break
+            }
+            guard let f = frame else { break }
+            switch f.type {
+            case MsgType.pong.rawValue:
+                let ts = (try? Msg.parsePingPong(f.body)) ?? 0
+                let now = UInt32(truncatingIfNeeded: RemoteClient.nowMs())
+                let diff = Int32(bitPattern: now &- ts)
+                statsLock.lock()
+                _rttMs = max(0, Int(diff))
+                statsLock.unlock()
+            case MsgType.hostStats.rawValue:
+                if let st = try? Msg.parseHostStats(f.body) {
+                    statsLock.lock()
+                    _hostFps = Int(st.fps)
+                    _hostKbps = st.kbps
+                    _hostViewers = Int(st.viewers)
+                    statsLock.unlock()
+                }
+            case MsgType.clipboard.rawValue:
+                break
+            case MsgType.disconnect.rawValue:
+                notifyDisconnected()
+                return
+            default:
+                break
+            }
+        }
+        if !isClosed {
+            notifyDisconnected()
+        }
+    }
+
+    private func udpLoop() {
+        guard let media = udp else { return }
+        let bind = MediaPacket.encodeBind(sessionId: sessionId)
+        var asm = FrameAssembler()
+        var lastBind = RemoteClient.nowMs()
+        while !isClosed {
+            if let (data, _) = media.receive(timeoutMs: 200) {
+                if MediaPacket.isBindAck(data) {
+                    statsLock.lock()
+                    _mediaPathOk = true
+                    statsLock.unlock()
+                } else {
+                    let (au, gap) = asm.onPacket(data)
+                    if gap {
+                        statsLock.lock()
+                        _auLost += 1
+                        statsLock.unlock()
+                        listener.onGap()
+                    }
+                    if let au = au {
+                        statsLock.lock()
+                        _auCount += 1
+                        rxBytesTotal += UInt64(au.data.count)
+                        if au.keyframe { _keyframeCount += 1 }
+                        statsLock.unlock()
+                        listener.onAccessUnit(au.data, au.keyframe)
+                    }
+                }
+            }
+            let now = RemoteClient.nowMs()
+            if now &- lastBind > 2000 {
+                lastBind = now
+                media.send(bind, to: cfg.host, port: cfg.mediaPort)
+            }
+        }
+    }
+
+    private func statsLoop() {
+        var lastCount: UInt64 = 0
+        var lastBytes: UInt64 = 0
+        var lastTime = RemoteClient.nowMs()
+        while !isClosed {
+            usleep(1_000_000)
+            if isClosed { break }
+            let now = RemoteClient.nowMs()
+            let dt = max(now &- lastTime, 1)
+            statsLock.lock()
+            let c = _auCount
+            let b = rxBytesTotal
+            _rxFps = Int((c &- lastCount) &* 1000 / dt)
+            _rxKbps = Float(Double(b &- lastBytes) * 8.0 / Double(dt))
+            statsLock.unlock()
+            lastCount = c
+            lastBytes = b
+            lastTime = now
+            sendFrame(type: MsgType.ping.rawValue, body: Msg.pingPong(ts: UInt32(truncatingIfNeeded: now)))
+            listener.onStatsChanged()
+        }
+    }
+
+    private func sendFrame(type: UInt8, body: [UInt8]) {
+        if isClosed { return }
+        let data = Data(Wire.frameBytes(type: type, body: body))
+        writerQueue.async { [weak self] in
+            guard let self = self, !self.isClosed, let conn = self.tcp else { return }
+            try? conn.write(data)
+        }
+    }
+
+    func sendMouse(nx: Float, ny: Float, buttons: UInt8, wheel: Int16 = 0) {
+        let x = min(max(nx, 0), 1)
+        let y = min(max(ny, 0), 1)
+        sendFrame(type: MsgType.mouse.rawValue, body: Msg.mouse(nx: x, ny: y, buttons: buttons & 7, wheel: wheel))
+    }
+
+    func sendKey(vk: UInt16, scan: UInt16, flags: UInt8) {
+        sendFrame(type: MsgType.key.rawValue, body: Msg.key(vk: vk, scan: scan, flags: flags))
+    }
+
+    func requestKeyframe() {
+        let now = RemoteClient.nowMs()
+        kfLock.lock()
+        if now &- lastKfRequest < 500 {
+            kfLock.unlock()
+            return
+        }
+        lastKfRequest = now
+        kfLock.unlock()
+        sendFrame(type: MsgType.requestKeyframe.rawValue, body: [])
+    }
+
+    private func notifyDisconnected() {
+        notifyLock.lock()
+        if disconnectNotified || isClosed {
+            notifyLock.unlock()
+            return
+        }
+        disconnectNotified = true
+        notifyLock.unlock()
+        statsLock.lock()
+        _connected = false
+        statsLock.unlock()
+        listener.onDisconnected("与主机的连接已断开")
+    }
+
+    /// 主动关闭（不会触发 onDisconnected）。
+    func close() {
+        closedLock.lock()
+        if closedFlag {
+            closedLock.unlock()
+            return
+        }
+        closedFlag = true
+        closedLock.unlock()
+        statsLock.lock()
+        _connected = false
+        statsLock.unlock()
+        if let conn = tcp {
+            let disc = Data(Wire.frameBytes(type: MsgType.disconnect.rawValue, body: []))
+            try? conn.write(disc)
+            conn.close()
+        }
+        udp?.close()
+    }
+}

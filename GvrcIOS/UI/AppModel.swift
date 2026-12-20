@@ -1,0 +1,308 @@
+import Foundation
+import Combine
+import UIKit
+
+struct SessionRequest: Identifiable {
+    let id = UUID()
+    let cfg: RemoteConfig
+    let displayName: String
+    let deviceId: String
+}
+
+struct DlgField: Identifiable {
+    let id = UUID()
+    let key: String
+    let label: String
+    let placeholder: String
+    var initial: String = ""
+    var numeric: Bool = false
+}
+
+struct InputDialogState: Identifiable {
+    let id = UUID()
+    let title: String
+    let subtitle: String?
+    let fields: [DlgField]
+    let confirmText: String
+    /// 返回 nil 表示校验通过（关闭弹窗），返回字符串表示错误提示。
+    let onConfirm: ([String: String]) -> String?
+}
+
+struct ConfirmDialogState: Identifiable {
+    let id = UUID()
+    let title: String
+    let message: String
+    let confirmText: String
+    let onConfirm: () -> Void
+}
+
+struct InfoDialogState: Identifiable {
+    let id = UUID()
+    let title: String
+    let message: String
+}
+
+/// 主界面状态与动作（全部在主线程使用）。
+final class AppModel: ObservableObject {
+    @Published var page = "devices"
+    @Published var devices: [DiscoveredDevice] = []
+    @Published var scanning = false
+    @Published var lastScanAt: Date?
+    @Published var connecting = false
+    @Published var favorites: [FavoriteDevice] = []
+    @Published var recent: [RecentDevice] = []
+    @Published var quality = "balanced"
+    @Published var toast: String?
+    @Published var session: SessionRequest?
+    @Published var inputDialog: InputDialogState?
+    @Published var confirmDialog: ConfirmDialogState?
+    @Published var infoDialog: InfoDialogState?
+
+    private var toastWork: DispatchWorkItem?
+
+    init() {
+        favorites = Prefs.loadFavorites()
+        recent = Prefs.loadRecent()
+        quality = Prefs.loadQuality()
+    }
+
+    // MARK: - Toast
+
+    func showToast(_ text: String) {
+        toast = text
+        toastWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            self?.toast = nil
+        }
+        toastWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.6, execute: work)
+    }
+
+    // MARK: - 扫描
+
+    func scan() {
+        if scanning { return }
+        scanning = true
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let list = Discovery.scan(windowMs: 1200)
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.devices = list
+                self.lastScanAt = Date()
+                self.scanning = false
+            }
+        }
+    }
+
+    // MARK: - 连接
+
+    private func parseEndpoint(_ s: String) -> (String?, UInt16) {
+        if DeviceIds.isValid(s) { return (nil, Limits.defaultControlPort) }
+        if DeviceIds.isIPv4Literal(s) { return (s, Limits.defaultControlPort) }
+        if let i = s.firstIndex(of: ":") {
+            let ip = String(s[..<i])
+            let pStr = String(s[s.index(after: i)...])
+            if DeviceIds.isIPv4Literal(ip), let p = UInt16(pStr), p > 0 {
+                return (ip, p)
+            }
+        }
+        return (nil, Limits.defaultControlPort)
+    }
+
+    func startSession(host: String, port: UInt16, mediaPort: UInt16, name: String, idForRecent: String, code: String) {
+        let preset = QualityPresets.byKey(quality)
+        let cfg = RemoteConfig(
+            host: host,
+            port: port,
+            mediaPort: mediaPort,
+            password: code,
+            clientName: "GVRC-iOS-" + UIDevice.current.model.replacingOccurrences(of: " ", with: ""),
+            fps: preset.fps,
+            kbps: preset.kbps
+        )
+        pushRecent(name: name, id: idForRecent)
+        session = SessionRequest(cfg: cfg, displayName: name.isEmpty ? idForRecent : name, deviceId: idForRecent)
+    }
+
+    func connectByTarget(_ targetRaw: String, code: String, known: DiscoveredDevice? = nil) {
+        let target = targetRaw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let pwd = code.trimmingCharacters(in: .whitespacesAndNewlines)
+        if pwd.isEmpty {
+            showToast("请输入验证码")
+            return
+        }
+        let (ip, port) = parseEndpoint(target)
+        if let ip = ip {
+            startSession(host: ip, port: port, mediaPort: Limits.defaultMediaPort, name: ip, idForRecent: target, code: pwd)
+            return
+        }
+        let id = DeviceIds.normalize(target)
+        if id.count != 9 {
+            showToast("设备 ID 应为 9 位数字，或填写被控端 IP 地址")
+            return
+        }
+        if let d = known ?? devices.first(where: { $0.announce.deviceId == id }) {
+            startSession(
+                host: d.address,
+                port: d.announce.controlPort,
+                mediaPort: d.announce.mediaPort,
+                name: d.announce.name,
+                idForRecent: id,
+                code: pwd
+            )
+            return
+        }
+        if connecting { return }
+        connecting = true
+        showToast("正在局域网内查找设备 \(DeviceIds.format(id)) …")
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let found = Discovery.resolve(deviceId: id, windowMs: 1200, attempts: 2)
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.connecting = false
+                if let found = found {
+                    self.startSession(
+                        host: found.address,
+                        port: found.announce.controlPort,
+                        mediaPort: found.announce.mediaPort,
+                        name: found.announce.name,
+                        idForRecent: id,
+                        code: pwd
+                    )
+                } else {
+                    self.showToast("设备 ID 不存在或不在线，请确认被控端已启动并在同一局域网")
+                }
+            }
+        }
+    }
+
+    func askCode(title: String, subtitle: String?, onSubmit: @escaping (String) -> Void) {
+        inputDialog = InputDialogState(
+            title: title,
+            subtitle: subtitle,
+            fields: [DlgField(key: "code", label: "验证码", placeholder: "请输入 6 位验证码", numeric: true)],
+            confirmText: "连接"
+        ) { [weak self] vals in
+            let code = (vals["code"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if code.isEmpty { return "请输入验证码" }
+            onSubmit(code)
+            return nil
+        }
+    }
+
+    func openManualConnect() {
+        inputDialog = InputDialogState(
+            title: "手动连接",
+            subtitle: "输入被控电脑的局域网 IP 地址与验证码（默认端口 21116 / 21117）。",
+            fields: [
+                DlgField(key: "ip", label: "IP 地址", placeholder: "例如 192.168.0.100"),
+                DlgField(key: "code", label: "验证码", placeholder: "6 位验证码", numeric: true)
+            ],
+            confirmText: "连接"
+        ) { [weak self] vals in
+            let ip = (vals["ip"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let code = (vals["code"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !DeviceIds.isIPv4Literal(ip) { return "请输入正确的 IPv4 地址" }
+            if code.isEmpty { return "请输入验证码" }
+            self?.connectByTarget(ip, code: code)
+            return nil
+        }
+    }
+
+    // MARK: - 最近连接
+
+    func pushRecent(name: String, id: String) {
+        recent.removeAll(where: { $0.deviceId == id })
+        let rec = RecentDevice(name: name, deviceId: id, timeUnix: Int64(Date().timeIntervalSince1970))
+        recent.insert(rec, at: 0)
+        while recent.count > 8 {
+            recent.removeLast()
+        }
+        Prefs.saveRecent(recent)
+    }
+
+    func clearRecent() {
+        recent.removeAll()
+        Prefs.saveRecent(recent)
+    }
+
+    // MARK: - 收藏
+
+    func editFavorite(index: Int, initial: FavoriteDevice?) {
+        let isAdd = index < 0
+        inputDialog = InputDialogState(
+            title: isAdd ? "添加收藏设备" : "编辑收藏设备",
+            subtitle: "保存后可在「收藏」页一键连接；验证码可留空，连接时再输入。",
+            fields: [
+                DlgField(key: "name", label: "备注名称", placeholder: "例如 书房电脑", initial: initial?.name ?? ""),
+                DlgField(key: "id", label: "设备 ID / IP 地址", placeholder: "9 位设备 ID 或局域网 IP", initial: initial?.deviceId ?? ""),
+                DlgField(key: "password", label: "验证码（可选）", placeholder: "6 位验证码", initial: initial?.password ?? "", numeric: true)
+            ],
+            confirmText: "保存"
+        ) { [weak self] vals in
+            guard let self = self else { return nil }
+            let name = (vals["name"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let rawId = (vals["id"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let pwd = (vals["password"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if name.isEmpty { return "请填写备注名称" }
+            let id: String
+            if DeviceIds.isValid(rawId) {
+                id = DeviceIds.normalize(rawId)
+            } else if DeviceIds.isIPv4Literal(rawId) {
+                id = rawId
+            } else {
+                return "设备 ID 应为 9 位数字，或局域网 IP 地址"
+            }
+            let fav = FavoriteDevice(name: name, deviceId: id, password: pwd)
+            if isAdd {
+                self.favorites.append(fav)
+            } else if index < self.favorites.count {
+                self.favorites[index] = fav
+            }
+            Prefs.saveFavorites(self.favorites)
+            self.showToast(isAdd ? "已收藏设备：\(name)" : "已保存修改")
+            return nil
+        }
+    }
+
+    func confirmDeleteFavorite(index: Int) {
+        guard index >= 0 && index < favorites.count else { return }
+        let fav = favorites[index]
+        confirmDialog = ConfirmDialogState(
+            title: "删除收藏设备",
+            message: "确定删除「\(fav.name)」吗？删除后需要重新输入设备 ID 才能连接。",
+            confirmText: "删除"
+        ) { [weak self] in
+            guard let self = self else { return }
+            if index < self.favorites.count {
+                self.favorites.remove(at: index)
+                Prefs.saveFavorites(self.favorites)
+            }
+            self.showToast("已删除收藏")
+        }
+    }
+
+    func connectFavorite(_ fav: FavoriteDevice) {
+        if !fav.password.isEmpty {
+            connectByTarget(fav.deviceId, code: fav.password)
+        } else {
+            askCode(title: "连接到 \(fav.name)", subtitle: "该收藏未保存验证码，请输入对方当前显示的 6 位验证码。") { [weak self] code in
+                self?.connectByTarget(fav.deviceId, code: code)
+            }
+        }
+    }
+
+    // MARK: - 画质 / 帮助
+
+    func setQuality(_ key: String) {
+        quality = key
+        Prefs.saveQuality(key)
+    }
+
+    func showHelp() {
+        infoDialog = InfoDialogState(
+            title: "如何获取 ID 和验证码？",
+            message: "1. 在需要被控制的电脑上启动 GVRC 被控端（scripts\\run-host.cmd），或打开 GVRC 主控端在「开始协助」页点击「允许控制本机」。\n\n2. 被控端会显示 9 位设备 ID 和 6 位验证码（例如 678 432 400 / 949 266）。\n\n3. 在手机「远程协助」页填入这两项，点击「远程协助伙伴」。\n\n4. 同一 Wi-Fi 下会自动发现局域网设备，也可直接填写对方电脑的 IP 地址连接。"
+        )
+    }
+}

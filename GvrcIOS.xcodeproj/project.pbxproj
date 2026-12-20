@@ -1,0 +1,357 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		4C328F3BBCA7B97E4161FAE9 /* Discovery.swift in Sources */ = {isa = PBXBuildFile; fileRef = EC7E5AF3E28DBA978238AC51 /* Discovery.swift */; };
+		D9B3534836E1D90EC3E6A254 /* MediaPacket.swift in Sources */ = {isa = PBXBuildFile; fileRef = A4245D7FB261A10B1EBF8F0B /* MediaPacket.swift */; };
+		E95B6C80F2BC1A3ECFD9F6A2 /* Net.swift in Sources */ = {isa = PBXBuildFile; fileRef = D42617CD580C27D2B143B563 /* Net.swift */; };
+		B51994E9E750C86FE6DB7879 /* Prefs.swift in Sources */ = {isa = PBXBuildFile; fileRef = A6DC24D1D13175A9C1899499 /* Prefs.swift */; };
+		510C30C7F02B7E816674BDB1 /* Protocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1DF0D5F3D7EFA7402368C98 /* Protocol.swift */; };
+		04EF6D7021409FAD264079D0 /* RemoteClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = CEE1925B0C3000045EBF6A46 /* RemoteClient.swift */; };
+		127059E0B32D6BB0BA9C7967 /* SessionEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = F8F795452FD9A0165564172C /* SessionEngine.swift */; };
+		2D57186851D00A6EDAFB6C09 /* VideoDecoder.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF40160D4CD53BC7139BD3B4 /* VideoDecoder.swift */; };
+		4A64EBE55E1A86E4469322CF /* GvrcIOSApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = E04AC4217961B424346A4693 /* GvrcIOSApp.swift */; };
+		E816D2B74204C740C30D2FA0 /* AppModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF78FD6DA7248CF70F05F8A1 /* AppModel.swift */; };
+		34C2ED5C61A8B8281D91D1A4 /* AssistPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 060FBF303FF8D52436E3AF09 /* AssistPage.swift */; };
+		9B51EC67174E1010B3814574 /* Components.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9218ADC6A38DBE765307759B /* Components.swift */; };
+		BB368342FC336EEFDA91ECBF /* DevicesPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94F119F8165449B0078D8D76 /* DevicesPage.swift */; };
+		2925CD21646D68021F3DF31B /* Dialogs.swift in Sources */ = {isa = PBXBuildFile; fileRef = 783DA1224C07128A11045EA1 /* Dialogs.swift */; };
+		ECC1AF9B0367960CBC79F252 /* FavoritesPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = A781444ED166975F96702E17 /* FavoritesPage.swift */; };
+		9F2BAB751F85E806CA3A4550 /* KeyboardBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = F480FDACCB9423F27412A800 /* KeyboardBar.swift */; };
+		0066769E8A0686AA109383DD /* MainScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = 931997B6CF9074B04EA1D255 /* MainScreen.swift */; };
+		0E44275456298D636B34067A /* SessionScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = F8FBEBC27466C36508296364 /* SessionScreen.swift */; };
+		E3FBFC6AD1389D148CAE5377 /* SettingsPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 81F9B1E02BA3628A01D68802 /* SettingsPage.swift */; };
+		23BC070E94C08AE3DF5CC7B8 /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 19ABD83BB7D8C4D12BE4479A /* Theme.swift */; };
+		C24A5E64CED3DAB520EDF816 /* TouchView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7EA4BCE485052D536124D7F /* TouchView.swift */; };
+		5522EF1A8361B97F0F19E172 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = AC3D66E8C44BBD1AF5F56639 /* Assets.xcassets */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		C1FBD75B7C46F27A58D2B48E /* GvrcIOS.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = GvrcIOS.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		EC7E5AF3E28DBA978238AC51 /* Discovery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Discovery.swift; sourceTree = "<group>"; };
+		A4245D7FB261A10B1EBF8F0B /* MediaPacket.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaPacket.swift; sourceTree = "<group>"; };
+		D42617CD580C27D2B143B563 /* Net.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Net.swift; sourceTree = "<group>"; };
+		A6DC24D1D13175A9C1899499 /* Prefs.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Prefs.swift; sourceTree = "<group>"; };
+		B1DF0D5F3D7EFA7402368C98 /* Protocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Protocol.swift; sourceTree = "<group>"; };
+		CEE1925B0C3000045EBF6A46 /* RemoteClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteClient.swift; sourceTree = "<group>"; };
+		F8F795452FD9A0165564172C /* SessionEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionEngine.swift; sourceTree = "<group>"; };
+		CF40160D4CD53BC7139BD3B4 /* VideoDecoder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoDecoder.swift; sourceTree = "<group>"; };
+		E04AC4217961B424346A4693 /* GvrcIOSApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GvrcIOSApp.swift; sourceTree = "<group>"; };
+		FF78FD6DA7248CF70F05F8A1 /* AppModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppModel.swift; sourceTree = "<group>"; };
+		060FBF303FF8D52436E3AF09 /* AssistPage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AssistPage.swift; sourceTree = "<group>"; };
+		9218ADC6A38DBE765307759B /* Components.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Components.swift; sourceTree = "<group>"; };
+		94F119F8165449B0078D8D76 /* DevicesPage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DevicesPage.swift; sourceTree = "<group>"; };
+		783DA1224C07128A11045EA1 /* Dialogs.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Dialogs.swift; sourceTree = "<group>"; };
+		A781444ED166975F96702E17 /* FavoritesPage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FavoritesPage.swift; sourceTree = "<group>"; };
+		F480FDACCB9423F27412A800 /* KeyboardBar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyboardBar.swift; sourceTree = "<group>"; };
+		931997B6CF9074B04EA1D255 /* MainScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MainScreen.swift; sourceTree = "<group>"; };
+		F8FBEBC27466C36508296364 /* SessionScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionScreen.swift; sourceTree = "<group>"; };
+		81F9B1E02BA3628A01D68802 /* SettingsPage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsPage.swift; sourceTree = "<group>"; };
+		19ABD83BB7D8C4D12BE4479A /* Theme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Theme.swift; sourceTree = "<group>"; };
+		A7EA4BCE485052D536124D7F /* TouchView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TouchView.swift; sourceTree = "<group>"; };
+		AC3D66E8C44BBD1AF5F56639 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		9C8292FC2E6B2C0A35BE1AAF /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		EA8594C83D82D703505DFABE /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		CF1C561808781F1BC8341554 = {
+			isa = PBXGroup;
+			children = (
+				0CC062E5DF2272F40ED1EF22 /* GvrcIOS */,
+				8241ED42B56CC1DA7F726566 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		8241ED42B56CC1DA7F726566 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				C1FBD75B7C46F27A58D2B48E /* GvrcIOS.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		0CC062E5DF2272F40ED1EF22 /* GvrcIOS */ = {
+			isa = PBXGroup;
+			children = (
+				E04AC4217961B424346A4693 /* GvrcIOSApp.swift */,
+				AC3D66E8C44BBD1AF5F56639 /* Assets.xcassets */,
+				9C8292FC2E6B2C0A35BE1AAF /* Info.plist */,
+				39173558B7F8BBD9119F85A1 /* Core */,
+				96D7D5659D1003A0F191DD67 /* UI */,
+			);
+			path = GvrcIOS;
+			sourceTree = "<group>";
+		};
+		39173558B7F8BBD9119F85A1 /* Core */ = {
+			isa = PBXGroup;
+			children = (
+				EC7E5AF3E28DBA978238AC51 /* Discovery.swift */,
+				A4245D7FB261A10B1EBF8F0B /* MediaPacket.swift */,
+				D42617CD580C27D2B143B563 /* Net.swift */,
+				A6DC24D1D13175A9C1899499 /* Prefs.swift */,
+				B1DF0D5F3D7EFA7402368C98 /* Protocol.swift */,
+				CEE1925B0C3000045EBF6A46 /* RemoteClient.swift */,
+				F8F795452FD9A0165564172C /* SessionEngine.swift */,
+				CF40160D4CD53BC7139BD3B4 /* VideoDecoder.swift */,
+			);
+			path = Core;
+			sourceTree = "<group>";
+		};
+		96D7D5659D1003A0F191DD67 /* UI */ = {
+			isa = PBXGroup;
+			children = (
+				FF78FD6DA7248CF70F05F8A1 /* AppModel.swift */,
+				060FBF303FF8D52436E3AF09 /* AssistPage.swift */,
+				9218ADC6A38DBE765307759B /* Components.swift */,
+				94F119F8165449B0078D8D76 /* DevicesPage.swift */,
+				783DA1224C07128A11045EA1 /* Dialogs.swift */,
+				A781444ED166975F96702E17 /* FavoritesPage.swift */,
+				F480FDACCB9423F27412A800 /* KeyboardBar.swift */,
+				931997B6CF9074B04EA1D255 /* MainScreen.swift */,
+				F8FBEBC27466C36508296364 /* SessionScreen.swift */,
+				81F9B1E02BA3628A01D68802 /* SettingsPage.swift */,
+				19ABD83BB7D8C4D12BE4479A /* Theme.swift */,
+				A7EA4BCE485052D536124D7F /* TouchView.swift */,
+			);
+			path = UI;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		7188705D45879D261E32A55F /* GvrcIOS */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 710E4C902EAB327A675B770E /* Build configuration list for PBXNativeTarget "GvrcIOS" */;
+			buildPhases = (
+				80DAA310FC779194862C0D32 /* Sources */,
+				EA8594C83D82D703505DFABE /* Frameworks */,
+				16B6DB84760A9CCAF0F0E448 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = GvrcIOS;
+			productName = GvrcIOS;
+			productReference = C1FBD75B7C46F27A58D2B48E /* GvrcIOS.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		4B8A7E7226EFA2281919FC0C /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 1500;
+				LastUpgradeCheck = 1500;
+				TargetAttributes = {
+					7188705D45879D261E32A55F = {
+						CreatedOnToolsVersion = 15.0;
+					};
+				};
+			};
+			buildConfigurationList = AC4D63F12EBBDCB32DFBA89F /* Build configuration list for PBXProject "GvrcIOS" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+				"zh-Hans",
+			);
+			mainGroup = CF1C561808781F1BC8341554;
+			productRefGroup = 8241ED42B56CC1DA7F726566 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				7188705D45879D261E32A55F /* GvrcIOS */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		16B6DB84760A9CCAF0F0E448 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				5522EF1A8361B97F0F19E172 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		80DAA310FC779194862C0D32 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				4C328F3BBCA7B97E4161FAE9 /* Discovery.swift in Sources */,
+				D9B3534836E1D90EC3E6A254 /* MediaPacket.swift in Sources */,
+				E95B6C80F2BC1A3ECFD9F6A2 /* Net.swift in Sources */,
+				B51994E9E750C86FE6DB7879 /* Prefs.swift in Sources */,
+				510C30C7F02B7E816674BDB1 /* Protocol.swift in Sources */,
+				04EF6D7021409FAD264079D0 /* RemoteClient.swift in Sources */,
+				127059E0B32D6BB0BA9C7967 /* SessionEngine.swift in Sources */,
+				2D57186851D00A6EDAFB6C09 /* VideoDecoder.swift in Sources */,
+				4A64EBE55E1A86E4469322CF /* GvrcIOSApp.swift in Sources */,
+				E816D2B74204C740C30D2FA0 /* AppModel.swift in Sources */,
+				34C2ED5C61A8B8281D91D1A4 /* AssistPage.swift in Sources */,
+				9B51EC67174E1010B3814574 /* Components.swift in Sources */,
+				BB368342FC336EEFDA91ECBF /* DevicesPage.swift in Sources */,
+				2925CD21646D68021F3DF31B /* Dialogs.swift in Sources */,
+				ECC1AF9B0367960CBC79F252 /* FavoritesPage.swift in Sources */,
+				9F2BAB751F85E806CA3A4550 /* KeyboardBar.swift in Sources */,
+				0066769E8A0686AA109383DD /* MainScreen.swift in Sources */,
+				0E44275456298D636B34067A /* SessionScreen.swift in Sources */,
+				E3FBFC6AD1389D148CAE5377 /* SettingsPage.swift in Sources */,
+				23BC070E94C08AE3DF5CC7B8 /* Theme.swift in Sources */,
+				C24A5E64CED3DAB520EDF816 /* TouchView.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		64709C05FD3E8D2FCB9AC2AD /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_TESTABILITY = YES;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+									"DEBUG=1",
+									"$(inherited)",
+								);
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				ONLY_ACTIVE_ARCH = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			};
+			name = Debug;
+		};
+		03E09CFA6F3B6CA7574DF724 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
+				SDKROOT = iphoneos;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				VALIDATE_PRODUCT = YES;
+			};
+			name = Release;
+		};
+		E4F48ED8A0F37272F3B8ECE2 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = "";
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = GvrcIOS/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+									"$(inherited)",
+									"@executable_path/Frameworks",
+								);
+				MARKETING_VERSION = 0.3.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.gvrc.remote.ios;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		E4931CEBE8F336DFB9CF52BD /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = "";
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = GvrcIOS/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+									"$(inherited)",
+									"@executable_path/Frameworks",
+								);
+				MARKETING_VERSION = 0.3.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.gvrc.remote.ios;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		AC4D63F12EBBDCB32DFBA89F /* Build configuration list for PBXProject "GvrcIOS" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				64709C05FD3E8D2FCB9AC2AD /* Debug */,
+				03E09CFA6F3B6CA7574DF724 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		710E4C902EAB327A675B770E /* Build configuration list for PBXNativeTarget "GvrcIOS" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				E4F48ED8A0F37272F3B8ECE2 /* Debug */,
+				E4931CEBE8F336DFB9CF52BD /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = 4B8A7E7226EFA2281919FC0C /* Project object */;
+}

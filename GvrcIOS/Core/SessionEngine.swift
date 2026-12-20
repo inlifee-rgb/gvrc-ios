@@ -1,0 +1,297 @@
+import Foundation
+import Combine
+import UIKit
+
+struct SessionStats {
+    var rxFps = 0
+    var rxKbps: Float = 0
+    var rttMs = 0
+    var hostFps = 0
+    var hostKbps: UInt32 = 0
+    var lost: UInt64 = 0
+    var mediaOk = false
+    var videoW = 0
+    var videoH = 0
+    var hostName = ""
+}
+
+/// 会话引擎：RemoteClient（网络）+ VideoDecoder（VideoToolbox）+ AU 队列 + 看门狗。
+/// @Published 状态一律在主线程更新。
+final class SessionEngine: ObservableObject {
+    enum ConnState: Equatable {
+        case connecting
+        case connected
+        case failed
+    }
+
+    @Published var state: ConnState = .connecting
+    @Published var failReason: String?
+    @Published var stats = SessionStats()
+    @Published var videoW = 0
+    @Published var videoH = 0
+
+    let cfg: RemoteConfig
+    let decoder = VideoDecoder()
+
+    private var client: RemoteClient?
+    private let lock = NSLock()
+    private var awaitingKeyframe = true
+    private var awaitingSince: UInt64 = SessionEngine.nowMs()
+    private var lastKfRequest: UInt64 = 0
+    private var pendingCount = 0
+    private let decodeQueue = DispatchQueue(label: "gvrc.decoder", qos: .userInitiated)
+    private var watchdogTimer: DispatchSourceTimer?
+    private var statsTimer: DispatchSourceTimer?
+    private var started = false
+
+    init(cfg: RemoteConfig) {
+        self.cfg = cfg
+    }
+
+    func start() {
+        if started { return }
+        started = true
+
+        decoder.onNeedKeyframe = { [weak self] in self?.awaitKeyframe() }
+        decoder.onVideoSize = { [weak self] w, h in
+            DispatchQueue.main.async {
+                self?.videoW = w
+                self?.videoH = h
+            }
+        }
+
+        let listener = RemoteClient.Listener(
+            onConnected: { [weak self] info in
+                guard let self = self else { return }
+                self.decoder.setFallbackSize(Int(info.videoW), Int(info.videoH))
+                DispatchQueue.main.async {
+                    self.state = .connected
+                    self.failReason = nil
+                }
+            },
+            onGap: { [weak self] in
+                self?.awaitKeyframe()
+            },
+            onAccessUnit: { [weak self] au, keyframe in
+                self?.handleAccessUnit(au, keyframe: keyframe)
+            },
+            onDisconnected: { [weak self] reason in
+                guard let self = self else { return }
+                self.haltNetwork()
+                DispatchQueue.main.async {
+                    self.state = .failed
+                    self.failReason = reason
+                }
+            },
+            onStatsChanged: {}
+        )
+
+        let c = RemoteClient(config: cfg, listener: listener)
+        client = c
+        startTimers()
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            do {
+                try c.connect()
+            } catch {
+                c.close()
+                let msg = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+                DispatchQueue.main.async {
+                    guard let self = self else { return }
+                    if self.state != .failed {
+                        self.state = .failed
+                        self.failReason = msg
+                    }
+                }
+            }
+        }
+    }
+
+    func sendMouse(_ nx: Float, _ ny: Float, buttons: UInt8, wheel: Int16 = 0) {
+        client?.sendMouse(nx: nx, ny: ny, buttons: buttons, wheel: wheel)
+    }
+
+    func sendKey(_ vk: UInt16, _ scan: UInt16, _ flags: UInt8) {
+        client?.sendKey(vk: vk, scan: scan, flags: flags)
+    }
+
+    func requestKeyframe() {
+        client?.requestKeyframe()
+    }
+
+    private func handleAccessUnit(_ au: [UInt8], keyframe: Bool) {
+        lock.lock()
+        if awaitingKeyframe {
+            if !keyframe {
+                lock.unlock()
+                return
+            }
+            awaitingKeyframe = false
+            awaitingSince = 0
+        }
+        if pendingCount >= 48 {
+            // 解码排队积压：丢旧帧等下一个关键帧
+            awaitingKeyframe = true
+            awaitingSince = SessionEngine.nowMs()
+            lock.unlock()
+            return
+        }
+        pendingCount += 1
+        lock.unlock()
+
+        decodeQueue.async { [weak self] in
+            guard let self = self else { return }
+            self.decoder.feed(au)
+            self.lock.lock()
+            self.pendingCount = max(0, self.pendingCount - 1)
+            self.lock.unlock()
+        }
+    }
+
+    /// 进入（或保持）等关键帧状态；不立即请求关键帧，由看门狗统一节流请求。
+    private func awaitKeyframe() {
+        lock.lock()
+        if !awaitingKeyframe {
+            awaitingKeyframe = true
+            awaitingSince = SessionEngine.nowMs()
+        }
+        lock.unlock()
+    }
+
+    private func startTimers() {
+        // 看门狗：进入等关键帧状态后，若超过 3s 仍未收到自然关键帧（编码器 GOP=1s），
+        // 才向主机请求一次关键帧（主机侧会重启编码器，代价高，需节流）。
+        let wd = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
+        wd.schedule(deadline: .now() + 0.2, repeating: .milliseconds(200))
+        wd.setEventHandler { [weak self] in
+            guard let self = self else { return }
+            self.lock.lock()
+            let awaiting = self.awaitingKeyframe
+            let since = self.awaitingSince
+            let lastReq = self.lastKfRequest
+            self.lock.unlock()
+            if !awaiting || since == 0 { return }
+            let now = SessionEngine.nowMs()
+            if now &- since >= 3000 && now &- lastReq >= 3000 {
+                self.lock.lock()
+                self.lastKfRequest = now
+                self.lock.unlock()
+                self.client?.requestKeyframe()
+            }
+        }
+        wd.resume()
+        watchdogTimer = wd
+
+        let st = DispatchSource.makeTimerSource(queue: DispatchQueue.main)
+        st.schedule(deadline: .now() + 0.5, repeating: .milliseconds(500))
+        st.setEventHandler { [weak self] in
+            self?.refreshStats()
+        }
+        st.resume()
+        statsTimer = st
+    }
+
+    private func refreshStats() {
+        guard let c = client else { return }
+        let snap = c.snapshot()
+        var s = SessionStats()
+        s.rxFps = snap.rxFps
+        s.rxKbps = snap.rxKbps
+        s.rttMs = snap.rttMs
+        s.hostFps = snap.hostFps
+        s.hostKbps = snap.hostKbps
+        s.lost = snap.auLost
+        s.mediaOk = snap.mediaPathOk
+        if let inf = snap.info {
+            s.videoW = Int(inf.videoW)
+            s.videoH = Int(inf.videoH)
+            s.hostName = inf.hostName
+        }
+        stats = s
+    }
+
+    /// 停止网络收发与后台定时器（保留解码器，让断开画面定格在最后一帧）。
+    private func haltNetwork() {
+        watchdogTimer?.cancel()
+        watchdogTimer = nil
+        statsTimer?.cancel()
+        statsTimer = nil
+        client?.close()
+        lock.lock()
+        pendingCount = 0
+        lock.unlock()
+    }
+
+    /// 完全释放（退出会话页时调用，可重复调用）。
+    func stop() {
+        haltNetwork()
+        decoder.release()
+    }
+
+    static func nowMs() -> UInt64 {
+        DispatchTime.now().uptimeNanoseconds / 1_000_000
+    }
+}
+
+/// 键盘事件发送：文本走 Unicode 通道，功能键走 VK+扫描码。
+enum Keys {
+    static let vkBack: UInt16 = 0x08
+    static let vkTab: UInt16 = 0x09
+    static let vkReturn: UInt16 = 0x0D
+    static let vkEscape: UInt16 = 0x1B
+    static let vkLeft: UInt16 = 0x25
+    static let vkUp: UInt16 = 0x26
+    static let vkRight: UInt16 = 0x27
+    static let vkDown: UInt16 = 0x28
+    static let vkDelete: UInt16 = 0x2E
+
+    private static let scanEsc: UInt16 = 0x01
+    private static let scanBack: UInt16 = 0x0E
+    private static let scanTab: UInt16 = 0x0F
+    private static let scanReturn: UInt16 = 0x1C
+
+    /// 把一个 Character 拆成 UTF-16 码元（BMP 外字符拆代理对）。
+    static func utf16Units(_ ch: Character) -> [UInt16] {
+        var units: [UInt16] = []
+        for scalar in ch.unicodeScalars {
+            let v = scalar.value
+            if v <= 0xFFFF {
+                units.append(UInt16(v))
+            } else {
+                let u = v - 0x10000
+                units.append(UInt16(0xD800 + (u >> 10)))
+                units.append(UInt16(0xDC00 + (u & 0x3FF)))
+            }
+        }
+        return units
+    }
+
+    static func sendUnicode(_ engine: SessionEngine, _ ch: Character) {
+        for unit in utf16Units(ch) {
+            engine.sendKey(0, unit, Msg.keyUnicode | Msg.keyDown)
+            engine.sendKey(0, unit, Msg.keyUnicode)
+        }
+    }
+
+    static func sendVk(_ engine: SessionEngine, vk: UInt16, scan: UInt16, extended: Bool = false) {
+        let base: UInt8 = extended ? Msg.keyExtended : 0
+        engine.sendKey(vk, scan, base | Msg.keyDown)
+        engine.sendKey(vk, scan, base)
+    }
+
+    static func enter(_ engine: SessionEngine) {
+        sendVk(engine, vk: vkReturn, scan: scanReturn)
+    }
+
+    static func backspace(_ engine: SessionEngine) {
+        sendVk(engine, vk: vkBack, scan: scanBack)
+    }
+
+    static func tab(_ engine: SessionEngine) {
+        sendVk(engine, vk: vkTab, scan: scanTab)
+    }
+
+    static func escape(_ engine: SessionEngine) {
+        sendVk(engine, vk: vkEscape, scan: scanEsc)
+    }
+}

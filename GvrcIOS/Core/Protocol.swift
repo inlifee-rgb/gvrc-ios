@@ -1,0 +1,292 @@
+import Foundation
+import CryptoKit
+
+/// GVRC 控制协议（与 Windows Gvrc.Protocol / Android GvrcAndroid 完全一致）：
+/// 控制通道 TCP 帧格式 [u32 BE 长度][u8 类型][body]，body 为小端序。
+enum Limits {
+    static let defaultControlPort: UInt16 = 21116
+    static let defaultMediaPort: UInt16 = 21117
+    static let protocolVersion: UInt32 = 1
+    static let maxControlFrame = 16 * 1024 * 1024
+    static let nonceSize = 16
+    static let macSize = 32
+}
+
+enum MsgType: UInt8 {
+    case hello = 1
+    case challenge = 2
+    case auth = 3
+    case authResult = 4
+    case setVideo = 5
+    case requestKeyframe = 6
+    case mouse = 7
+    case key = 8
+    case clipboard = 9
+    case ping = 10
+    case pong = 11
+    case disconnect = 12
+    case hostStats = 13
+}
+
+enum GvrcError: LocalizedError {
+    case connect(String)
+    case auth(String)
+    case protocolError(String)
+    case io(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .connect(let m), .auth(let m), .protocolError(let m), .io(let m):
+            return m
+        }
+    }
+}
+
+/// 小端序 body 写入器。
+final class BodyWriter {
+    private(set) var bytes: [UInt8] = []
+
+    init(capacity: Int = 64) {
+        bytes.reserveCapacity(capacity)
+    }
+
+    @discardableResult
+    func u8(_ v: UInt8) -> BodyWriter {
+        bytes.append(v)
+        return self
+    }
+
+    @discardableResult
+    func u16(_ v: UInt16) -> BodyWriter {
+        bytes.append(UInt8(v & 0xFF))
+        bytes.append(UInt8((v >> 8) & 0xFF))
+        return self
+    }
+
+    @discardableResult
+    func i16(_ v: Int16) -> BodyWriter {
+        u16(UInt16(bitPattern: v))
+    }
+
+    @discardableResult
+    func u32(_ v: UInt32) -> BodyWriter {
+        bytes.append(UInt8(v & 0xFF))
+        bytes.append(UInt8((v >> 8) & 0xFF))
+        bytes.append(UInt8((v >> 16) & 0xFF))
+        bytes.append(UInt8((v >> 24) & 0xFF))
+        return self
+    }
+
+    @discardableResult
+    func i32(_ v: Int32) -> BodyWriter {
+        u32(UInt32(bitPattern: v))
+    }
+
+    @discardableResult
+    func f32(_ v: Float) -> BodyWriter {
+        u32(v.bitPattern)
+    }
+
+    @discardableResult
+    func str(_ s: String?) -> BodyWriter {
+        var b = Array((s ?? "").utf8)
+        if b.count > 0xFFFF {
+            b = Array(b.prefix(0xFFFF))
+        }
+        u16(UInt16(b.count))
+        bytes.append(contentsOf: b)
+        return self
+    }
+
+    @discardableResult
+    func raw(_ b: [UInt8]) -> BodyWriter {
+        bytes.append(contentsOf: b)
+        return self
+    }
+
+    func toBytes() -> [UInt8] { bytes }
+}
+
+/// 小端序 body 读取器。
+struct BodyReader {
+    private let b: [UInt8]
+    private var p = 0
+
+    init(_ b: [UInt8]) {
+        self.b = b
+    }
+
+    var hasMore: Bool { p < b.count }
+
+    private func ensure(_ n: Int) throws {
+        if n < 0 || p + n > b.count {
+            throw GvrcError.protocolError("消息体长度不足")
+        }
+    }
+
+    mutating func u8() throws -> UInt8 {
+        try ensure(1)
+        defer { p += 1 }
+        return b[p]
+    }
+
+    mutating func u16() throws -> UInt16 {
+        try ensure(2)
+        defer { p += 2 }
+        return UInt16(b[p]) | (UInt16(b[p + 1]) << 8)
+    }
+
+    mutating func i16() throws -> Int16 {
+        Int16(bitPattern: try u16())
+    }
+
+    mutating func u32() throws -> UInt32 {
+        try ensure(4)
+        defer { p += 4 }
+        return UInt32(b[p])
+            | (UInt32(b[p + 1]) << 8)
+            | (UInt32(b[p + 2]) << 16)
+            | (UInt32(b[p + 3]) << 24)
+    }
+
+    mutating func i32() throws -> Int32 {
+        Int32(bitPattern: try u32())
+    }
+
+    mutating func f32() throws -> Float {
+        Float(bitPattern: try u32())
+    }
+
+    mutating func str() throws -> String {
+        let n = Int(try u16())
+        try ensure(n)
+        defer { p += n }
+        return String(decoding: b[p..<(p + n)], as: UTF8.self)
+    }
+}
+
+struct Frame {
+    let type: UInt8
+    let body: [UInt8]
+}
+
+struct HostInfo {
+    var hostName = ""
+    var sessionId: UInt32 = 0
+    var screenX: Int32 = 0
+    var screenY: Int32 = 0
+    var screenW: Int32 = 0
+    var screenH: Int32 = 0
+    var videoW: UInt16 = 0
+    var videoH: UInt16 = 0
+    var fps: UInt16 = 0
+    var bitrateKbps: UInt32 = 0
+}
+
+struct HostStats {
+    var fps: UInt16 = 0
+    var kbps: UInt32 = 0
+    var frameId: UInt32 = 0
+    var viewers: UInt8 = 0
+}
+
+struct AuthResult {
+    let ok: Bool
+    let message: String
+    let info: HostInfo?
+}
+
+enum Wire {
+    static func frameBytes(type: UInt8, body: [UInt8]) -> [UInt8] {
+        let len = 1 + body.count
+        var out = [UInt8](repeating: 0, count: 4 + len)
+        out[0] = UInt8((len >> 24) & 0xFF)
+        out[1] = UInt8((len >> 16) & 0xFF)
+        out[2] = UInt8((len >> 8) & 0xFF)
+        out[3] = UInt8(len & 0xFF)
+        out[4] = type
+        out.replaceSubrange(5..<(5 + body.count), with: body)
+        return out
+    }
+
+    /// 读一帧；对端正常关闭 / 超时返回 nil。
+    static func readFrame(_ conn: TcpConnection, deadline: Date?) throws -> Frame? {
+        guard let hdr = conn.readExact(4, deadline: deadline) else { return nil }
+        let len = (Int(hdr[0]) << 24) | (Int(hdr[1]) << 16) | (Int(hdr[2]) << 8) | Int(hdr[3])
+        if len < 1 || len > Limits.maxControlFrame {
+            throw GvrcError.protocolError("非法控制帧长度 \(len)")
+        }
+        guard let buf = conn.readExact(len, deadline: deadline) else { return nil }
+        let bytes = [UInt8](buf)
+        return Frame(type: bytes[0], body: Array(bytes[1..<len]))
+    }
+}
+
+enum Msg {
+    static let keyDown: UInt8 = 1
+    static let keyExtended: UInt8 = 2
+    static let keyUnicode: UInt8 = 4
+
+    static func hello(clientName: String, protoVersion: UInt32 = Limits.protocolVersion) -> [UInt8] {
+        BodyWriter().str(clientName).u32(protoVersion).toBytes()
+    }
+
+    static func parseAuthResult(_ body: [UInt8]) throws -> AuthResult {
+        var r = BodyReader(body)
+        let ok = try r.u8() != 0
+        let msg = try r.str()
+        if !ok { return AuthResult(ok: false, message: msg, info: nil) }
+        var info = HostInfo()
+        info.hostName = try r.str()
+        info.sessionId = try r.u32()
+        info.screenX = try r.i32()
+        info.screenY = try r.i32()
+        info.screenW = try r.i32()
+        info.screenH = try r.i32()
+        info.videoW = try r.u16()
+        info.videoH = try r.u16()
+        info.fps = try r.u16()
+        info.bitrateKbps = try r.u32()
+        return AuthResult(ok: true, message: msg, info: info)
+    }
+
+    static func setVideo(fps: Int, kbps: Int) -> [UInt8] {
+        BodyWriter().u16(UInt16(max(0, min(fps, 240)))).u32(UInt32(max(0, kbps))).toBytes()
+    }
+
+    static func mouse(nx: Float, ny: Float, buttons: UInt8, wheel: Int16) -> [UInt8] {
+        BodyWriter().f32(nx).f32(ny).u8(buttons).i16(wheel).toBytes()
+    }
+
+    static func key(vk: UInt16, scan: UInt16, flags: UInt8) -> [UInt8] {
+        BodyWriter().u16(vk).u16(scan).u8(flags).toBytes()
+    }
+
+    static func clipboard(text: String) -> [UInt8] {
+        BodyWriter().str(text).toBytes()
+    }
+
+    static func parseClipboard(_ body: [UInt8]) throws -> String {
+        var r = BodyReader(body)
+        return try r.str()
+    }
+
+    static func pingPong(ts: UInt32) -> [UInt8] {
+        BodyWriter().u32(ts).toBytes()
+    }
+
+    static func parsePingPong(_ body: [UInt8]) throws -> UInt32 {
+        var r = BodyReader(body)
+        return try r.u32()
+    }
+
+    static func parseHostStats(_ body: [UInt8]) throws -> HostStats {
+        var r = BodyReader(body)
+        var s = HostStats()
+        s.fps = try r.u16()
+        s.kbps = try r.u32()
+        s.frameId = try r.u32()
+        s.viewers = try r.u8()
+        return s
+    }
+}

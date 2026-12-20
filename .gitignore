@@ -1,0 +1,12 @@
+# Xcode / macOS
+.DS_Store
+xcuserdata/
+*.xcuserstate
+DerivedData/
+build/
+dist/
+*.xcarchive
+
+# Python
+__pycache__/
+*.pyc
