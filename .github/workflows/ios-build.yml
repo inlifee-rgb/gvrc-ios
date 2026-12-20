@@ -103,4 +103,4 @@ jobs:
             echo "::error::both publish methods failed"
             exit 1
           fi
-          retention-days: 30
+          echo "published: $NOTES"
