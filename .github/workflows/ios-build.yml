@@ -13,6 +13,8 @@ jobs:
   build:
     runs-on: macos-15
     timeout-minutes: 20
+    permissions:
+      contents: write
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -58,4 +60,16 @@ jobs:
           name: GvrcIOS-ipa
           path: dist/GvrcIOS-unsigned.ipa
           if-no-files-found: error
+
+      # 公开 Release 附件：仓库为 Public，可免登录直接下载最新未签名 IPA（给自签工具用）
+      - name: Publish to public release (ci-latest)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          VER=$(/usr/libexec/PlistBuddy -c "Print CFBundleShortVersionString" GvrcIOS/Info.plist)
+          BUILD=$(/usr/libexec/PlistBuddy -c "Print CFBundleVersion" GvrcIOS/Info.plist)
+          gh release view ci-latest >/dev/null 2>&1 || gh release create ci-latest --title "GVRC iOS 未签名 IPA（自动构建）" --notes "由 GitHub Actions 自动构建，每次推送覆盖附件。"
+          gh release upload ci-latest dist/GvrcIOS-unsigned.ipa --clobber
+          gh release edit ci-latest --notes "版本 ${VER} (${BUILD}) · commit ${GITHUB_SHA} · 构建 $(date -u +%Y-%m-%dT%H:%M:%SZ)"
           retention-days: 30

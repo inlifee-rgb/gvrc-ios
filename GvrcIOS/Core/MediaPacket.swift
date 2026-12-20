@@ -122,3 +122,263 @@ struct FrameAssembler {
         return (AssembledAu(data: au, keyframe: (flags & MediaPacket.flagKeyframe) != 0), gapDetected)
     }
 }
+
+/// 带乱序缓冲 + 缺片重传（NACK）的帧重组器（Swift 移植自 Gvrc.Protocol.OrderedFrameReceiver）。
+/// 缺片时由 collectNacks 输出重传请求（走可靠的 TCP 控制通道），主机补发后再按 frameId
+/// 严格递增的顺序交付解码器；未对齐阶段只接受完整关键帧。
+final class OrderedFrameReceiver {
+    enum PumpResult { case none, frame, gap }
+
+    struct Pumped {
+        let result: PumpResult
+        let au: [UInt8]?
+        let keyframe: Bool
+        let frameId: UInt32
+    }
+
+    private final class Slot {
+        let id: UInt32
+        let flags: UInt8
+        var frags: [[UInt8]?]
+        var have: [Bool]
+        var got = 0
+        var totalLen = 0
+        var firstTicks: UInt64 = 0
+        var lastNackTicks: UInt64 = 0
+        var nackCount = 0
+        var complete = false
+        var fragCount: Int { frags.count }
+
+        init(id: UInt32, fragCount: Int, flags: UInt8) {
+            self.id = id
+            self.flags = flags
+            self.frags = [[UInt8]?](repeating: nil, count: fragCount)
+            self.have = [Bool](repeating: false, count: fragCount)
+        }
+    }
+
+    private let lock = NSLock()
+    private var slots: [UInt32: Slot] = [:]
+    private var completed: [Slot] = []
+
+    private var nextId: UInt32 = 0          // 0 = 未对齐（等待完整关键帧）
+    private var waitSince: UInt64 = 0
+    private var missingNackTicks: UInt64 = 0
+    private var missingNackCount = 0
+    private var missingFrameId: UInt32 = 0
+    private var lastPruneTicks: UInt64 = 0
+
+    private(set) var fragmentsReceived: UInt64 = 0
+    private(set) var framesEmitted: UInt64 = 0
+    private(set) var framesGap: UInt64 = 0
+
+    private let windowSlots = 400
+    private let nackIntervalMs: UInt64 = 50
+    private let maxNacksPerFrame = 12
+    private let maxNacksPerRound = 16
+    private let alignedHoldMs: UInt64 = 500
+    private let keyframeWaitMs: UInt64 = 2500
+
+    var needKeyframe: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return nextId == 0
+    }
+
+    func resetToKeyframe() {
+        lock.lock(); defer { lock.unlock() }
+        resetLocked()
+        missingNackCount = 0
+        missingNackTicks = 0
+        missingFrameId = 0
+    }
+
+    /// 喂入一个媒体包（调用方已校验 magic 与 sessionId）。
+    func add(_ data: [UInt8], now: UInt64) {
+        guard data.count >= MediaPacket.headerSize else { return }
+        let frameId = MediaPacket.le32(data, 8)
+        let fragIndex = Int(MediaPacket.le16(data, 12))
+        let fragCount = Int(MediaPacket.le16(data, 14))
+        let flags = data[16]
+        let payloadLen = Int(MediaPacket.le16(data, 17))
+        guard fragCount > 0, fragIndex < fragCount,
+              data.count >= MediaPacket.headerSize + payloadLen,
+              payloadLen <= MediaPacket.maxPayload else { return }
+
+        lock.lock(); defer { lock.unlock() }
+        fragmentsReceived += 1
+        if nextId != 0 {
+            if frameId < nextId { return }
+            if UInt64(frameId) - UInt64(nextId) > UInt64(windowSlots) { return }
+        }
+        var slot = slots[frameId]
+        if slot == nil {
+            let s = Slot(id: frameId, fragCount: fragCount, flags: flags)
+            s.firstTicks = now
+            slots[frameId] = s
+            slot = s
+            if nextId == 0 && (flags & MediaPacket.flagKeyframe) != 0 && waitSince == 0 { waitSince = now }
+        }
+        guard let cur = slot else { return }
+        if cur.complete || cur.fragCount != fragCount || cur.have[fragIndex] { return }
+        let frag = Array(data[MediaPacket.headerSize..<(MediaPacket.headerSize + payloadLen)])
+        cur.frags[fragIndex] = frag
+        cur.have[fragIndex] = true
+        cur.got += 1
+        cur.totalLen += payloadLen
+        if cur.got == cur.fragCount {
+            cur.complete = true
+            completed.append(cur)
+        }
+    }
+
+    /// 收集这一轮需要请求主机重发的缺失分片。
+    func collectNacks(now: UInt64, into output: inout [Msg.NackEntry]) {
+        lock.lock(); defer { lock.unlock() }
+        pruneLocked(now)
+        if !slots.isEmpty {
+            var ids: [UInt32] = []
+            ids.reserveCapacity(slots.count)
+            for s in slots.values {
+                if s.complete { continue }
+                if nextId == 0 && (s.flags & MediaPacket.flagKeyframe) == 0 { continue }
+                if s.nackCount >= maxNacksPerFrame { continue }
+                if now &- s.lastNackTicks < nackIntervalMs { continue }
+                ids.append(s.id)
+            }
+            ids.sort()
+            var sent = 0
+            var k = 0
+            while k < ids.count && sent < maxNacksPerRound {
+                guard let s = slots[ids[k]], !s.complete else { k += 1; continue }
+                let bmLen = (s.fragCount + 7) / 8
+                var bm = [UInt8](repeating: 0, count: bmLen)
+                var missing = 0
+                for i in 0..<s.fragCount where !s.have[i] {
+                    bm[i >> 3] |= UInt8(1 << (i & 7))
+                    missing += 1
+                }
+                if missing > 0 {
+                    s.lastNackTicks = now
+                    s.nackCount += 1
+                    output.append(Msg.NackEntry(frameId: s.id, fragCount: s.fragCount, bitmap: bm))
+                    sent += 1
+                }
+                k += 1
+            }
+        }
+        // 当前该出的那一帧整帧都没见到（全丢）：请主机整帧重发
+        if nextId != 0 && slots[nextId] == nil && waitSince != 0 && now &- waitSince >= 20 {
+            if missingFrameId != nextId {
+                missingFrameId = nextId
+                missingNackTicks = 0
+                missingNackCount = 0
+            }
+            if missingNackCount < 8 && now &- missingNackTicks >= nackIntervalMs {
+                missingNackTicks = now
+                missingNackCount += 1
+                output.append(Msg.NackEntry(frameId: nextId, fragCount: 0, bitmap: []))
+            }
+        }
+    }
+
+    /// 按序取下一个可解码帧。gap 表示有序帧补不回来，调用方应回到等关键帧状态。
+    func pump(now: UInt64) -> Pumped {
+        lock.lock(); defer { lock.unlock() }
+        if nextId == 0 {
+            var best: Slot?
+            for s in completed where (s.flags & MediaPacket.flagKeyframe) != 0 {
+                if best == nil || s.id < best!.id { best = s }
+            }
+            guard let pick = best else {
+                if waitSince != 0 && now &- waitSince > keyframeWaitMs {
+                    waitSince = 0
+                    slots.removeAll()
+                    completed.removeAll()
+                }
+                return Pumped(result: .none, au: nil, keyframe: false, frameId: 0)
+            }
+            let au = build(pick)
+            let id = pick.id
+            nextId = id &+ 1
+            waitSince = now
+            missingFrameId = nextId
+            missingNackCount = 0
+            completed.removeAll { $0.id <= id }
+            let stale = slots.keys.filter { $0 <= id }
+            for key in stale { slots.removeValue(forKey: key) }
+            framesEmitted += 1
+            return Pumped(result: .frame, au: au, keyframe: true, frameId: id)
+        }
+
+        if let cur = slots[nextId] {
+            if cur.complete {
+                let au = build(cur)
+                let key = (cur.flags & MediaPacket.flagKeyframe) != 0
+                slots.removeValue(forKey: cur.id)
+                completed.removeAll { $0 === cur }
+                nextId = nextId &+ 1
+                waitSince = now
+                missingFrameId = nextId
+                missingNackCount = 0
+                framesEmitted += 1
+                return Pumped(result: .frame, au: au, keyframe: key, frameId: cur.id)
+            }
+            if cur.nackCount >= maxNacksPerFrame || now &- waitSince > alignedHoldMs + 400 {
+                resetLocked()
+                framesGap += 1
+                return Pumped(result: .gap, au: nil, keyframe: false, frameId: 0)
+            }
+            return Pumped(result: .none, au: nil, keyframe: false, frameId: 0)
+        }
+
+        // 当前该出的帧一个分片都没见到
+        let newer = slots.keys.contains { $0 > nextId }
+        if !newer { return Pumped(result: .none, au: nil, keyframe: false, frameId: 0) }
+        if now &- waitSince > alignedHoldMs || missingNackCount >= 8 {
+            resetLocked()
+            framesGap += 1
+            return Pumped(result: .gap, au: nil, keyframe: false, frameId: 0)
+        }
+        return Pumped(result: .none, au: nil, keyframe: false, frameId: 0)
+    }
+
+    private func resetLocked() {
+        nextId = 0
+        waitSince = 0
+        missingNackCount = 0
+        missingFrameId = 0
+        slots.removeAll()
+        completed.removeAll()
+    }
+
+    private func build(_ s: Slot) -> [UInt8] {
+        var au = [UInt8]()
+        au.reserveCapacity(s.totalLen)
+        for i in 0..<s.fragCount {
+            if let f = s.frags[i] { au.append(contentsOf: f) }
+        }
+        return au
+    }
+
+    private func pruneLocked(_ now: UInt64) {
+        if now &- lastPruneTicks < 200 { return }
+        lastPruneTicks = now
+        let staleMs: UInt64 = nextId == 0 ? keyframeWaitMs : 1500
+        if slots.count > windowSlots * 2 {
+            let old = slots.values.filter { !$0.complete && now &- $0.firstTicks > 400 }.sorted { $0.id < $1.id }
+            let remove = slots.count - windowSlots
+            for i in 0..<min(old.count, remove) { slots.removeValue(forKey: old[i].id) }
+        }
+        if slots.count > 64 {
+            let dead = slots.filter { !$0.value.complete && now &- $0.value.firstTicks > staleMs }.map { $0.key }
+            for id in dead { slots.removeValue(forKey: id) }
+        }
+        if completed.count > 8 {
+            if nextId == 0 {
+                completed.removeAll { ($0.flags & MediaPacket.flagKeyframe) == 0 || now &- $0.firstTicks > 1200 }
+            } else {
+                completed.removeAll { $0.id < nextId || now &- $0.firstTicks > 1500 }
+            }
+        }
+    }
+}

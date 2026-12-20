@@ -26,6 +26,7 @@ enum MsgType: UInt8 {
     case pong = 11
     case disconnect = 12
     case hostStats = 13
+    case nack = 14
 }
 
 enum GvrcError: LocalizedError {
@@ -288,5 +289,31 @@ enum Msg {
         s.frameId = try r.u32()
         s.viewers = try r.u8()
         return s
+    }
+
+    /// 一次缺片重传请求：fragCount == 0 表示整帧缺失，请主机重发全部分片。
+    struct NackEntry {
+        let frameId: UInt32
+        let fragCount: Int
+        let bitmap: [UInt8]
+    }
+
+    static let maxNackEntries = 96
+
+    /// 批量缺片重传请求（viewer -> host）：
+    /// body = [u16 count] { [u32 frameId][u16 fragCount][bitmap ceil(fragCount/8) 字节，1=缺失] }
+    static func nackBatch(_ list: [NackEntry]) -> [UInt8] {
+        let w = BodyWriter(capacity: 64)
+        let n = min(list.count, maxNackEntries)
+        w.u16(UInt16(n))
+        for i in 0..<n {
+            let e = list[i]
+            w.u32(e.frameId)
+            w.u16(UInt16(max(0, min(e.fragCount, 0xFFFF))))
+            if e.fragCount > 0 && !e.bitmap.isEmpty {
+                w.raw(e.bitmap)
+            }
+        }
+        return w.toBytes()
     }
 }

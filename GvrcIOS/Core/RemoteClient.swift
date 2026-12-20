@@ -54,6 +54,8 @@ final class RemoteClient {
     private var _keyframeCount: UInt64 = 0
     private var _mediaPathOk = false
     private var _connected = false
+    private var _nacksSent: UInt64 = 0
+    private var _nackRounds: UInt64 = 0
     private var rxBytesTotal: UInt64 = 0
 
     private var tcp: TcpConnection?
@@ -202,33 +204,65 @@ final class RemoteClient {
     private func udpLoop() {
         guard let media = udp else { return }
         let bind = MediaPacket.encodeBind(sessionId: sessionId)
-        var asm = FrameAssembler()
+        let rx = OrderedFrameReceiver()
+        var nackBuf: [Msg.NackEntry] = []
         var lastBind = RemoteClient.nowMs()
+        var lastKfWait = lastBind
+        var lastNackAt: UInt64 = 0
         while !isClosed {
-            if let (data, _) = media.receive(timeoutMs: 200) {
+            if let (data, _) = media.receive(timeoutMs: 30), !data.isEmpty {
                 if MediaPacket.isBindAck(data) {
                     statsLock.lock()
                     _mediaPathOk = true
                     statsLock.unlock()
-                } else {
-                    let (au, gap) = asm.onPacket(data)
-                    if gap {
-                        statsLock.lock()
-                        _auLost += 1
-                        statsLock.unlock()
-                        listener.onGap()
-                    }
-                    if let au = au {
-                        statsLock.lock()
-                        _auCount += 1
-                        rxBytesTotal += UInt64(au.data.count)
-                        if au.keyframe { _keyframeCount += 1 }
-                        statsLock.unlock()
-                        listener.onAccessUnit(au.data, au.keyframe)
-                    }
+                    lastBind = RemoteClient.nowMs()
+                } else if data.count >= MediaPacket.headerSize,
+                          MediaPacket.le32(data, 0) == MediaPacket.magicMedia,
+                          MediaPacket.le32(data, 4) == sessionId {
+                    rx.add(data, now: RemoteClient.nowMs())
                 }
             }
+
+            // 按 frameId 顺序取出已完整的帧；缺片的帧靠 NACK 重传补齐
             let now = RemoteClient.nowMs()
+            while true {
+                let p = rx.pump(now: now)
+                if p.result == .none { break }
+                if p.result == .gap {
+                    statsLock.lock()
+                    _auLost += 1
+                    statsLock.unlock()
+                    listener.onGap()
+                    continue
+                }
+                guard let au = p.au else { continue }
+                statsLock.lock()
+                _auCount += 1
+                rxBytesTotal += UInt64(au.count)
+                if p.keyframe { _keyframeCount += 1 }
+                statsLock.unlock()
+                listener.onAccessUnit(au, p.keyframe)
+            }
+
+            // 每 25ms 一轮：收集缺片，经 TCP 控制通道请主机补发
+            if now &- lastNackAt >= 25 {
+                lastNackAt = now
+                nackBuf.removeAll(keepingCapacity: true)
+                rx.collectNacks(now: now, into: &nackBuf)
+                if !nackBuf.isEmpty {
+                    statsLock.lock()
+                    _nackRounds += 1
+                    _nacksSent += UInt64(nackBuf.count)
+                    statsLock.unlock()
+                    sendFrame(type: MsgType.nack.rawValue, body: Msg.nackBatch(nackBuf))
+                }
+            }
+
+            // 一直等不到关键帧：主机 GOP=1 秒，超过 1.5 秒就再要一次
+            if rx.needKeyframe && now &- lastKfWait > 1500 {
+                lastKfWait = now
+                requestKeyframe()
+            }
             if now &- lastBind > 2000 {
                 lastBind = now
                 media.send(bind, to: cfg.host, port: cfg.mediaPort)
