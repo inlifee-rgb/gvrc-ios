@@ -28,13 +28,13 @@ struct QualityPreset: Identifiable {
 
 enum QualityPresets {
     static let all: [QualityPreset] = [
-        QualityPreset(key: "smooth", title: "流畅", desc: "30 fps · 2 Mbps · 省流量，适合手机流量/弱网", fps: 30, kbps: 2000),
+        QualityPreset(key: "smooth", title: "流畅", desc: "24 fps · 1.2 Mbps · 省流量，适合手机流量/弱网（默认）", fps: 24, kbps: 1200),
         QualityPreset(key: "balanced", title: "均衡", desc: "30 fps · 4 Mbps · 清晰度与流畅度平衡（推荐）", fps: 30, kbps: 4000),
         QualityPreset(key: "hd", title: "高清", desc: "60 fps · 8 Mbps · 高帧率，适合动作/游戏画面", fps: 60, kbps: 8000)
     ]
 
     static func byKey(_ key: String?) -> QualityPreset {
-        all.first(where: { $0.key == key }) ?? all[1]
+        all.first(where: { $0.key == key }) ?? all[0]
     }
 }
 
@@ -66,7 +66,7 @@ enum Prefs {
     }
 
     static func loadQuality() -> String {
-        UserDefaults.standard.string(forKey: kQuality) ?? "balanced"
+        UserDefaults.standard.string(forKey: kQuality) ?? "smooth"
     }
 
     static func saveQuality(_ key: String) {

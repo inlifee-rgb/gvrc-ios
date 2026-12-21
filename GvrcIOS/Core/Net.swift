@@ -167,6 +167,10 @@ final class UdpSocket {
         }
         var reuse: Int32 = 1
         _ = setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &reuse, socklen_t(MemoryLayout<Int32>.size))
+        // 关键帧往往 100~300 个分片连发，默认接收缓冲（约几十 KB）在弱网/高码率下会直接丢包；
+        // 放大到 4MB，与 Android 端一致（系统可能自动限幅，设置失败不影响连接）。
+        var rcv: Int32 = 4 * 1024 * 1024
+        _ = setsockopt(s, SOL_SOCKET, SO_RCVBUF, &rcv, socklen_t(MemoryLayout<Int32>.size))
         fd = s
     }
 

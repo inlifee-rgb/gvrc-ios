@@ -114,3 +114,14 @@ git push -u origin main
 - 产物在 Actions 运行页底部 Artifacts → `GvrcIOS-ipa`（zip），解压后即 `GvrcIOS-unsigned.ipa`。
 - 仓库设为 Public 时 macOS runner 免费不限量；Private 每月 200 分钟（2000 分钟按 10 倍折算），需绑定支付方式，建议把 spending limit 设成 $1。
 - 每次构建约 2–4 分钟。
+
+
+## 7. 0.4.0 (2) 更新记录（2026-12-21）
+
+- **NACK/ARQ 缺片重传**：`Core/Protocol.swift` 新增 `MsgType.nack = 14`、`Msg.NackEntry`、`nackBatch`（u16 n + [u32 frameId][u16 fragCount][bitmap ceil(fc/8)，1=缺失]，fragCount=0 表示整帧缺失）；`Core/MediaPacket.swift` 新增 `OrderedFrameReceiver`（窗口 400 帧、25ms 一轮补片、每帧最多 12 次、每轮最多 16 帧、对齐保持 500ms、等关键帧 2500ms）；`Core/RemoteClient.swift` 的 `udpLoop` 改为按序重组 + 缺片请求 + 1.5s 无关键帧请求关键帧 + 2s 重发 BIND。
+- **版本**：`CFBundleShortVersionString 0.4.0`、`CURRENT_PROJECT_VERSION 2`。
+- **CI**：`.github/workflows/ios-build.yml` 修复发布步骤末尾残留的 `retention-days: 30`（曾被 shell 当命令执行导致假失败，实际 Release 已上传）。
+  - Actions run 4（id 50658424977，commit `79731f3`）**success**。
+  - 产物发布到 GitHub Release 标签 **`ci-latest`**：`GvrcIOS-unsigned.ipa` 264,415 B，digest `sha256:f612583a35a38febf9c32cff2a5a8e570f99d020bbc66d6f9545e409f6abfbd8`；body「版本 0.4.0 (2) · commit 79731f3…」。若 Release 上传失败，工作流会退到 `assets` 分支兜底。
+  - 本地归档：`ios/dist/GvrcIOS-0.4.0-unsigned.ipa`（264,415 B，sha256 `a30cba13e60518d1b29c2a3ce23abeed25a09627bdb2c5504e6ea6d120d4af92`，run 3 同代码产物）。
+- 说明：本轮主机端（Gvrc.exe）的编码器退避/保温/自适应兜底改动在协议上完全兼容 iOS 0.4.0(2)，无需重发 IPA；iOS 端若在弱网（丢片多）下补片不足，可参考 Android 将每帧补片上限从 12 提到 24。

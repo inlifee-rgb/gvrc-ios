@@ -51,7 +51,7 @@ final class AppModel: ObservableObject {
     @Published var connecting = false
     @Published var favorites: [FavoriteDevice] = []
     @Published var recent: [RecentDevice] = []
-    @Published var quality = "balanced"
+    @Published var quality = "smooth"
     @Published var toast: String?
     @Published var session: SessionRequest?
     @Published var inputDialog: InputDialogState?

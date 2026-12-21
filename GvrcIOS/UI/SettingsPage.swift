@@ -61,7 +61,7 @@ struct SettingsPage: View {
 
                 VStack(alignment: .leading, spacing: 0) {
                     InfoRow(key: "应用名称", value: "GVRC 远程（iOS）")
-                    InfoRow(key: "版本", value: "0.3.0")
+                    InfoRow(key: "版本", value: (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.4.1") + " (" + (Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "3") + ")")
                     InfoRow(key: "协议", value: "GVRC v1 · 局域网直连")
                     InfoRow(key: "视频解码", value: "H.264 · VideoToolbox 硬件解码")
                     Text("自研局域网远程桌面：独立协议与后端，不依赖任何第三方远控服务。当前 iOS 端为主控端（观看画面 + 触控鼠标 + 软键盘输入），连接运行 GVRC 被控端的 Windows 电脑。同一局域网内自动发现；控制与媒体通道均为明文，请仅在可信网络中使用。")

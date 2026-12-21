@@ -174,10 +174,10 @@ final class OrderedFrameReceiver {
 
     private let windowSlots = 400
     private let nackIntervalMs: UInt64 = 50
-    private let maxNacksPerFrame = 12
+    private let maxNacksPerFrame = 24
     private let maxNacksPerRound = 16
-    private let alignedHoldMs: UInt64 = 500
-    private let keyframeWaitMs: UInt64 = 2500
+    private let alignedHoldMs: UInt64 = 1200
+    private let keyframeWaitMs: UInt64 = 3500
 
     var needKeyframe: Bool {
         lock.lock(); defer { lock.unlock() }
@@ -323,7 +323,7 @@ final class OrderedFrameReceiver {
                 framesEmitted += 1
                 return Pumped(result: .frame, au: au, keyframe: key, frameId: cur.id)
             }
-            if cur.nackCount >= maxNacksPerFrame || now &- waitSince > alignedHoldMs + 400 {
+            if cur.nackCount >= maxNacksPerFrame || now &- waitSince > alignedHoldMs + 500 {
                 resetLocked()
                 framesGap += 1
                 return Pumped(result: .gap, au: nil, keyframe: false, frameId: 0)
