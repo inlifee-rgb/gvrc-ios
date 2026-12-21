@@ -47,12 +47,23 @@ struct DeviceTarget: Identifiable {
     }
 
     static func fromOffline(_ r: RecentDevice) -> DeviceTarget {
-        let isIp = DeviceIds.isIPv4Literal(r.deviceId)
+        var ip: String? = nil
+        var port = Limits.defaultControlPort
+        if DeviceIds.isIPv4Literal(r.deviceId) {
+            ip = r.deviceId
+        } else if let i = r.deviceId.firstIndex(of: ":") {
+            let host = String(r.deviceId[..<i])
+            let portStr = String(r.deviceId[r.deviceId.index(after: i)...])
+            if DeviceIds.isIPv4Literal(host), let p = UInt16(portStr), p > 0 {
+                ip = host
+                port = p
+            }
+        }
         return DeviceTarget(
             deviceId: r.deviceId,
             name: r.name.isEmpty ? r.deviceId : r.name,
-            ip: isIp ? r.deviceId : nil,
-            controlPort: Limits.defaultControlPort,
+            ip: ip,
+            controlPort: port,
             mediaPort: Limits.defaultMediaPort,
             version: "",
             busy: false,
