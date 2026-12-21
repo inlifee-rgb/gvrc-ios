@@ -31,7 +31,7 @@ struct MePage: View {
                             Text("本机")
                                 .font(.system(size: 17, weight: .semibold))
                                 .foregroundColor(Theme.ink)
-                            Text("\(UIDevice.current.model) · GVRC 远程 iOS \(version)")
+                            Text("\(UIDevice.current.model) · 无限猫远程 iOS \(version)")
                                 .font(.system(size: 12))
                                 .foregroundColor(Theme.muted)
                                 .lineLimit(1)
@@ -154,7 +154,7 @@ struct MePage: View {
 
                 WhiteCardBox {
                     VStack(spacing: 0) {
-                        MeRow(k: "应用名称", v: "GVRC 远程（iOS）")
+                        MeRow(k: "应用名称", v: "无限猫远程（iOS）")
                         MeRow(k: "版本", v: version)
                         MeRow(k: "协议", v: "GVRC v1 · 局域网直连")
                         MeRow(k: "视频解码", v: "H.264 · VideoToolbox 硬件解码")
@@ -182,7 +182,7 @@ struct MePage: View {
                     .padding(.vertical, 4)
                 }
 
-                Text("自研局域网远程桌面：独立协议与后端，不依赖任何第三方远控服务。当前 iOS 端为主控端（观看画面 + 触控鼠标 + 中文输入 + 文件传输 + 剪贴板同步），连接运行 GVRC 被控端的 Windows 电脑。控制与媒体通道为明文，请仅在可信网络中使用。")
+                Text("无限猫远程（InfinityCat）：自研局域网远程桌面，独立协议与后端，不依赖任何第三方远控服务。当前 iOS 端为主控端（观看画面 + 触控鼠标 + 中文输入 + 文件传输 + 剪贴板同步），连接运行无限猫远程被控端的 Windows 电脑。控制与媒体通道为明文，请仅在可信网络中使用。")
                     .font(.system(size: 11))
                     .foregroundColor(Theme.muted)
                     .lineSpacing(4)

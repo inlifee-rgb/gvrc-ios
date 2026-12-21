@@ -21,15 +21,15 @@ extension UIColor {
     }
 }
 
-/// 网易 UU 远控同款浅色规范（与 Windows / Android 端 GVRC 保持同一套配色）。
+/// 无限猫远程 InfinityCat · A2 鸢尾（主色 #5530CE / 辅色 #A698FF，与 Windows / Android 端保持同一套配色）。
 enum Theme {
-    static let accent = Color(hex: 0x2E7CF6)
-    static let accentSoft = Color(hex: 0xEAF2FF)
-    static let accentDisabled = Color(hex: 0xA9C8F8)
+    static let accent = Color(hex: 0x5530CE)
+    static let accentSoft = Color(hex: 0xEFEBFF)
+    static let accentDisabled = Color(hex: 0xB9A8EE)
     static let ink = Color(hex: 0x171A20)
     static let muted = Color(hex: 0x8C93A0)
     static let border = Color(hex: 0xEDF0F5)
-    static let bg = Color(hex: 0xF4F6FA)
+    static let bg = Color(hex: 0xF5F4FB)
     static let card = Color.white
     static let field = Color(hex: 0xEEF0F4)
     static let green = Color(hex: 0x22C55E)

@@ -133,7 +133,7 @@ struct SessionScreen: View {
                                         .foregroundColor(.white)
                                         .padding(.horizontal, 7)
                                         .padding(.vertical, 2)
-                                        .background(Color(hex: 0x2E7CF6, alpha: 0.67))
+                                        .background(Color(hex: 0x5530CE, alpha: 0.72))
                                         .clipShape(Capsule())
                                 }
                             }

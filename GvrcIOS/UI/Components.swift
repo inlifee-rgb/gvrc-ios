@@ -181,10 +181,10 @@ struct DeviceThumb: View {
                 .fill(
                     LinearGradient(
                         gradient: Gradient(colors: [
-                            Color(hex: 0x3D8BFF),
-                            Color(hex: 0x5FB2FF),
-                            Color(hex: 0x2E6BE6),
-                            Color(hex: 0x1B4FB8)
+                            Color(hex: 0x8E74E6),
+                            Color(hex: 0xB9A6F7),
+                            Color(hex: 0x6A45D9),
+                            Color(hex: 0x4526A8)
                         ]),
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
@@ -204,7 +204,7 @@ struct OfflineThumb: View {
             Rectangle()
                 .fill(
                     LinearGradient(
-                        gradient: Gradient(colors: [Color(hex: 0x9FB3D9), Color(hex: 0x6D86B4)]),
+                        gradient: Gradient(colors: [Color(hex: 0xABA0D6), Color(hex: 0x7A6BAE)]),
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
                     )
@@ -224,10 +224,10 @@ struct WallpaperPreview: View {
             ZStack {
                 LinearGradient(
                     gradient: Gradient(colors: [
-                        Color(hex: 0x2F7DF6),
-                        Color(hex: 0x65B5FF),
-                        Color(hex: 0x2A66D8),
-                        Color(hex: 0x143E9E)
+                        Color(hex: 0x7A56E0),
+                        Color(hex: 0xC0AEF8),
+                        Color(hex: 0x5B37CF),
+                        Color(hex: 0x3A1F92)
                     ]),
                     startPoint: .topLeading,
                     endPoint: .bottomTrailing

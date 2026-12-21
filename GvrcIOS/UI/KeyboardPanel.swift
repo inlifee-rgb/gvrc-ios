@@ -16,9 +16,9 @@ private let kbModWin = 8
 
 private let kbBg = Color(hex: 0x16171B)
 private let kbKeyBg = Color(hex: 0x2C2E34)
-private let kbKeyActive = Color(hex: 0x3B82F6)
+private let kbKeyActive = Color(hex: 0x6A45D9)
 private let kbMuted = Color(hex: 0x9AA0AB)
-private let kbTint = Color(hex: 0x5B9BFF)
+private let kbTint = Color(hex: 0x9A82E8)
 private let kbText = Color(hex: 0xF2F4F7)
 
 struct KKey: Identifiable {
@@ -278,7 +278,7 @@ struct KeyboardPanel: View {
             if let n = notice {
                 Text(n)
                     .font(.system(size: 11))
-                    .foregroundColor(Color(hex: 0x7FB4FF))
+                    .foregroundColor(Color(hex: 0xB3A0F5))
                     .lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 14)

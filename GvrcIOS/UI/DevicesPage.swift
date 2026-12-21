@@ -142,7 +142,7 @@ struct DevicesPage: View {
                                     .font(.system(size: 15, weight: .semibold))
                                     .foregroundColor(Theme.ink)
                                     .padding(.top, 12)
-                                Text("请确认被控电脑已运行 GVRC 并与手机连接同一 Wi-Fi；也可以手动输入 IP 地址连接。")
+                                Text("请确认被控电脑已运行无限猫远程并与手机连接同一 Wi-Fi；也可以手动输入 IP 地址连接。")
                                     .font(.system(size: 12))
                                     .foregroundColor(Theme.muted)
                                     .multilineTextAlignment(.center)
