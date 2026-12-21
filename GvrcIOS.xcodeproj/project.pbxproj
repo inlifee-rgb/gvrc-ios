@@ -10,8 +10,8 @@
 		4C328F3BBCA7B97E4161FAE9 /* Discovery.swift in Sources */ = {isa = PBXBuildFile; fileRef = EC7E5AF3E28DBA978238AC51 /* Discovery.swift */; };
 		D9B3534836E1D90EC3E6A254 /* MediaPacket.swift in Sources */ = {isa = PBXBuildFile; fileRef = A4245D7FB261A10B1EBF8F0B /* MediaPacket.swift */; };
 		E95B6C80F2BC1A3ECFD9F6A2 /* Net.swift in Sources */ = {isa = PBXBuildFile; fileRef = D42617CD580C27D2B143B563 /* Net.swift */; };
-		5A1B2C3D4E5F60718293A4B5 /* PreviewStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5A1B2C3D4E5F60718293A4B6 /* PreviewStore.swift */; };
 		B51994E9E750C86FE6DB7879 /* Prefs.swift in Sources */ = {isa = PBXBuildFile; fileRef = A6DC24D1D13175A9C1899499 /* Prefs.swift */; };
+		7B67588E88DA0E09C5E17262 /* PreviewStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 431EB2E0CBC604AC086ADFCD /* PreviewStore.swift */; };
 		510C30C7F02B7E816674BDB1 /* Protocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1DF0D5F3D7EFA7402368C98 /* Protocol.swift */; };
 		04EF6D7021409FAD264079D0 /* RemoteClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = CEE1925B0C3000045EBF6A46 /* RemoteClient.swift */; };
 		127059E0B32D6BB0BA9C7967 /* SessionEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = F8F795452FD9A0165564172C /* SessionEngine.swift */; };
@@ -24,6 +24,7 @@
 		2925CD21646D68021F3DF31B /* Dialogs.swift in Sources */ = {isa = PBXBuildFile; fileRef = 783DA1224C07128A11045EA1 /* Dialogs.swift */; };
 		ECC1AF9B0367960CBC79F252 /* FavoritesPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = A781444ED166975F96702E17 /* FavoritesPage.swift */; };
 		9F2BAB751F85E806CA3A4550 /* KeyboardBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = F480FDACCB9423F27412A800 /* KeyboardBar.swift */; };
+		6FB68DC917A3431A2421CED6 /* KeyboardPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = EFFD0C25159ADF49480AF1F0 /* KeyboardPanel.swift */; };
 		0066769E8A0686AA109383DD /* MainScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = 931997B6CF9074B04EA1D255 /* MainScreen.swift */; };
 		0E44275456298D636B34067A /* SessionScreen.swift in Sources */ = {isa = PBXBuildFile; fileRef = F8FBEBC27466C36508296364 /* SessionScreen.swift */; };
 		E3FBFC6AD1389D148CAE5377 /* SettingsPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 81F9B1E02BA3628A01D68802 /* SettingsPage.swift */; };
@@ -37,8 +38,8 @@
 		EC7E5AF3E28DBA978238AC51 /* Discovery.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Discovery.swift; sourceTree = "<group>"; };
 		A4245D7FB261A10B1EBF8F0B /* MediaPacket.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaPacket.swift; sourceTree = "<group>"; };
 		D42617CD580C27D2B143B563 /* Net.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Net.swift; sourceTree = "<group>"; };
-		5A1B2C3D4E5F60718293A4B6 /* PreviewStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PreviewStore.swift; sourceTree = "<group>"; };
 		A6DC24D1D13175A9C1899499 /* Prefs.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Prefs.swift; sourceTree = "<group>"; };
+		431EB2E0CBC604AC086ADFCD /* PreviewStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PreviewStore.swift; sourceTree = "<group>"; };
 		B1DF0D5F3D7EFA7402368C98 /* Protocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Protocol.swift; sourceTree = "<group>"; };
 		CEE1925B0C3000045EBF6A46 /* RemoteClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteClient.swift; sourceTree = "<group>"; };
 		F8F795452FD9A0165564172C /* SessionEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionEngine.swift; sourceTree = "<group>"; };
@@ -51,6 +52,7 @@
 		783DA1224C07128A11045EA1 /* Dialogs.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Dialogs.swift; sourceTree = "<group>"; };
 		A781444ED166975F96702E17 /* FavoritesPage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FavoritesPage.swift; sourceTree = "<group>"; };
 		F480FDACCB9423F27412A800 /* KeyboardBar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyboardBar.swift; sourceTree = "<group>"; };
+		EFFD0C25159ADF49480AF1F0 /* KeyboardPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyboardPanel.swift; sourceTree = "<group>"; };
 		931997B6CF9074B04EA1D255 /* MainScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MainScreen.swift; sourceTree = "<group>"; };
 		F8FBEBC27466C36508296364 /* SessionScreen.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionScreen.swift; sourceTree = "<group>"; };
 		81F9B1E02BA3628A01D68802 /* SettingsPage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsPage.swift; sourceTree = "<group>"; };
@@ -105,8 +107,8 @@
 				EC7E5AF3E28DBA978238AC51 /* Discovery.swift */,
 				A4245D7FB261A10B1EBF8F0B /* MediaPacket.swift */,
 				D42617CD580C27D2B143B563 /* Net.swift */,
-				5A1B2C3D4E5F60718293A4B6 /* PreviewStore.swift */,
 				A6DC24D1D13175A9C1899499 /* Prefs.swift */,
+				431EB2E0CBC604AC086ADFCD /* PreviewStore.swift */,
 				B1DF0D5F3D7EFA7402368C98 /* Protocol.swift */,
 				CEE1925B0C3000045EBF6A46 /* RemoteClient.swift */,
 				F8F795452FD9A0165564172C /* SessionEngine.swift */,
@@ -125,6 +127,7 @@
 				783DA1224C07128A11045EA1 /* Dialogs.swift */,
 				A781444ED166975F96702E17 /* FavoritesPage.swift */,
 				F480FDACCB9423F27412A800 /* KeyboardBar.swift */,
+				EFFD0C25159ADF49480AF1F0 /* KeyboardPanel.swift */,
 				931997B6CF9074B04EA1D255 /* MainScreen.swift */,
 				F8FBEBC27466C36508296364 /* SessionScreen.swift */,
 				81F9B1E02BA3628A01D68802 /* SettingsPage.swift */,
@@ -207,8 +210,8 @@
 				4C328F3BBCA7B97E4161FAE9 /* Discovery.swift in Sources */,
 				D9B3534836E1D90EC3E6A254 /* MediaPacket.swift in Sources */,
 				E95B6C80F2BC1A3ECFD9F6A2 /* Net.swift in Sources */,
-				5A1B2C3D4E5F60718293A4B5 /* PreviewStore.swift in Sources */,
 				B51994E9E750C86FE6DB7879 /* Prefs.swift in Sources */,
+				7B67588E88DA0E09C5E17262 /* PreviewStore.swift in Sources */,
 				510C30C7F02B7E816674BDB1 /* Protocol.swift in Sources */,
 				04EF6D7021409FAD264079D0 /* RemoteClient.swift in Sources */,
 				127059E0B32D6BB0BA9C7967 /* SessionEngine.swift in Sources */,
@@ -221,6 +224,7 @@
 				2925CD21646D68021F3DF31B /* Dialogs.swift in Sources */,
 				ECC1AF9B0367960CBC79F252 /* FavoritesPage.swift in Sources */,
 				9F2BAB751F85E806CA3A4550 /* KeyboardBar.swift in Sources */,
+				6FB68DC917A3431A2421CED6 /* KeyboardPanel.swift in Sources */,
 				0066769E8A0686AA109383DD /* MainScreen.swift in Sources */,
 				0E44275456298D636B34067A /* SessionScreen.swift in Sources */,
 				E3FBFC6AD1389D148CAE5377 /* SettingsPage.swift in Sources */,
@@ -290,7 +294,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 7;
+				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = "";
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -300,7 +304,7 @@
 									"$(inherited)",
 									"@executable_path/Frameworks",
 								);
-				MARKETING_VERSION = 0.4.5;
+				MARKETING_VERSION = 0.3.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.gvrc.remote.ios;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -315,7 +319,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 7;
+				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = "";
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -325,7 +329,7 @@
 									"$(inherited)",
 									"@executable_path/Frameworks",
 								);
-				MARKETING_VERSION = 0.4.5;
+				MARKETING_VERSION = 0.3.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.gvrc.remote.ios;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;

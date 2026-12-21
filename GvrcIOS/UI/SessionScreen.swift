@@ -7,7 +7,7 @@ struct SessionScreen: View {
     let onExit: () -> Void
 
     @StateObject private var engine: SessionEngine
-    @State private var keyboardOn = false
+    @State private var showKbPanel = false
     @State private var scaleFill = false
     @State private var showOps = false
     @State private var clipEnabled = true
@@ -134,7 +134,7 @@ struct SessionScreen: View {
             }
 
             // 底部工具栏（对照 UU 远控页底部黑条四项）
-            if engine.state == .connected && !showOps {
+            if engine.state == .connected && !showOps && !showKbPanel {
                 VStack(spacing: 0) {
                     Spacer(minLength: 0)
                     HStack(spacing: 0) {
@@ -142,8 +142,8 @@ struct SessionScreen: View {
                             Keys.winD(engine)
                             showNotice("已发送「显示桌面」")
                         }
-                        ToolItem(icon: "keyboard", label: "键盘", active: keyboardOn) {
-                            toggleKeyboard()
+                        ToolItem(icon: "keyboard", label: "键盘", active: showKbPanel) {
+                            showKbPanel.toggle()
                         }
                         ToolItem(icon: "square.grid.2x2", label: "展开所有窗口", active: showWindows) {
                             windows = nil
@@ -160,15 +160,13 @@ struct SessionScreen: View {
                 }
             }
 
-            // 软键盘输入条（位于底部工具栏之上）
-            if keyboardOn && engine.state == .connected {
-                VStack(spacing: 0) {
-                    Spacer(minLength: 0)
-                    KeyboardBar(engine: engine)
-                        .frame(height: 46)
-                        .padding(.horizontal, 8)
-                        .padding(.bottom, 6)
-                        .padding(.bottom, 62)
+            // 键盘面板（输入法 / 快捷键 / 电脑键盘 三 Tab）
+            if showKbPanel && engine.state == .connected {
+                ZStack(alignment: .bottom) {
+                    Color(hex: 0x000000, alpha: 0.4)
+                        .ignoresSafeArea()
+                        .onTapGesture { showKbPanel = false }
+                    KeyboardPanel(engine: engine, onClose: { showKbPanel = false })
                 }
             }
 
@@ -590,13 +588,6 @@ struct SessionScreen: View {
                     }
                 }
             }
-        }
-    }
-
-    private func toggleKeyboard() {
-        keyboardOn.toggle()
-        if !keyboardOn {
-            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         }
     }
 
