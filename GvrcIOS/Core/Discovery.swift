@@ -57,6 +57,16 @@ enum DeviceIds {
         }
         return true
     }
+
+    /// 合法连接目标：9 位设备 ID、IPv4 地址，或 IP:端口（非默认控制端口时使用）。
+    static func isEndpoint(_ s: String?) -> Bool {
+        guard let raw = s?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return false }
+        if isValid(raw) || isIPv4Literal(raw) { return true }
+        guard let i = raw.firstIndex(of: ":") else { return false }
+        let host = String(raw[..<i])
+        let portStr = String(raw[raw.index(after: i)...])
+        return isIPv4Literal(host) && (UInt16(portStr) ?? 0) > 0
+    }
 }
 
 /// 局域网发现（UDP 21118）：Viewer 广播 "GVRC-DISCOV-PRB1"（16 字节），

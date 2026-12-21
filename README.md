@@ -172,3 +172,53 @@ git push -u origin main
   Release `ci-latest`：`GvrcIOS-unsigned.ipa` **350,051 B**，digest `sha256:7d5ffec5bcdab7967fc90c9e80b48251c030fcc87f98ee6d11fe4e9751359aa9`；
   本地归档 `ios/dist/GvrcIOS-0.4.2-unsigned.ipa`（解包核对版本 0.4.2 / build 4，可执行文件 795,448 B）。
 - 限制：本机无 Mac/iPhone，仅验证到“云端编译通过 + 代码与 Android 已实测路径逐条对齐”，真机 UI 细节与实际剪贴板/文件写入需 iPhone 实测确认。
+
+## 10. 0.4.3 (5) 更新记录（2026-12-21 11:25）
+
+对照原版 UU 远程截图继续细修界面，并接入与 Windows 0.4.2 / Android 0.4.2 相同的窗口列表协议：
+
+- 协议/网络（`Core/Protocol.swift` / `RemoteClient.swift` / `SessionEngine.swift`）：
+  - `MsgType` 新增 `requestWindows = 21`（空 body）、`windowList = 22`（`[u16 count]{[u64 hwnd][str title]}`，最多 64 条）、
+    `switchWindow = 23`（`[u64 hwnd]`）；新增 `HostWindow: Identifiable`（`hwnd` / `title`）。
+  - `RemoteClient.Listener` 增 `onWindows` 回调，控制循环处理 `windowList`；新增 `requestWindows()`、`switchWindow(hwnd:)`。
+  - `SessionEngine` 增 `onWindows`（主线程派发）、`requestWindows()`、`switchWindow(hwnd:)`。
+- 会话页（`UI/SessionScreen.swift`）：
+  - 底部黑条四项改为「显示桌面 / 键盘 / 展开所有窗口 / 操作」（原「适应·填充」移入操作面板）。
+  - 操作面板在「画质」之后新增「显示方式」两段（适应·完整显示画面 / 填充·裁切铺满屏幕），切换时给提示条。
+  - 新增窗口列表底部弹层：把手条 + 标题「展开所有窗口」+ 副标题「被控电脑上打开的窗口 · 点击切到前台」+ 右侧「刷新」胶囊；
+    `windows == nil` 显示「正在读取被控端窗口…」，空列表显示「被控端当前没有可切换的窗口」，否则 `ScrollView`（最大高 340）列出各窗口
+    （蓝底圆角图标 + 标题 + chevron），点击 `switchWindow(hwnd:)` 并关闭弹层、提示「已切换到「…」」；点遮罩关闭。
+- 可控设备 / 详情页（`UI/DevicesPage.swift` 重写、`UI/Components.swift`、`UI/AppModel.swift`）：
+  - `DevicesPage` 用 `GroupHeader` 做「在线设备 N ⌃ / 离线设备 N」折叠分组，空态文案改为同一 Wi-Fi 提示。
+  - `DeviceRow` / `OfflineRow`：92pt 贴边矩形缩略图（`DeviceThumb` 蓝渐变 / `OfflineThumb` 灰蓝渐变）+ 左上角「在线/使用中」角标 +
+    名称 16pt + 蓝色「电脑」chip + 右箭头，整卡 92pt 高、16pt 圆角。
+  - `DeviceDetailPage`：返回 + 深色状态胶囊（灰点离线 / 琥珀使用中 / 绿点在线，白字 11pt）+ 名称；预览卡居中白色 18pt「进入桌面 / 重新连接 ›」；
+    快速启动四列（远程桌面蓝 / 发送文件绿 / 收藏设备琥珀 / 添加收藏灰底圆形），`AppModel.addFavoriteFromDetail` 去重后写入收藏并 toast。
+- 版本：`CFBundleShortVersionString 0.4.3`、`CFBundleVersion 5`（`Info.plist`、`project.pbxproj`、`project.yml` 同步）。
+- 构建：commit `fcc683d` → Actions run **50720451147**（job 156511216278）**success**（7 个业务步骤全过，03:20:17Z 起约 59s）；
+  Release `ci-latest` body「版本 0.4.3 (5) · commit fcc683d5017307189b92afc35e09e575287a3ba0」，
+  附件 `GvrcIOS-unsigned.ipa` **369,599 B**，digest `sha256:993101d2dc994d444020290ee8d740c99899dbbb295a578d80b4f94dcf4f4c82`；
+  本地归档 `ios/dist/GvrcIOS-0.4.3-unsigned.ipa`（sha256 与 Release 一致；解包核对 `Info.plist` 0.4.3 / build 5，可执行文件 844,776 B）。
+- 限制：本机无 Mac/iPhone，iOS 侧仅验证到“云端编译通过 + 代码与 Android 0.4.2 已实测路径逐条对齐”，真机 UI 细节与窗口切换交互需 iPhone 实测确认。
+
+## 11. 0.4.4 (6) 更新记录（2026-12-21 11:55）
+
+补齐「真实桌面预览屏」（对照原版 UU 设备卡片 / 详情页的预览），并回答 IPA 体积疑问：
+
+- 预览屏（`Core/PreviewStore.swift` 新增，已加入 `GvrcIOS.xcodeproj` 与 `project.yml`）：
+  - 被控端（Windows 0.4.3+）在 TCP 21119 提供缩略图：客户端发 4 字节 `GVP1`，服务端回 `GVP1` + `[u32 BE len]` + JPEG（宽 480，0.7s 缓存）。
+  - `PreviewStore`：POSIX socket 客户端，4 秒节流，成功后写 `Documents/previews/<安全化设备ID>.jpg` 并缓存到内存，主线程回调。
+- 界面（`UI/AppModel.swift` / `UI/DevicesPage.swift` / `UI/MainScreen.swift` / `UI/SessionScreen.swift`）：
+  - `AppModel` 增 `@Published previews: [String: UIImage]`、`refreshPreviews()`（扫描完成 / 会话退出）、`loadPreview(target)`（进详情）。
+  - `DeviceRow` / `OfflineRow` 有预览时显示真实桌面缩略图（92×92 `scaledToFill().clipped()`），无预览回退渐变占位；
+    详情页预览卡有图时 16:9 裁切显示真桌面并叠「进入桌面 / 重新连接 ›」，离线态叠 40% 黑遮罩。
+  - 会话页每 5 秒 `Timer` 刷新一次预览缓存：断开后「离线设备 / 最近连接」仍保留最后画面；冷启动从磁盘恢复。
+  - 手动添加与最近连接支持 `IP:端口`（校验、`fromOffline` 解析、详情显示真实 IP/控制端口）。
+- 版本：`CFBundleShortVersionString 0.4.4`、`CFBundleVersion 6`（Info.plist / project.pbxproj / project.yml 同步）。
+- 构建：commit `994e41e` → run 50722920213 success；commit `15d87dc` → run **50723602744 success**；
+  Release `ci-latest` body「版本 0.4.4 (6) · commit 15d87dc617513a484db898d9380f2d93f9d7d1b3」，
+  附件 `GvrcIOS-unsigned.ipa` **386,078 B**，digest `sha256:a59490c5e04067e14447172baed2ab213ecbb9b14d9770d439bfc105f8b1de94`；
+  本地 `ios/dist/GvrcIOS-0.4.4-unsigned.ipa`（解包 `Info.plist` 0.4.4 / build 6，可执行文件 879,944 B）。
+- 体积说明：IPA 解包仅 6 个文件（可执行文件 879,944 B、Assets.car 79,007 B、两个图标、Info.plist、PkgInfo）；21 个 Swift 源文件 5,400+ 行，
+  纯原生 SwiftUI、无三方 SDK/大资源，未签名压缩后 386KB 属正常。原版 75MB IPA 主要是 47.3MB 主二进制 + 25.8MB Assets.car + 约 6MB 推送/账号/支付 SDK。
+- 边界：Windows 无法运行 iOS，客户端验证到“云端编译通过 + 与 Android 0.4.3 已实测路径逐条一致”；iOS 端离线缓存/预览更新待真机确认。

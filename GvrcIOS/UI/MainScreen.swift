@@ -73,8 +73,8 @@ struct RootView: View {
             model.scan()
         }
         .onReceive(refreshTimer) { _ in
-            if model.page == "devices" && model.detail == nil && !model.scanning {
-                model.scan()
+            if model.page == "devices" && model.detail == nil {
+                model.scan(silent: true)
             }
         }
         .fullScreenCover(item: $model.session) { req in

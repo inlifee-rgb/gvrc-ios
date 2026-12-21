@@ -7,7 +7,7 @@ struct AssistPage: View {
     @State private var err: String?
 
     private var canGo: Bool {
-        let idOk = DeviceIds.isValid(pid) || DeviceIds.isIPv4Literal(pid.trimmingCharacters(in: .whitespacesAndNewlines))
+        let idOk = DeviceIds.isEndpoint(pid)
         let codeOk = !pcode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         return idOk && codeOk && !model.connecting
     }
@@ -53,9 +53,9 @@ struct AssistPage: View {
                         UuField(
                             placeholder: "请输入设备ID",
                             text: $pid,
-                            limit: 15,
+                            limit: 21,
                             filter: { raw in
-                                String(raw.filter { $0.isNumber || $0 == " " || $0 == "." })
+                                String(raw.filter { $0.isNumber || $0 == " " || $0 == "." || $0 == ":" })
                             }
                         )
                         .padding(.top, 8)
@@ -159,9 +159,9 @@ struct AssistPage: View {
 
     private func submit() {
         err = nil
-        let idOk = DeviceIds.isValid(pid) || DeviceIds.isIPv4Literal(pid.trimmingCharacters(in: .whitespacesAndNewlines))
+        let idOk = DeviceIds.isEndpoint(pid)
         if !idOk {
-            err = "请输入 9 位设备 ID（或局域网 IP 地址）"
+            err = "请输入 9 位设备 ID（或局域网 IP，可加 :端口）"
         } else if pcode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             err = "请输入设备验证码"
         } else if model.connecting {

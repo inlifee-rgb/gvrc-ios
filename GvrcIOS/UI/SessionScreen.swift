@@ -547,9 +547,12 @@ struct SessionScreen: View {
 
     private func handleClipboard(_ text: String) {
         let preview = String(text.prefix(24)).replacingOccurrences(of: "\n", with: " ")
-        showNotice("已同步被控端剪贴板：" + preview)
         if clipEnabled {
             UIPasteboard.general.string = text
+            showNotice("已同步被控端剪贴板：" + preview)
+        } else {
+            // 同步开关关闭时不写入本机剪贴板，提示也如实说明未同步
+            showNotice("被控端复制了新内容（同步剪贴板已关闭）：" + preview)
         }
     }
 

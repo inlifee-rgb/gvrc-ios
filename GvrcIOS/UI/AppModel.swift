@@ -63,6 +63,7 @@ final class AppModel: ObservableObject {
     @Published var previews: [String: UIImage] = [:]
 
     private var toastWork: DispatchWorkItem?
+    private var scanBusy = false
 
     init() {
         favorites = Prefs.loadFavorites()
@@ -89,15 +90,18 @@ final class AppModel: ObservableObject {
 
     // MARK: - 扫描
 
-    func scan() {
-        if scanning { return }
-        scanning = true
+    /// 扫描局域网设备。silent=true 为后台定时刷新：不显示「正在扫描 / 扫描中」文案，避免每 7 秒界面跳动。
+    func scan(silent: Bool = false) {
+        if scanBusy { return }
+        scanBusy = true
+        if !silent { scanning = true }
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let list = Discovery.scan(windowMs: 1200)
             DispatchQueue.main.async {
                 guard let self = self else { return }
                 self.devices = list
                 self.lastScanAt = Date()
+                self.scanBusy = false
                 self.scanning = false
                 self.refreshPreviews()
             }
@@ -325,7 +329,7 @@ final class AppModel: ObservableObject {
             subtitle: "保存后可在「远程协助」页的收藏设备里一键连接；验证码可留空，连接时再输入。",
             fields: [
                 DlgField(key: "name", label: "备注名称", placeholder: "例如 书房电脑", initial: initial?.name ?? ""),
-                DlgField(key: "id", label: "设备 ID / IP 地址", placeholder: "9 位设备 ID 或局域网 IP", initial: initial?.deviceId ?? ""),
+                DlgField(key: "id", label: "设备 ID / IP 地址", placeholder: "9 位设备 ID 或 IP（可加 :端口）", initial: initial?.deviceId ?? ""),
                 DlgField(key: "password", label: "验证码（可选）", placeholder: "6 位验证码", initial: initial?.password ?? "", numeric: true)
             ],
             confirmText: "保存"
@@ -338,10 +342,10 @@ final class AppModel: ObservableObject {
             let id: String
             if DeviceIds.isValid(rawId) {
                 id = DeviceIds.normalize(rawId)
-            } else if DeviceIds.isIPv4Literal(rawId) {
+            } else if DeviceIds.isEndpoint(rawId) {
                 id = rawId
             } else {
-                return "设备 ID 应为 9 位数字，或局域网 IP 地址"
+                return "设备 ID 应为 9 位数字，或局域网 IP（可加 :端口）"
             }
             let fav = FavoriteDevice(name: name, deviceId: id, password: pwd)
             if isAdd {
@@ -353,6 +357,12 @@ final class AppModel: ObservableObject {
             self.showToast(isAdd ? "已收藏设备：\(name)" : "已保存修改")
             return nil
         }
+    }
+
+    /// 设备详情「收藏设备」快捷项：回到「远程协助」页查看已收藏设备。
+    func openFavoritesTab() {
+        detail = nil
+        page = "assist"
     }
 
     func addFavoriteFromDetail(_ target: DeviceTarget) {

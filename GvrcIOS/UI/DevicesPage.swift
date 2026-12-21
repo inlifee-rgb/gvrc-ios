@@ -278,7 +278,7 @@ private struct DeviceRow: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .frame(height: 92)
             .background(Theme.card)
-            .cornerRadius(16)
+            .clipShape(RoundedRectangle(cornerRadius: 16))
         }
         .buttonStyle(PlainButtonStyle())
     }
@@ -320,7 +320,7 @@ private struct OfflineRow: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .frame(height: 92)
             .background(Theme.card)
-            .cornerRadius(16)
+            .clipShape(RoundedRectangle(cornerRadius: 16))
         }
         .buttonStyle(PlainButtonStyle())
     }
@@ -432,7 +432,7 @@ struct DeviceDetailPage: View {
                         .foregroundColor(Theme.ink)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     PillButton(text: "刷新状态", icon: "arrow.clockwise") {
-                        model.scan()
+                        model.scan(silent: true)
                         model.showToast("已重新扫描局域网设备")
                     }
                 }
@@ -445,7 +445,7 @@ struct DeviceDetailPage: View {
                         model.showToast("进入桌面后，点击底部「操作」→「发送文件」")
                     }
                     QuickTile(label: "收藏设备", icon: "star.fill", tint: Color(hex: 0xF59E0B)) {
-                        model.showToast("可在「远程协助」页的收藏设备里一键连接")
+                        model.openFavoritesTab()
                     }
                     QuickTile(label: "添加收藏", icon: "plus", tint: Theme.field, iconTint: Theme.muted, round: true) {
                         model.addFavoriteFromDetail(target)
