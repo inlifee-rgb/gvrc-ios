@@ -222,3 +222,25 @@ git push -u origin main
 - 体积说明：IPA 解包仅 6 个文件（可执行文件 879,944 B、Assets.car 79,007 B、两个图标、Info.plist、PkgInfo）；21 个 Swift 源文件 5,400+ 行，
   纯原生 SwiftUI、无三方 SDK/大资源，未签名压缩后 386KB 属正常。原版 75MB IPA 主要是 47.3MB 主二进制 + 25.8MB Assets.car + 约 6MB 推送/账号/支付 SDK。
 - 边界：Windows 无法运行 iOS，客户端验证到“云端编译通过 + 与 Android 0.4.3 已实测路径逐条一致”；iOS 端离线缓存/预览更新待真机确认。
+
+## 12. 0.4.5 (7) 更新记录（2026-12-21 13:05）
+
+对应 Android 0.4.4 的实测修正（Android 端全界面逐项点击验证，问题与修复同步两端）：
+
+- **后台定时扫描静默化**（`UI/AppModel.swift` / `UI/MainScreen.swift` / `UI/DevicesPage.swift`）：
+  `scan(silent:)` 增加 `scanBusy` 互斥与 `silent` 参数，7 秒定时刷新不再切换 `scanning`（不闪「正在扫描… / 扫描中…」、
+  页面不跳动）；手动「重新扫描」保持扫描中反馈，详情「刷新状态」改用静默刷新 + toast。
+- **剪贴板提示与开关一致**（`UI/SessionScreen.swift`）：`handleClipboard` 仅在 `clipEnabled` 时写 `UIPasteboard` 并提示
+  「已同步被控端剪贴板：…」；关闭时提示「被控端复制了新内容（同步剪贴板已关闭）：…」。
+- **设备卡片预览裁切圆角**（`UI/DevicesPage.swift`）：`DeviceRow` / `OfflineRow` 改为 `.clipShape(RoundedRectangle(cornerRadius: 16))`，
+  修复真实预览图不随卡片圆角裁切的问题。
+- **详情页「收藏设备」快捷项**：由引导 toast 改为 `model.openFavoritesTab()` 跳转「远程协助」页。
+- **`IP:端口` 全链路一致**：`DeviceIds.isEndpoint`（`Core/Discovery.swift`）统一校验 9 位 ID / IPv4 / IP:端口；
+  远程协助输入框允许 `:`（上限 21）、`canGo`/`submit` 使用新校验；收藏设备可保存 `IP:端口` 并一键直连。
+- 版本：`CFBundleShortVersionString 0.4.5`、`CFBundleVersion 7`（`Info.plist` / `project.pbxproj` / `project.yml` 同步）。
+- 构建：commit `9d3d0f2` → Actions run **50732035169** success（job 156547932180，05:00:54Z–05:01:56Z）；
+  Release `ci-latest` body「版本 0.4.5 (7) · commit 9d3d0f2274b8ac7997cc4fef42b25a52ffa3c04f」，附件 `GvrcIOS-unsigned.ipa`
+  **386,978 B**，digest `sha256:c2e842e75dcc99ed700c20148535f7f35e32dbb4fec38f3e0a470af41212dddc`；
+  本地 `ios/dist/GvrcIOS-0.4.5-unsigned.ipa`（解包 `Info.plist` 0.4.5 / build 7，可执行文件 879,952 B）。
+- 边界：无 Mac/iPhone，无法真机逐屏点击；Android 端 34 个界面状态/按钮已在模拟器实测（见 `gvrc/README.md` §15），
+  iOS 侧为与 Android 逐条对齐 + 云端编译通过。
