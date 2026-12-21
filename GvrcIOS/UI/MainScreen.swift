@@ -80,6 +80,7 @@ struct RootView: View {
         .fullScreenCover(item: $model.session) { req in
             SessionScreen(req: req) {
                 model.session = nil
+                model.refreshPreviews()
             }
         }
     }

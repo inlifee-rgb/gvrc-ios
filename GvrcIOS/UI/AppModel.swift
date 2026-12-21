@@ -59,6 +59,8 @@ final class AppModel: ObservableObject {
     @Published var infoDialog: InfoDialogState?
     @Published var detail: DeviceTarget?
     @Published var recentOpen = false
+    /// 设备桌面预览屏：key = 设备 ID（最近连接里的 IP 也使用同一 key），value = 被控端缩略图。
+    @Published var previews: [String: UIImage] = [:]
 
     private var toastWork: DispatchWorkItem?
 
@@ -66,6 +68,11 @@ final class AppModel: ObservableObject {
         favorites = Prefs.loadFavorites()
         recent = Prefs.loadRecent()
         quality = Prefs.loadQuality()
+        for rec in recent {
+            if let img = PreviewStore.shared.cached(rec.deviceId) {
+                previews[rec.deviceId] = img
+            }
+        }
     }
 
     // MARK: - Toast
@@ -92,18 +99,52 @@ final class AppModel: ObservableObject {
                 self.devices = list
                 self.lastScanAt = Date()
                 self.scanning = false
+                self.refreshPreviews()
             }
+        }
+    }
+
+    /// 刷新设备预览屏：离线/最近设备读本地缓存；在线设备同时向被控端 TCP 21119 拉取当前桌面缩略图。
+    func refreshPreviews() {
+        for rec in recent where previews[rec.deviceId] == nil {
+            if let img = PreviewStore.shared.cached(rec.deviceId) {
+                previews[rec.deviceId] = img
+            }
+        }
+        for d in devices {
+            let id = d.announce.deviceId
+            if previews[id] == nil, let img = PreviewStore.shared.cached(id) {
+                previews[id] = img
+            }
+            PreviewStore.shared.refresh(id: id, ip: d.address) { [weak self] img in
+                self?.previews[id] = img
+            }
+        }
+    }
+
+    /// 详情页 / 打开设备时加载预览屏（先本地缓存，再异步向被控端拉最新缩略图）。
+    func loadPreview(_ target: DeviceTarget) {
+        let id = target.deviceId
+        if previews[id] == nil, let img = PreviewStore.shared.cached(id) {
+            previews[id] = img
+        }
+        PreviewStore.shared.refresh(id: id, ip: target.ip) { [weak self] img in
+            self?.previews[id] = img
         }
     }
 
     // MARK: - 设备详情
 
     func openDevice(_ d: DiscoveredDevice) {
-        detail = DeviceTarget.fromOnline(d)
+        let target = DeviceTarget.fromOnline(d)
+        detail = target
+        loadPreview(target)
     }
 
     func openRecent(_ rec: RecentDevice) {
-        detail = DeviceTarget.fromOffline(rec)
+        let target = DeviceTarget.fromOffline(rec)
+        detail = target
+        loadPreview(target)
     }
 
     /// 设备详情页点击「进入桌面 / 重新连接」。
@@ -225,16 +266,23 @@ final class AppModel: ObservableObject {
     func openManualConnect() {
         inputDialog = InputDialogState(
             title: "全部设备 · 手动添加",
-            subtitle: "同一 Wi-Fi 下的被控电脑会自动出现在列表里；也可以直接填写局域网 IP 与端口连接。",
+            subtitle: "同一 Wi-Fi 下的被控电脑会自动出现在列表里；也可以直接填写局域网 IP（可加 :端口，例如 192.168.0.100:21116）连接。",
             fields: [
-                DlgField(key: "ip", label: "IP 地址", placeholder: "例如 192.168.0.100"),
+                DlgField(key: "ip", label: "IP 地址", placeholder: "例如 192.168.0.100 或 IP:端口"),
                 DlgField(key: "code", label: "验证码", placeholder: "6 位验证码", numeric: true)
             ],
             confirmText: "连接"
         ) { [weak self] vals in
             let ip = (vals["ip"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let code = (vals["code"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            if !DeviceIds.isIPv4Literal(ip) { return "请输入正确的 IPv4 地址" }
+            let endpointOk: Bool = {
+                if DeviceIds.isIPv4Literal(ip) { return true }
+                guard let i = ip.firstIndex(of: ":") else { return false }
+                let host = String(ip[..<i])
+                let portStr = String(ip[ip.index(after: i)...])
+                return DeviceIds.isIPv4Literal(host) && (UInt16(portStr) ?? 0) > 0
+            }()
+            if !endpointOk { return "请输入正确的 IPv4 地址（可加 :端口）" }
             if code.isEmpty { return "请输入验证码" }
             self?.connectByTarget(ip, code: code)
             return nil

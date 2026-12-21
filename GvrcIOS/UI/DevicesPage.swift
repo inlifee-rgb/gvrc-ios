@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 private let scanTimeFormatter: DateFormatter = {
     let f = DateFormatter()
@@ -167,7 +168,10 @@ struct DevicesPage: View {
                     }
                     if onlineOpen {
                         ForEach(model.devices) { dev in
-                            DeviceRow(device: dev) {
+                            DeviceRow(
+                                device: dev,
+                                preview: model.previews[dev.announce.deviceId]
+                            ) {
                                 model.openDevice(dev)
                             }
                             Spacer().frame(height: 10)
@@ -182,7 +186,7 @@ struct DevicesPage: View {
                     }
                     if offlineOpen {
                         ForEach(offline) { rec in
-                            OfflineRow(rec: rec) {
+                            OfflineRow(rec: rec, preview: model.previews[rec.deviceId]) {
                                 model.openRecent(rec)
                             }
                             Spacer().frame(height: 10)
@@ -210,16 +214,25 @@ struct DevicesPage: View {
     }
 }
 
-/// 设备卡片：左侧方形缩略图贴边 + 在线胶囊 + 名称 / 蓝色设备 chip + 箭头（对照 UU 卡片）。
+/// 设备卡片：左侧 92pt 预览屏（真实桌面缩略图，没有时回退渐变占位）+ 在线胶囊 + 名称 / 「电脑」chip + 箭头。
 private struct DeviceRow: View {
     let device: DiscoveredDevice
+    var preview: UIImage? = nil
     let onTap: () -> Void
 
     var body: some View {
         Button(action: onTap) {
             HStack(spacing: 12) {
                 ZStack(alignment: .topLeading) {
-                    DeviceThumb()
+                    if let img = preview {
+                        Image(uiImage: img)
+                            .resizable()
+                            .scaledToFill()
+                            .frame(width: 92, height: 92)
+                            .clipped()
+                    } else {
+                        DeviceThumb()
+                    }
                     if device.announce.busy {
                         HStack(spacing: 4) {
                             Circle().fill(Theme.amber).frame(width: 6, height: 6)
@@ -262,13 +275,23 @@ private struct DeviceRow: View {
 
 private struct OfflineRow: View {
     let rec: RecentDevice
+    var preview: UIImage? = nil
     let onTap: () -> Void
 
     var body: some View {
         Button(action: onTap) {
             HStack(spacing: 12) {
-                OfflineThumb()
-                    .frame(width: 92, height: 92)
+                if let img = preview {
+                    // 连过的设备：展示上次连接时的桌面预览屏（与 UU「离线设备」卡片一致）
+                    Image(uiImage: img)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: 92, height: 92)
+                        .clipped()
+                } else {
+                    OfflineThumb()
+                        .frame(width: 92, height: 92)
+                }
 
                 VStack(alignment: .leading, spacing: 7) {
                     Text(rec.name.isEmpty ? rec.deviceId : rec.name)
@@ -342,8 +365,19 @@ struct DeviceDetailPage: View {
                         model.enterDesktop(target: target)
                     } label: {
                         ZStack {
-                            WallpaperPreview()
-                                .aspectRatio(16.0 / 9.0, contentMode: .fit)
+                            if let img = model.previews[target.deviceId] {
+                                Color.clear
+                                    .aspectRatio(16.0 / 9.0, contentMode: .fit)
+                                    .overlay(
+                                        Image(uiImage: img)
+                                            .resizable()
+                                            .scaledToFill()
+                                    )
+                                    .clipped()
+                            } else {
+                                WallpaperPreview()
+                                    .aspectRatio(16.0 / 9.0, contentMode: .fit)
+                            }
                             if !target.online {
                                 Color(hex: 0x000000, alpha: 0.4)
                             }
@@ -434,6 +468,9 @@ struct DeviceDetailPage: View {
                 Spacer().frame(height: 20)
             }
             .padding(.horizontal, 20)
+        }
+        .onAppear {
+            model.loadPreview(target)
         }
     }
 }

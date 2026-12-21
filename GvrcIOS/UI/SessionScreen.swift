@@ -18,6 +18,7 @@ struct SessionScreen: View {
     @State private var everConnected = false
     @State private var showWindows = false
     @State private var windows: [HostWindow]?
+    @State private var previewTimer: Timer?
 
     init(req: SessionRequest, onExit: @escaping () -> Void) {
         self.req = req
@@ -230,8 +231,16 @@ struct SessionScreen: View {
                 windows = list
             }
             engine.start()
+            // 会话期间定时拉取被控端桌面缩略图写入本地缓存：断开后「最近连接」仍保留最后的预览屏
+            PreviewStore.shared.refresh(id: req.deviceId, ip: req.cfg.host)
+            previewTimer?.invalidate()
+            previewTimer = Timer.scheduledTimer(withTimeInterval: 5.0, repeats: true) { _ in
+                PreviewStore.shared.refresh(id: req.deviceId, ip: req.cfg.host)
+            }
         }
         .onDisappear {
+            previewTimer?.invalidate()
+            previewTimer = nil
             UIApplication.shared.isIdleTimerDisabled = false
             engine.stop()
         }

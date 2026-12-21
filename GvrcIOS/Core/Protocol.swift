@@ -6,6 +6,8 @@ import CryptoKit
 enum Limits {
     static let defaultControlPort: UInt16 = 21116
     static let defaultMediaPort: UInt16 = 21117
+    /// 被控端桌面缩略图服务（TCP，发 "GVP1" 回 JPEG），用于设备卡片 / 详情页预览屏。
+    static let defaultPreviewPort: UInt16 = 21119
     static let protocolVersion: UInt32 = 1
     static let maxControlFrame = 16 * 1024 * 1024
     static let nonceSize = 16
