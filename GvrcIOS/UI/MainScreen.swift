@@ -3,6 +3,7 @@ import Combine
 
 struct RootView: View {
     @StateObject private var model = AppModel()
+    @ObservedObject private var updates = UpdateCenter.shared
     private let refreshTimer = Timer.publish(every: 7, on: .main, in: .common).autoconnect()
 
     var body: some View {
@@ -67,10 +68,22 @@ struct RootView: View {
             if model.recentOpen {
                 RecentDialogView(model: model)
             }
+            // 强制更新 / 可选更新覆盖层：启动自动检查后命中版本时盖住整个界面
+            if let u = updates.pending {
+                UpdateOverlay(update: u) {
+                    updates.pending = nil
+                }
+                .id(u.id)
+            }
         }
         .preferredColorScheme(.light)
         .onAppear {
             model.scan()
+            updates.check()
+        }
+        .onReceive(updates.$message.compactMap { $0 }) { msg in
+            model.showToast(msg)
+            updates.message = nil
         }
         .onReceive(refreshTimer) { _ in
             if model.page == "devices" && model.detail == nil {

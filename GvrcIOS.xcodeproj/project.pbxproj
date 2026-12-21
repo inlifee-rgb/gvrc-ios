@@ -15,6 +15,7 @@
 		510C30C7F02B7E816674BDB1 /* Protocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = B1DF0D5F3D7EFA7402368C98 /* Protocol.swift */; };
 		04EF6D7021409FAD264079D0 /* RemoteClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = CEE1925B0C3000045EBF6A46 /* RemoteClient.swift */; };
 		127059E0B32D6BB0BA9C7967 /* SessionEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = F8F795452FD9A0165564172C /* SessionEngine.swift */; };
+		459AB6C2F7A8D2C33AE48DEE /* UpdateCenter.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0E797F0384CCE57267BDEA2 /* UpdateCenter.swift */; };
 		2D57186851D00A6EDAFB6C09 /* VideoDecoder.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF40160D4CD53BC7139BD3B4 /* VideoDecoder.swift */; };
 		4A64EBE55E1A86E4469322CF /* GvrcIOSApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = E04AC4217961B424346A4693 /* GvrcIOSApp.swift */; };
 		E816D2B74204C740C30D2FA0 /* AppModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF78FD6DA7248CF70F05F8A1 /* AppModel.swift */; };
@@ -31,6 +32,7 @@
 		E3FBFC6AD1389D148CAE5377 /* SettingsPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 81F9B1E02BA3628A01D68802 /* SettingsPage.swift */; };
 		23BC070E94C08AE3DF5CC7B8 /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 19ABD83BB7D8C4D12BE4479A /* Theme.swift */; };
 		C24A5E64CED3DAB520EDF816 /* TouchView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7EA4BCE485052D536124D7F /* TouchView.swift */; };
+		48A7D433E3D980F8E4C8F002 /* UpdateOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = 10926533503ACE95D828902F /* UpdateOverlay.swift */; };
 		5522EF1A8361B97F0F19E172 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = AC3D66E8C44BBD1AF5F56639 /* Assets.xcassets */; };
 /* End PBXBuildFile section */
 
@@ -44,6 +46,7 @@
 		B1DF0D5F3D7EFA7402368C98 /* Protocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Protocol.swift; sourceTree = "<group>"; };
 		CEE1925B0C3000045EBF6A46 /* RemoteClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteClient.swift; sourceTree = "<group>"; };
 		F8F795452FD9A0165564172C /* SessionEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionEngine.swift; sourceTree = "<group>"; };
+		B0E797F0384CCE57267BDEA2 /* UpdateCenter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UpdateCenter.swift; sourceTree = "<group>"; };
 		CF40160D4CD53BC7139BD3B4 /* VideoDecoder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoDecoder.swift; sourceTree = "<group>"; };
 		E04AC4217961B424346A4693 /* GvrcIOSApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GvrcIOSApp.swift; sourceTree = "<group>"; };
 		FF78FD6DA7248CF70F05F8A1 /* AppModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppModel.swift; sourceTree = "<group>"; };
@@ -60,6 +63,7 @@
 		81F9B1E02BA3628A01D68802 /* SettingsPage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsPage.swift; sourceTree = "<group>"; };
 		19ABD83BB7D8C4D12BE4479A /* Theme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Theme.swift; sourceTree = "<group>"; };
 		A7EA4BCE485052D536124D7F /* TouchView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TouchView.swift; sourceTree = "<group>"; };
+		10926533503ACE95D828902F /* UpdateOverlay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UpdateOverlay.swift; sourceTree = "<group>"; };
 		AC3D66E8C44BBD1AF5F56639 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		9C8292FC2E6B2C0A35BE1AAF /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -114,6 +118,7 @@
 				B1DF0D5F3D7EFA7402368C98 /* Protocol.swift */,
 				CEE1925B0C3000045EBF6A46 /* RemoteClient.swift */,
 				F8F795452FD9A0165564172C /* SessionEngine.swift */,
+				B0E797F0384CCE57267BDEA2 /* UpdateCenter.swift */,
 				CF40160D4CD53BC7139BD3B4 /* VideoDecoder.swift */,
 			);
 			path = Core;
@@ -136,6 +141,7 @@
 				81F9B1E02BA3628A01D68802 /* SettingsPage.swift */,
 				19ABD83BB7D8C4D12BE4479A /* Theme.swift */,
 				A7EA4BCE485052D536124D7F /* TouchView.swift */,
+				10926533503ACE95D828902F /* UpdateOverlay.swift */,
 			);
 			path = UI;
 			sourceTree = "<group>";
@@ -218,6 +224,7 @@
 				510C30C7F02B7E816674BDB1 /* Protocol.swift in Sources */,
 				04EF6D7021409FAD264079D0 /* RemoteClient.swift in Sources */,
 				127059E0B32D6BB0BA9C7967 /* SessionEngine.swift in Sources */,
+				459AB6C2F7A8D2C33AE48DEE /* UpdateCenter.swift in Sources */,
 				2D57186851D00A6EDAFB6C09 /* VideoDecoder.swift in Sources */,
 				4A64EBE55E1A86E4469322CF /* GvrcIOSApp.swift in Sources */,
 				E816D2B74204C740C30D2FA0 /* AppModel.swift in Sources */,
@@ -234,6 +241,7 @@
 				E3FBFC6AD1389D148CAE5377 /* SettingsPage.swift in Sources */,
 				23BC070E94C08AE3DF5CC7B8 /* Theme.swift in Sources */,
 				C24A5E64CED3DAB520EDF816 /* TouchView.swift in Sources */,
+				48A7D433E3D980F8E4C8F002 /* UpdateOverlay.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -298,7 +306,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 9;
+				CURRENT_PROJECT_VERSION = 10;
 				DEVELOPMENT_TEAM = "";
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -308,7 +316,7 @@
 									"$(inherited)",
 									"@executable_path/Frameworks",
 								);
-				MARKETING_VERSION = 0.5.0;
+				MARKETING_VERSION = 0.6.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.gvrc.remote.ios;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -323,7 +331,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 9;
+				CURRENT_PROJECT_VERSION = 10;
 				DEVELOPMENT_TEAM = "";
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -333,7 +341,7 @@
 									"$(inherited)",
 									"@executable_path/Frameworks",
 								);
-				MARKETING_VERSION = 0.5.0;
+				MARKETING_VERSION = 0.6.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.gvrc.remote.ios;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;

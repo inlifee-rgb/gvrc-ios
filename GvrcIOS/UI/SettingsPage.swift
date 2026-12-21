@@ -159,6 +159,25 @@ struct MePage: View {
                         MeRow(k: "协议", v: "GVRC v1 · 局域网直连")
                         MeRow(k: "视频解码", v: "H.264 · VideoToolbox 硬件解码")
                         Button {
+                            UpdateCenter.shared.check(manual: true)
+                        } label: {
+                            HStack(spacing: 4) {
+                                Text("检查更新")
+                                    .font(.system(size: 13))
+                                    .foregroundColor(Theme.ink)
+                                Spacer(minLength: 0)
+                                Text("GitHub Releases")
+                                    .font(.system(size: 12))
+                                    .foregroundColor(Theme.muted)
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundColor(Theme.chevron)
+                            }
+                            .padding(.vertical, 12)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(PlainButtonStyle())
+                        Button {
                             model.showHelp()
                         } label: {
                             HStack(spacing: 4) {
