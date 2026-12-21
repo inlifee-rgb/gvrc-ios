@@ -1,88 +1,102 @@
 import SwiftUI
 
-struct FavoritesPage: View {
+private let recentDialogTimeFormatter: DateFormatter = {
+    let f = DateFormatter()
+    f.dateFormat = "MM-dd HH:mm"
+    return f
+}()
+
+/// 最近连接弹窗（在「远程协助」页点击「最近连接」弹出）。
+struct RecentDialogView: View {
     @ObservedObject var model: AppModel
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(alignment: .center, spacing: 10) {
-                    PageHeader(
-                        title: "收藏设备",
-                        subtitle: "经常连接的电脑可以收藏，下次无需再输入设备 ID。"
-                    )
-                    Button {
-                        model.editFavorite(index: -1, initial: nil)
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "plus").font(.system(size: 13, weight: .semibold))
-                            Text("添加").font(.system(size: 14, weight: .semibold))
-                        }
-                    }
-                    .buttonStyle(PrimaryButtonStyle(height: 36, fillWidth: false))
-                }
-                .padding(.bottom, 4)
+        ZStack {
+            Color.black.opacity(0.45)
+                .ignoresSafeArea()
+                .onTapGesture { model.recentOpen = false }
 
-                if model.favorites.isEmpty {
-                    EmptyCard(
-                        title: "还没有收藏设备",
-                        desc: "把常连的电脑收藏起来，保存备注名、设备 ID 与验证码，下次一键连接。",
-                        actionText: "添加收藏设备"
-                    ) {
-                        model.editFavorite(index: -1, initial: nil)
-                    }
-                } else {
-                    ForEach(model.favorites.indices, id: \.self) { index in
-                        let fav = model.favorites[index]
-                        VStack(alignment: .leading, spacing: 10) {
-                            HStack(spacing: 12) {
-                                IconBox(systemName: "star.fill", size: 44, iconSize: 20)
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(fav.name)
-                                        .font(.system(size: 15, weight: .semibold))
-                                        .foregroundColor(Theme.ink)
-                                        .lineLimit(1)
-                                    Text(favoriteSubtitle(fav))
-                                        .font(.system(size: 11))
-                                        .foregroundColor(Theme.muted)
-                                        .lineLimit(1)
-                                }
-                                Spacer(minLength: 4)
-                                Button {
-                                    model.editFavorite(index: index, initial: fav)
-                                } label: {
-                                    Image(systemName: "square.and.pencil")
-                                        .font(.system(size: 16))
-                                        .foregroundColor(Theme.muted)
-                                        .frame(width: 34, height: 34)
-                                }
-                                Button {
-                                    model.confirmDeleteFavorite(index: index)
-                                } label: {
-                                    Image(systemName: "trash")
-                                        .font(.system(size: 16))
-                                        .foregroundColor(Theme.muted)
-                                        .frame(width: 34, height: 34)
-                                }
-                            }
-                            Button("连接") {
-                                model.connectFavorite(fav)
-                            }
-                            .buttonStyle(PrimaryButtonStyle(height: 42))
-                        }
-                        .padding(14)
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(alignment: .center, spacing: 8) {
+                    Text("最近连接")
+                        .font(.system(size: 17, weight: .bold))
+                        .foregroundColor(Theme.ink)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .card()
+                    if !model.recent.isEmpty {
+                        Button("清空") {
+                            model.clearRecent()
+                        }
+                        .font(.system(size: 13))
+                        .foregroundColor(Theme.muted)
+                        .buttonStyle(PlainButtonStyle())
                     }
                 }
+                .padding(.bottom, 8)
+
+                if model.recent.isEmpty {
+                    Text("暂无最近连接。发起远控后，这里会保留最近 8 台设备的记录。")
+                        .font(.system(size: 13))
+                        .foregroundColor(Theme.muted)
+                        .lineSpacing(5)
+                        .padding(.vertical, 12)
+                } else {
+                    ScrollView {
+                        VStack(spacing: 0) {
+                            ForEach(model.recent) { rec in
+                                Button {
+                                    model.pickRecent(rec)
+                                } label: {
+                                    HStack(spacing: 10) {
+                                        ZStack {
+                                            RoundedRectangle(cornerRadius: 10)
+                                                .fill(Theme.field)
+                                                .frame(width: 36, height: 36)
+                                            Image(systemName: "clock.arrow.circlepath")
+                                                .font(.system(size: 15, weight: .medium))
+                                                .foregroundColor(Theme.muted)
+                                        }
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(rec.name.isEmpty ? rec.deviceId : rec.name)
+                                                .font(.system(size: 14, weight: .medium))
+                                                .foregroundColor(Theme.ink)
+                                                .lineLimit(1)
+                                            Text(subtitle(rec))
+                                                .font(.system(size: 11))
+                                                .foregroundColor(Theme.muted)
+                                                .lineLimit(1)
+                                        }
+                                        Spacer(minLength: 4)
+                                        Image(systemName: "chevron.right")
+                                            .font(.system(size: 12, weight: .semibold))
+                                            .foregroundColor(Theme.chevron)
+                                    }
+                                    .padding(.vertical, 10)
+                                    .padding(.horizontal, 4)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(PlainButtonStyle())
+                            }
+                        }
+                    }
+                    .frame(maxHeight: 320)
+                }
+
+                PrimaryButton(text: "关闭", enabled: true, height: 44) {
+                    model.recentOpen = false
+                }
+                .padding(.top, 8)
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 14)
+            .padding(.horizontal, 18)
+            .padding(.vertical, 16)
+            .background(Theme.card)
+            .cornerRadius(20)
+            .padding(.horizontal, 24)
         }
     }
 
-    private func favoriteSubtitle(_ fav: FavoriteDevice) -> String {
-        let idPart = DeviceIds.isValid(fav.deviceId) ? "ID \(DeviceIds.format(fav.deviceId))" : fav.deviceId
-        return idPart + (fav.password.isEmpty ? " · 未保存验证码" : " · 已保存验证码")
+    private func subtitle(_ rec: RecentDevice) -> String {
+        let idPart = DeviceIds.isValid(rec.deviceId) ? "ID \(DeviceIds.format(rec.deviceId))" : rec.deviceId
+        if rec.timeUnix <= 0 { return idPart }
+        return idPart + " · " + recentDialogTimeFormatter.string(from: Date(timeIntervalSince1970: TimeInterval(rec.timeUnix)))
     }
 }

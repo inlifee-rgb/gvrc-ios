@@ -125,3 +125,20 @@ git push -u origin main
   - 产物发布到 GitHub Release 标签 **`ci-latest`**：`GvrcIOS-unsigned.ipa` 264,415 B，digest `sha256:f612583a35a38febf9c32cff2a5a8e570f99d020bbc66d6f9545e409f6abfbd8`；body「版本 0.4.0 (2) · commit 79731f3…」。若 Release 上传失败，工作流会退到 `assets` 分支兜底。
   - 本地归档：`ios/dist/GvrcIOS-0.4.0-unsigned.ipa`（264,415 B，sha256 `a30cba13e60518d1b29c2a3ce23abeed25a09627bdb2c5504e6ea6d120d4af92`，run 3 同代码产物）。
 - 说明：本轮主机端（Gvrc.exe）的编码器退避/保温/自适应兜底改动在协议上完全兼容 iOS 0.4.0(2)，无需重发 IPA；iOS 端若在弱网（丢片多）下补片不足，可参考 Android 将每帧补片上限从 12 提到 24。
+
+## 8. 0.4.1 (3) 更新记录（2026-12-21 08:35）
+
+把 Android 端验证过的弱网修复同步到 iOS：
+
+- `Core/Net.swift` UdpSocket：`SO_RCVBUF` 设 4MB（关键帧 100~300 分片连发，默认接收缓冲会被打爆）。
+- `Core/MediaPacket.swift` OrderedFrameReceiver：`maxNacksPerFrame 12→24`、`alignedHoldMs 500→1200`、`keyframeWaitMs 2500→3500`（对齐残帧等待上限同步 500ms）。
+- `Core/Prefs.swift`：`流畅` 档改为 **24 fps · 1.2 Mbps** 并作为默认档（原默认 `balanced` 30fps/4Mbps）；`均衡`/`高清` 保留。
+- `UI/SettingsPage.swift`：关于页版本号改为读取 Bundle（原来硬编码写死 "0.3.0"）。
+- 版本：`CFBundleShortVersionString 0.4.1`、`CFBundleVersion 3`（project.pbxproj / project.yml 同步）。
+- 主机端（Gvrc.exe 0.4.0，sha256 `d92bece4…71e511`）的编码器退避/保温 20s/弱网自适应兜底对 iOS 同样生效，无需改协议。
+
+验证：
+- 提交 `aebd9c5` → Actions run 5（id 50701715245）**success**，全部 7 步通过，耗时约 65 秒。
+- Release `ci-latest`：`GvrcIOS-unsigned.ipa` **265,098 B**，digest `sha256:3c9c065f991a339ac2b40c4084d6e63fd035ac5048d3711dae2a87476f702df6`，body「版本 0.4.1 (3) · commit aebd9c5987f06fa9fc81976e4cc4c038ae0b6bfb」。
+- 本地归档 `ios/dist/GvrcIOS-0.4.1-unsigned.ipa`（265,098 B，sha256 与 Release digest 一致）。
+- 未在真机/签名环境实测：iOS 端构建通过但本机无 iPhone/Xcode，运行期表现（4MB 接收缓冲是否被系统限幅、24fps 档实际解码帧率）待真机确认。

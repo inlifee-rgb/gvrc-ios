@@ -8,27 +8,29 @@ struct RootView: View {
     var body: some View {
         ZStack {
             Theme.bg.ignoresSafeArea()
-            VStack(spacing: 0) {
-                TopBar(scanning: model.scanning) {
-                    model.scan()
-                }
-                Group {
-                    switch model.page {
-                    case "devices":
-                        DevicesPage(model: model)
-                    case "assist":
-                        AssistPage(model: model)
-                    case "favorites":
-                        FavoritesPage(model: model)
-                    default:
-                        SettingsPage(model: model)
+
+            if let target = model.detail {
+                DeviceDetailPage(model: model, target: target)
+            } else {
+                VStack(spacing: 0) {
+                    Group {
+                        switch model.page {
+                        case "devices":
+                            DevicesPage(model: model)
+                        case "cloud":
+                            CloudPage()
+                        case "assist":
+                            AssistPage(model: model)
+                        default:
+                            MePage(model: model)
+                        }
                     }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                BottomBar(page: model.page) { p in
-                    model.page = p
-                    if p == "devices" && model.devices.isEmpty && !model.scanning {
-                        model.scan()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    UuBottomBar(page: model.page) { p in
+                        model.page = p
+                        if p == "devices" && model.devices.isEmpty && !model.scanning {
+                            model.scan()
+                        }
                     }
                 }
             }
@@ -43,12 +45,11 @@ struct RootView: View {
                         .lineSpacing(3)
                         .padding(.horizontal, 16)
                         .padding(.vertical, 10)
-                        .background(Color(hex: 0x1D2129).opacity(0.9))
+                        .background(Color(hex: 0x1D2129, alpha: 0.92))
                         .cornerRadius(12)
                         .padding(.horizontal, 24)
                         .padding(.bottom, 86)
                 }
-                .transition(.opacity)
             }
 
             if let d = model.inputDialog {
@@ -63,13 +64,16 @@ struct RootView: View {
                 InfoDialogView(state: d) { model.infoDialog = nil }
                     .id(d.id)
             }
+            if model.recentOpen {
+                RecentDialogView(model: model)
+            }
         }
         .preferredColorScheme(.light)
         .onAppear {
             model.scan()
         }
         .onReceive(refreshTimer) { _ in
-            if model.page == "devices" && !model.scanning {
+            if model.page == "devices" && model.detail == nil && !model.scanning {
                 model.scan()
             }
         }
@@ -81,94 +85,54 @@ struct RootView: View {
     }
 }
 
-private struct TopBar: View {
-    let scanning: Bool
-    let onRefresh: () -> Void
-
-    var body: some View {
-        HStack(spacing: 8) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 9).fill(Theme.accent).frame(width: 30, height: 30)
-                Image(systemName: "desktopcomputer")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundColor(.white)
-            }
-            Text("GVRC 远程")
-                .font(.system(size: 19, weight: .bold))
-                .foregroundColor(Theme.ink)
-            Pill(text: "LAN", fg: Theme.accent, bg: Theme.accentSoft)
-            Spacer()
-            Button(action: onRefresh) {
-                Group {
-                    if scanning {
-                        ProgressView()
-                            .progressViewStyle(CircularProgressViewStyle(tint: Theme.accent))
-                            .scaleEffect(0.8)
-                    } else {
-                        Image(systemName: "arrow.clockwise")
-                            .font(.system(size: 17, weight: .medium))
-                            .foregroundColor(Theme.muted)
-                    }
-                }
-                .frame(width: 40, height: 40)
-            }
-            .disabled(scanning)
-        }
-        .padding(.horizontal, 16)
-        .frame(height: 54)
-        .background(Theme.card)
-        .overlay(Rectangle().fill(Theme.border).frame(height: 0.5), alignment: .bottom)
-    }
-}
-
-private struct TabItem {
+/// 底部导航：我的设备 / 云设备 / 远程协助 / 我（对照 UU 远控底部 4 tab）。
+private struct UuTabItem {
     let key: String
     let label: String
     let icon: String
-    let iconOn: String
 }
 
-private struct BottomBar: View {
+private struct UuBottomBar: View {
     let page: String
     let onSelect: (String) -> Void
 
-    private let items: [TabItem] = [
-        TabItem(key: "devices", label: "设备", icon: "desktopcomputer", iconOn: "desktopcomputer"),
-        TabItem(key: "assist", label: "远程协助", icon: "rectangle.on.rectangle", iconOn: "rectangle.on.rectangle"),
-        TabItem(key: "favorites", label: "收藏", icon: "star", iconOn: "star.fill"),
-        TabItem(key: "settings", label: "设置", icon: "gearshape", iconOn: "gearshape.fill")
+    private let items: [UuTabItem] = [
+        UuTabItem(key: "devices", label: "我的设备", icon: "desktopcomputer"),
+        UuTabItem(key: "cloud", label: "云设备", icon: "cloud"),
+        UuTabItem(key: "assist", label: "远程协助", icon: "rectangle.on.rectangle"),
+        UuTabItem(key: "me", label: "我", icon: "person")
     ]
 
     var body: some View {
-        HStack(spacing: 0) {
-            ForEach(items, id: \.key) { item in
-                let selected = page == item.key
-                Button {
-                    onSelect(item.key)
-                } label: {
-                    VStack(spacing: 3) {
-                        ZStack {
-                            if selected {
-                                Capsule().fill(Theme.accentSoft).frame(width: 52, height: 28)
-                            }
-                            Image(systemName: selected ? item.iconOn : item.icon)
-                                .font(.system(size: 17, weight: .medium))
-                                .foregroundColor(selected ? Theme.accent : Theme.muted)
+        VStack(spacing: 0) {
+            Rectangle()
+                .fill(Theme.border)
+                .frame(height: 0.5)
+            HStack(spacing: 0) {
+                ForEach(items, id: \.key) { item in
+                    let selected = page == item.key
+                    Button {
+                        onSelect(item.key)
+                    } label: {
+                        VStack(spacing: 3) {
+                            Image(systemName: item.icon)
+                                .font(.system(size: 21, weight: selected ? .semibold : .regular))
+                                .foregroundColor(selected ? Theme.accent : Theme.tabIdle)
+                                .frame(height: 26)
+                            Text(item.label)
+                                .font(.system(size: 11, weight: selected ? .medium : .regular))
+                                .foregroundColor(selected ? Theme.accent : Theme.tabIdle)
                         }
-                        .frame(height: 28)
-                        Text(item.label)
-                            .font(.system(size: 11, weight: selected ? .semibold : .regular))
-                            .foregroundColor(selected ? Theme.accent : Theme.muted)
+                        .frame(maxWidth: .infinity)
+                        .padding(.top, 7)
+                        .padding(.bottom, 4)
+                        .contentShape(Rectangle())
                     }
-                    .frame(maxWidth: .infinity)
-                    .padding(.top, 6)
-                    .padding(.bottom, 4)
-                    .contentShape(Rectangle())
+                    .buttonStyle(PlainButtonStyle())
                 }
-                .buttonStyle(PlainButtonStyle())
             }
+            .frame(height: 60)
         }
-        .background(Theme.card)
-        .overlay(Rectangle().fill(Theme.border).frame(height: 0.5), alignment: .top)
+        .background(Theme.card.ignoresSafeArea(edges: .bottom))
     }
 }

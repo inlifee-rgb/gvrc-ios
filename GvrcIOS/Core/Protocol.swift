@@ -27,6 +27,12 @@ enum MsgType: UInt8 {
     case disconnect = 12
     case hostStats = 13
     case nack = 14
+    case fileOffer = 15
+    case fileAccept = 16
+    case fileReject = 17
+    case fileChunk = 18
+    case fileFinish = 19
+    case fileDone = 20
 }
 
 enum GvrcError: LocalizedError {
@@ -81,6 +87,13 @@ final class BodyWriter {
     @discardableResult
     func i32(_ v: Int32) -> BodyWriter {
         u32(UInt32(bitPattern: v))
+    }
+
+    @discardableResult
+    func u64(_ v: UInt64) -> BodyWriter {
+        u32(UInt32(truncatingIfNeeded: v))
+        u32(UInt32(truncatingIfNeeded: v >> 32))
+        return self
     }
 
     @discardableResult
@@ -152,6 +165,12 @@ struct BodyReader {
 
     mutating func i32() throws -> Int32 {
         Int32(bitPattern: try u32())
+    }
+
+    mutating func u64() throws -> UInt64 {
+        let lo = UInt64(try u32())
+        let hi = UInt64(try u32())
+        return lo | (hi << 32)
     }
 
     mutating func f32() throws -> Float {
@@ -270,6 +289,46 @@ enum Msg {
     static func parseClipboard(_ body: [UInt8]) throws -> String {
         var r = BodyReader(body)
         return try r.str()
+    }
+
+    // MARK: - 文件传输（viewer -> host，与 Windows / Android 端一致）
+
+    static let fileChunkMax = 16 * 1024
+
+    /// 文件发送请求：body = [u32 id][u64 size][str name]
+    static func fileOffer(id: UInt32, size: UInt64, name: String) -> [UInt8] {
+        BodyWriter().u32(id).u64(size).str(name).toBytes()
+    }
+
+    /// 文件分片：body = [u32 id][u32 seq][raw bytes]（不带长度，剩余字节即分片数据）
+    static func fileChunk(id: UInt32, seq: UInt32, data: [UInt8]) -> [UInt8] {
+        var w = BodyWriter(capacity: 8 + data.count)
+        w.u32(id)
+        w.u32(seq)
+        w.raw(data)
+        return w.toBytes()
+    }
+
+    /// 文件发送结束：body = [u32 id]
+    static func fileFinish(id: UInt32) -> [UInt8] {
+        BodyWriter().u32(id).toBytes()
+    }
+
+    /// FileReject：body = [u32 id][str reason]
+    static func parseFileReject(_ body: [UInt8]) throws -> (UInt32, String) {
+        var r = BodyReader(body)
+        let id = try r.u32()
+        let reason = try r.str()
+        return (id, reason)
+    }
+
+    /// FileDone：body = [u32 id][u8 ok][str message]
+    static func parseFileDone(_ body: [UInt8]) throws -> (UInt32, Bool, String) {
+        var r = BodyReader(body)
+        let id = try r.u32()
+        let ok = try r.u8() != 0
+        let msg = try r.str()
+        return (id, ok, msg)
     }
 
     static func pingPong(ts: UInt32) -> [UInt8] {

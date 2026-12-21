@@ -39,10 +39,9 @@ struct InputDialogView: View {
                         .autocorrectionDisabled()
                         .font(.system(size: 15))
                         .foregroundColor(Theme.ink)
-                        .padding(.horizontal, 12)
-                        .frame(height: 44)
+                        .padding(.horizontal, 14)
+                        .frame(height: 48)
                         .background(Theme.field)
-                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.border, lineWidth: 1))
                         .cornerRadius(10)
                     }
                 }
@@ -53,7 +52,7 @@ struct InputDialogView: View {
                 }
                 HStack(spacing: 10) {
                     Button("取消") { onClose() }
-                        .buttonStyle(OutlineButtonStyle(height: 44))
+                        .buttonStyle(OutlineButtonStyle(height: 46))
                     Button(state.confirmText) {
                         var merged = values
                         for f in state.fields where merged[f.key] == nil {
@@ -65,15 +64,14 @@ struct InputDialogView: View {
                             onClose()
                         }
                     }
-                    .buttonStyle(PrimaryButtonStyle(height: 44))
+                    .buttonStyle(PrimaryButtonStyle(height: 46))
                 }
                 .padding(.top, 4)
             }
             .padding(18)
             .background(Theme.card)
-            .cornerRadius(18)
-            .shadow(color: Color.black.opacity(0.18), radius: 24, x: 0, y: 10)
-            .padding(.horizontal, 26)
+            .cornerRadius(20)
+            .padding(.horizontal, 24)
         }
     }
 }
@@ -98,20 +96,19 @@ struct ConfirmDialogView: View {
                     .fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 10) {
                     Button("取消") { onClose() }
-                        .buttonStyle(OutlineButtonStyle(height: 44))
+                        .buttonStyle(OutlineButtonStyle(height: 46))
                     Button(state.confirmText) {
                         state.onConfirm()
                         onClose()
                     }
-                    .buttonStyle(PrimaryButtonStyle(height: 44))
+                    .buttonStyle(PrimaryButtonStyle(height: 46))
                 }
                 .padding(.top, 4)
             }
             .padding(18)
             .background(Theme.card)
-            .cornerRadius(18)
-            .shadow(color: Color.black.opacity(0.18), radius: 24, x: 0, y: 10)
-            .padding(.horizontal, 26)
+            .cornerRadius(20)
+            .padding(.horizontal, 24)
         }
     }
 }
@@ -139,13 +136,12 @@ struct InfoDialogView: View {
                 }
                 .frame(maxHeight: 320)
                 Button("知道了") { onClose() }
-                    .buttonStyle(PrimaryButtonStyle(height: 44))
+                    .buttonStyle(PrimaryButtonStyle(height: 46))
             }
             .padding(18)
             .background(Theme.card)
-            .cornerRadius(18)
-            .shadow(color: Color.black.opacity(0.18), radius: 24, x: 0, y: 10)
-            .padding(.horizontal, 26)
+            .cornerRadius(20)
+            .padding(.horizontal, 24)
         }
     }
 }

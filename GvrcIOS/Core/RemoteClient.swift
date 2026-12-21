@@ -21,6 +21,8 @@ final class RemoteClient {
         var onAccessUnit: ([UInt8], Bool) -> Void = { _, _ in }
         var onDisconnected: (String) -> Void = { _ in }
         var onStatsChanged: () -> Void = {}
+        var onClipboard: (String) -> Void = { _ in }
+        var onFileResult: (UInt32, Bool, String) -> Void = { _, _, _ in }
     }
 
     struct Snapshot {
@@ -188,7 +190,17 @@ final class RemoteClient {
                     statsLock.unlock()
                 }
             case MsgType.clipboard.rawValue:
-                break
+                if let text = try? Msg.parseClipboard(f.body), text.count <= 1_000_000 {
+                    listener.onClipboard(text)
+                }
+            case MsgType.fileReject.rawValue:
+                if let r = try? Msg.parseFileReject(f.body) {
+                    listener.onFileResult(r.0, false, "被控端拒绝接收：" + r.1)
+                }
+            case MsgType.fileDone.rawValue:
+                if let r = try? Msg.parseFileDone(f.body) {
+                    listener.onFileResult(r.0, r.1, r.2)
+                }
             case MsgType.disconnect.rawValue:
                 notifyDisconnected()
                 return
@@ -322,6 +334,55 @@ final class RemoteClient {
         lastKfRequest = now
         kfLock.unlock()
         sendFrame(type: MsgType.requestKeyframe.rawValue, body: [])
+    }
+
+    /// 会话中动态切换画质（主机收到 SetVideo 后重启编码器，输出新参数的关键帧）。
+    func sendVideo(fps: Int, kbps: Int) {
+        sendFrame(type: MsgType.setVideo.rawValue, body: Msg.setVideo(fps: fps, kbps: kbps))
+    }
+
+    /// 把本机剪贴板文本发送到被控端。
+    func sendClipboard(text: String) {
+        sendFrame(type: MsgType.clipboard.rawValue, body: Msg.clipboard(text: text))
+    }
+
+    /// 同步写入一帧（在后台线程用于文件分片发送，保证顺序与背压）。
+    private func writeFrameSync(_ data: Data) {
+        if isClosed { return }
+        writerQueue.sync {
+            guard !self.isClosed, let conn = self.tcp else { return }
+            do {
+                try conn.write(data)
+            } catch {
+            }
+        }
+    }
+
+    /// 发送文件到被控端（阻塞调用线程，请在后台线程调用）。
+    /// 协议：FileOffer(id,size,name) -> 多个 FileChunk(id,seq,≤16KB) -> FileFinish(id)，结果通过 onFileResult 回调。
+    func sendFile(id: UInt32, name: String, size: UInt64, data: Data, progress: (String) -> Void) {
+        let offer = Data(Wire.frameBytes(type: MsgType.fileOffer.rawValue, body: Msg.fileOffer(id: id, size: size, name: name)))
+        writeFrameSync(offer)
+        let chunkSize = Msg.fileChunkMax
+        let total = data.count
+        let count = UInt32((total + chunkSize - 1) / max(chunkSize, 1))
+        var seq: UInt32 = 0
+        var off = 0
+        while off < total && !isClosed {
+            let end = min(off + chunkSize, total)
+            let part = [UInt8](data[off..<end])
+            let frame = Data(Wire.frameBytes(type: MsgType.fileChunk.rawValue, body: Msg.fileChunk(id: id, seq: seq, data: part)))
+            writeFrameSync(frame)
+            off = end
+            seq += 1
+            if seq % 16 == 0 || seq == count {
+                let pct = min(100, Int(Double(off) * 100.0 / Double(max(total, 1))))
+                progress("正在发送文件… \(pct)%")
+            }
+            usleep(1000)
+        }
+        let fin = Data(Wire.frameBytes(type: MsgType.fileFinish.rawValue, body: Msg.fileFinish(id: id)))
+        writeFrameSync(fin)
     }
 
     private func notifyDisconnected() {

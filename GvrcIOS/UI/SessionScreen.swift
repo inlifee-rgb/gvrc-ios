@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 struct SessionScreen: View {
     let req: SessionRequest
@@ -7,12 +8,21 @@ struct SessionScreen: View {
 
     @StateObject private var engine: SessionEngine
     @State private var keyboardOn = false
+    @State private var scaleFill = false
+    @State private var showOps = false
+    @State private var clipEnabled = true
+    @State private var qualityKey: String
+    @State private var notice: String?
+    @State private var noticeWork: DispatchWorkItem?
+    @State private var showFileImporter = false
     @State private var everConnected = false
 
     init(req: SessionRequest, onExit: @escaping () -> Void) {
         self.req = req
         self.onExit = onExit
         _engine = StateObject(wrappedValue: SessionEngine(cfg: req.cfg))
+        let key = QualityPresets.all.first(where: { $0.fps == req.cfg.fps && $0.kbps == req.cfg.kbps })?.key ?? "smooth"
+        _qualityKey = State(initialValue: key)
     }
 
     var body: some View {
@@ -23,7 +33,10 @@ struct SessionScreen: View {
                 let aw = CGFloat(engine.videoW > 0 ? engine.videoW : (engine.stats.videoW > 0 ? engine.stats.videoW : 16))
                 let ah = CGFloat(engine.videoH > 0 ? engine.videoH : (engine.stats.videoH > 0 ? engine.stats.videoH : 9))
                 let ratio = max(aw / max(ah, 1), 0.01)
-                let w = min(geo.size.width, geo.size.height * ratio)
+                let screenRatio = geo.size.width / max(geo.size.height, 1)
+                let w: CGFloat = scaleFill
+                    ? (screenRatio > ratio ? geo.size.width : geo.size.height * ratio)
+                    : (screenRatio < ratio ? geo.size.width : geo.size.height * ratio)
                 let h = w / ratio
                 ZStack {
                     VideoSurface(layer: engine.decoder.layer)
@@ -36,40 +49,46 @@ struct SessionScreen: View {
             }
             .ignoresSafeArea()
 
-            // 顶部工具栏
+            // 顶部：返回 / 状态胶囊 / 设备名 / 状态行
             VStack(spacing: 0) {
-                HStack(spacing: 4) {
+                HStack(alignment: .top, spacing: 8) {
                     Button {
                         exitSession()
                     } label: {
                         Image(systemName: "chevron.left")
-                            .font(.system(size: 18, weight: .semibold))
+                            .font(.system(size: 17, weight: .semibold))
                             .foregroundColor(.white)
-                            .frame(width: 40, height: 40)
+                            .frame(width: 36, height: 36)
+                            .background(Color(hex: 0x000000, alpha: 0.35))
+                            .clipShape(Circle())
                     }
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(req.displayName)
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundColor(.white)
-                            .lineLimit(1)
+                    .buttonStyle(PlainButtonStyle())
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 6) {
+                            statePill
+                            Text(req.displayName)
+                                .font(.system(size: 15, weight: .semibold))
+                                .foregroundColor(.white)
+                                .lineLimit(1)
+                        }
                         Text(statusLine)
-                            .font(.system(size: 11))
-                            .foregroundColor(Theme.toolbarSub)
+                            .font(.system(size: 10))
+                            .foregroundColor(Color.white.opacity(0.82))
                             .lineLimit(1)
                     }
-                    Spacer(minLength: 4)
-                    Button {
-                        toggleKeyboard()
-                    } label: {
-                        Image(systemName: "keyboard")
-                            .font(.system(size: 18))
-                            .foregroundColor(keyboardOn ? Theme.accent : Theme.toolbarSub)
-                            .frame(width: 40, height: 40)
-                    }
+                    Spacer(minLength: 0)
                 }
-                .padding(.horizontal, 4)
-                .padding(.vertical, 6)
-                .background(Theme.toolbarBg.opacity(0.8))
+                .padding(.horizontal, 10)
+                .padding(.top, 4)
+                .padding(.bottom, 10)
+                .background(
+                    LinearGradient(
+                        gradient: Gradient(colors: [Color(hex: 0x000000, alpha: 0.6), Color(hex: 0x000000, alpha: 0.0)]),
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
                 Spacer(minLength: 0)
             }
 
@@ -111,20 +130,89 @@ struct SessionScreen: View {
                 .background(Color.black.opacity(0.8))
             }
 
-            // 软键盘输入条
+            // 底部工具栏（对照 UU 远控页底部黑条四项）
+            if engine.state == .connected && !showOps {
+                VStack(spacing: 0) {
+                    Spacer(minLength: 0)
+                    HStack(spacing: 0) {
+                        ToolItem(icon: "desktopcomputer", label: "显示桌面", active: false) {
+                            Keys.winD(engine)
+                            showNotice("已发送「显示桌面」")
+                        }
+                        ToolItem(icon: "keyboard", label: "键盘", active: keyboardOn) {
+                            toggleKeyboard()
+                        }
+                        ToolItem(
+                            icon: scaleFill ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
+                            label: scaleFill ? "填充" : "适应",
+                            active: scaleFill
+                        ) {
+                            scaleFill.toggle()
+                            showNotice(scaleFill ? "画面已切换为填充（裁切铺满屏幕）" : "画面已切换为适应（完整显示）")
+                        }
+                        ToolItem(icon: "slider.horizontal.3", label: "操作", active: false) {
+                            showOps = true
+                        }
+                    }
+                    .frame(height: 62)
+                    .background(Color(hex: 0x000000, alpha: 0.72))
+                }
+            }
+
+            // 软键盘输入条（位于底部工具栏之上）
             if keyboardOn && engine.state == .connected {
-                VStack {
-                    Spacer()
+                VStack(spacing: 0) {
+                    Spacer(minLength: 0)
                     KeyboardBar(engine: engine)
                         .frame(height: 46)
                         .padding(.horizontal, 8)
                         .padding(.bottom, 6)
+                        .padding(.bottom, 62)
+                }
+            }
+
+            // 操作面板（画质 / 剪贴板 / 文件传输 / 断开）
+            if showOps && engine.state == .connected {
+                Color(hex: 0x000000, alpha: 0.6)
+                    .ignoresSafeArea()
+                    .onTapGesture { showOps = false }
+
+                VStack(spacing: 0) {
+                    Spacer(minLength: 0)
+                    opsSheet
+                }
+                .ignoresSafeArea(edges: .bottom)
+            }
+
+            // 提示条（画质切换 / 剪贴板同步 / 文件进度）—— 最上层
+            if let n = notice {
+                VStack(spacing: 0) {
+                    Text(n)
+                        .font(.system(size: 12))
+                        .foregroundColor(.white)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(Color(hex: 0x000000, alpha: 0.9))
+                        .cornerRadius(12)
+                        .padding(.horizontal, 24)
+                        .padding(.top, 72)
+                    Spacer(minLength: 0)
                 }
             }
         }
         .statusBar(hidden: true)
         .onAppear {
             UIApplication.shared.isIdleTimerDisabled = true
+            engine.onClipboard = { text in
+                handleClipboard(text)
+            }
+            engine.onFileResult = { ok, msg in
+                showNotice(ok ? "文件已保存到被控端：\(msg)" : "文件传输失败：\(msg)")
+            }
+            engine.onFileProgress = { msg in
+                showNotice(msg)
+            }
             engine.start()
         }
         .onDisappear {
@@ -136,7 +224,126 @@ struct SessionScreen: View {
                 everConnected = true
             }
         }
+        .fileImporter(
+            isPresented: $showFileImporter,
+            allowedContentTypes: [.item],
+            allowsMultipleSelection: false
+        ) { result in
+            handleFilePick(result)
+        }
     }
+
+    // MARK: - 子视图
+
+    private var statePill: some View {
+        HStack(spacing: 4) {
+            Circle()
+                .fill(engine.state == .connected ? Theme.green : (engine.state == .connecting ? Theme.amber : Color(hex: 0xB8C0CC)))
+                .frame(width: 6, height: 6)
+            Text(engine.state == .connected ? "在线" : (engine.state == .connecting ? "连接中" : "已断开"))
+                .font(.system(size: 10, weight: .medium))
+                .foregroundColor(.white)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(Color(hex: 0x000000, alpha: 0.45))
+        .clipShape(Capsule())
+    }
+
+    private var opsSheet: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            RoundedRectangle(cornerRadius: 2)
+                .fill(Color(hex: 0xDDE1E8))
+                .frame(width: 36, height: 4)
+                .frame(maxWidth: .infinity)
+                .padding(.top, 10)
+
+            Text("操作")
+                .font(.system(size: 17, weight: .bold))
+                .foregroundColor(Theme.ink)
+                .padding(.top, 14)
+
+            Text("画质")
+                .font(.system(size: 13))
+                .foregroundColor(Theme.muted)
+                .padding(.top, 14)
+
+            HStack(spacing: 10) {
+                ForEach(QualityPresets.all) { p in
+                    let sel = qualityKey == p.key
+                    Button {
+                        qualityKey = p.key
+                        engine.setVideo(fps: p.fps, kbps: p.kbps)
+                        showNotice("画质已切换：\(p.title)（\(p.fps) fps · \(p.kbps / 1000) Mbps）")
+                    } label: {
+                        VStack(spacing: 2) {
+                            Text(p.title)
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundColor(sel ? .white : Theme.ink)
+                            Text("\(p.fps)fps")
+                                .font(.system(size: 10))
+                                .foregroundColor(sel ? Color.white.opacity(0.8) : Theme.muted)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                        .background(sel ? Theme.accent : Theme.field)
+                        .cornerRadius(10)
+                    }
+                    .buttonStyle(PlainButtonStyle())
+                }
+            }
+            .padding(.top, 8)
+
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("同步剪贴板")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundColor(Theme.ink)
+                    Text("开启后可接收被控端复制的文字")
+                        .font(.system(size: 11))
+                        .foregroundColor(Theme.muted)
+                }
+                Spacer(minLength: 0)
+                Toggle("", isOn: $clipEnabled)
+                    .labelsHidden()
+                    .toggleStyle(SwitchToggleStyle(tint: Theme.accent))
+            }
+            .padding(.top, 16)
+
+            HStack(spacing: 10) {
+                SheetAction(text: "发送本机剪贴板") {
+                    sendLocalClipboard()
+                }
+                SheetAction(text: "发送文件") {
+                    showOps = false
+                    showFileImporter = true
+                }
+            }
+            .padding(.top, 6)
+
+            Button {
+                showOps = false
+                exitSession()
+            } label: {
+                Text("断开远控")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundColor(Theme.red)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 48)
+                    .background(Theme.redSoft)
+                    .cornerRadius(10)
+            }
+            .buttonStyle(PlainButtonStyle())
+            .padding(.top, 16)
+            .padding(.bottom, 22)
+        }
+        .padding(.horizontal, 20)
+        .padding(.top, 0)
+        .background(Theme.card)
+        .cornerRadius(22)
+    }
+
+    // MARK: - 状态与动作
 
     private var statusLine: String {
         switch engine.state {
@@ -157,6 +364,61 @@ struct SessionScreen: View {
         }
     }
 
+    private func showNotice(_ text: String) {
+        notice = text
+        noticeWork?.cancel()
+        let work = DispatchWorkItem { [self] in
+            self.notice = nil
+        }
+        noticeWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3.2, execute: work)
+    }
+
+    private func handleClipboard(_ text: String) {
+        let preview = String(text.prefix(24)).replacingOccurrences(of: "\n", with: " ")
+        showNotice("已同步被控端剪贴板：" + preview)
+        if clipEnabled {
+            UIPasteboard.general.string = text
+        }
+    }
+
+    private func sendLocalClipboard() {
+        let text = UIPasteboard.general.string ?? ""
+        if text.isEmpty {
+            showNotice("本机剪贴板为空")
+        } else {
+            engine.sendClipboard(text)
+            let preview = String(text.prefix(24)).replacingOccurrences(of: "\n", with: " ")
+            showNotice("已发送剪贴板内容：" + preview)
+        }
+    }
+
+    private func handleFilePick(_ result: Result<[URL], Error>) {
+        switch result {
+        case .failure(let error):
+            showNotice("无法打开文件选择器：\(error.localizedDescription)")
+        case .success(let urls):
+            guard let url = urls.first else { return }
+            let name = url.lastPathComponent
+            showNotice("正在读取 \(name) …")
+            DispatchQueue.global(qos: .userInitiated).async { [self] in
+                let scoped = url.startAccessingSecurityScopedResource()
+                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                do {
+                    let data = try Data(contentsOf: url)
+                    DispatchQueue.main.async {
+                        self.showNotice("发送完毕，等待被控端确认…")
+                    }
+                    self.engine.sendFile(name: name, data: data)
+                } catch {
+                    DispatchQueue.main.async {
+                        self.showNotice("无法读取所选文件：\(error.localizedDescription)")
+                    }
+                }
+            }
+        }
+    }
+
     private func toggleKeyboard() {
         keyboardOn.toggle()
         if !keyboardOn {
@@ -167,6 +429,31 @@ struct SessionScreen: View {
     private func exitSession() {
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         onExit()
+    }
+}
+
+private struct ToolItem: View {
+    let icon: String
+    let label: String
+    let active: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            VStack(spacing: 3) {
+                Image(systemName: icon)
+                    .font(.system(size: 19, weight: .medium))
+                    .foregroundColor(active ? Theme.accent : .white)
+                    .frame(height: 24)
+                Text(label)
+                    .font(.system(size: 11))
+                    .foregroundColor(active ? Theme.accent : Color.white.opacity(0.9))
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 62)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PlainButtonStyle())
     }
 }
 

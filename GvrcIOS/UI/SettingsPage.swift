@@ -1,102 +1,169 @@
 import SwiftUI
+import UIKit
 
-struct SettingsPage: View {
+/// 「我」页面（UU 风格：本机卡片 + 远程画质 + 关于 + 帮助与反馈）。
+struct MePage: View {
     @ObservedObject var model: AppModel
+
+    private var version: String {
+        let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.4.2"
+        let b = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "4"
+        return v + " (" + b + ")"
+    }
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 10) {
-                PageHeader(title: "设置", subtitle: "远程画质与版本信息。")
-                    .padding(.bottom, 2)
+            VStack(alignment: .leading, spacing: 0) {
+                PageTitle(title: "我")
 
+                // 本机卡片
+                WhiteCardBox {
+                    HStack(spacing: 14) {
+                        ZStack {
+                            Circle()
+                                .fill(Theme.accent)
+                                .frame(width: 52, height: 52)
+                            Image(systemName: "person.fill")
+                                .font(.system(size: 24, weight: .medium))
+                                .foregroundColor(.white)
+                        }
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("本机")
+                                .font(.system(size: 17, weight: .semibold))
+                                .foregroundColor(Theme.ink)
+                            Text("\(UIDevice.current.model) · GVRC 远程 iOS \(version)")
+                                .font(.system(size: 12))
+                                .foregroundColor(Theme.muted)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 4)
+                        HStack(spacing: 4) {
+                            Circle().fill(Theme.green).frame(width: 6, height: 6)
+                            Text("主控端")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundColor(Theme.greenText)
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Theme.greenSoft)
+                        .clipShape(Capsule())
+                    }
+                    .padding(16)
+                }
+
+                // 远程画质
                 Text("远程画质")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundColor(Theme.ink)
-                    .padding(.top, 6)
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundColor(Theme.muted)
+                    .padding(.top, 18)
+                    .padding(.bottom, 8)
 
-                VStack(spacing: 0) {
-                    ForEach(QualityPresets.all.indices, id: \.self) { index in
-                        let preset = QualityPresets.all[index]
-                        Button {
-                            model.setQuality(preset.key)
-                        } label: {
-                            HStack(spacing: 8) {
-                                ZStack {
-                                    Circle()
-                                        .stroke(model.quality == preset.key ? Theme.accent : Theme.chevron, lineWidth: 2)
-                                        .frame(width: 20, height: 20)
+                WhiteCardBox {
+                    VStack(spacing: 0) {
+                        ForEach(QualityPresets.all.indices, id: \.self) { index in
+                            let preset = QualityPresets.all[index]
+                            Button {
+                                model.setQuality(preset.key)
+                            } label: {
+                                HStack(spacing: 8) {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(preset.title)
+                                            .font(.system(size: 15, weight: .semibold))
+                                            .foregroundColor(Theme.ink)
+                                        Text(preset.desc)
+                                            .font(.system(size: 11))
+                                            .foregroundColor(Theme.muted)
+                                            .lineSpacing(3)
+                                            .multilineTextAlignment(.leading)
+                                    }
+                                    Spacer(minLength: 4)
                                     if model.quality == preset.key {
-                                        Circle().fill(Theme.accent).frame(width: 10, height: 10)
+                                        Image(systemName: "checkmark")
+                                            .font(.system(size: 14, weight: .semibold))
+                                            .foregroundColor(Theme.accent)
                                     }
                                 }
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(preset.title)
-                                        .font(.system(size: 15, weight: .semibold))
-                                        .foregroundColor(Theme.ink)
-                                    Text(preset.desc)
-                                        .font(.system(size: 11))
-                                        .foregroundColor(Theme.muted)
-                                        .lineSpacing(3)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                }
-                                Spacer(minLength: 0)
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 12)
+                                .contentShape(Rectangle())
                             }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 10)
+                            .buttonStyle(PlainButtonStyle())
+
+                            if index != QualityPresets.all.count - 1 {
+                                Rectangle()
+                                    .fill(Theme.border)
+                                    .frame(height: 0.5)
+                                    .padding(.horizontal, 16)
+                            }
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+
+                // 关于
+                Text("关于")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundColor(Theme.muted)
+                    .padding(.top, 18)
+                    .padding(.bottom, 8)
+
+                WhiteCardBox {
+                    VStack(spacing: 0) {
+                        MeRow(k: "应用名称", v: "GVRC 远程（iOS）")
+                        MeRow(k: "版本", v: version)
+                        MeRow(k: "协议", v: "GVRC v1 · 局域网直连")
+                        MeRow(k: "视频解码", v: "H.264 · VideoToolbox 硬件解码")
+                        Button {
+                            model.showHelp()
+                        } label: {
+                            HStack(spacing: 4) {
+                                Text("帮助与反馈")
+                                    .font(.system(size: 13))
+                                    .foregroundColor(Theme.ink)
+                                Spacer(minLength: 0)
+                                Text("查看连接说明")
+                                    .font(.system(size: 12))
+                                    .foregroundColor(Theme.muted)
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundColor(Theme.chevron)
+                            }
+                            .padding(.vertical, 12)
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(PlainButtonStyle())
-                        if index != QualityPresets.all.count - 1 {
-                            Rectangle().fill(Theme.border).frame(height: 1).padding(.horizontal, 14)
-                        }
                     }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 4)
                 }
-                .padding(.vertical, 4)
-                .card()
 
-                Text("关于")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundColor(Theme.ink)
-                    .padding(.top, 10)
-
-                VStack(alignment: .leading, spacing: 0) {
-                    InfoRow(key: "应用名称", value: "GVRC 远程（iOS）")
-                    InfoRow(key: "版本", value: (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.4.1") + " (" + (Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "3") + ")")
-                    InfoRow(key: "协议", value: "GVRC v1 · 局域网直连")
-                    InfoRow(key: "视频解码", value: "H.264 · VideoToolbox 硬件解码")
-                    Text("自研局域网远程桌面：独立协议与后端，不依赖任何第三方远控服务。当前 iOS 端为主控端（观看画面 + 触控鼠标 + 软键盘输入），连接运行 GVRC 被控端的 Windows 电脑。同一局域网内自动发现；控制与媒体通道均为明文，请仅在可信网络中使用。")
-                        .font(.system(size: 11))
-                        .foregroundColor(Theme.muted)
-                        .lineSpacing(4)
-                        .padding(.top, 8)
-                }
-                .padding(14)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .card()
-
-                Spacer(minLength: 20)
+                Text("自研局域网远程桌面：独立协议与后端，不依赖任何第三方远控服务。当前 iOS 端为主控端（观看画面 + 触控鼠标 + 中文输入 + 文件传输 + 剪贴板同步），连接运行 GVRC 被控端的 Windows 电脑。控制与媒体通道为明文，请仅在可信网络中使用。")
+                    .font(.system(size: 11))
+                    .foregroundColor(Theme.muted)
+                    .lineSpacing(4)
+                    .padding(.horizontal, 4)
+                    .padding(.top, 12)
+                    .padding(.bottom, 16)
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 14)
+            .padding(.horizontal, 20)
         }
     }
 }
 
-private struct InfoRow: View {
-    let key: String
-    let value: String
+private struct MeRow: View {
+    let k: String
+    let v: String
 
     var body: some View {
-        HStack(alignment: .top, spacing: 0) {
-            Text(key)
+        HStack(spacing: 8) {
+            Text(k)
                 .font(.system(size: 13))
-                .foregroundColor(Theme.muted)
-                .frame(width: 84, alignment: .leading)
-            Text(value)
-                .font(.system(size: 13, weight: .medium))
                 .foregroundColor(Theme.ink)
             Spacer(minLength: 0)
+            Text(v)
+                .font(.system(size: 12))
+                .foregroundColor(Theme.muted)
         }
-        .padding(.vertical, 5)
+        .padding(.vertical, 12)
     }
 }

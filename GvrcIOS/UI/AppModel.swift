@@ -57,6 +57,8 @@ final class AppModel: ObservableObject {
     @Published var inputDialog: InputDialogState?
     @Published var confirmDialog: ConfirmDialogState?
     @Published var infoDialog: InfoDialogState?
+    @Published var detail: DeviceTarget?
+    @Published var recentOpen = false
 
     private var toastWork: DispatchWorkItem?
 
@@ -94,6 +96,35 @@ final class AppModel: ObservableObject {
         }
     }
 
+    // MARK: - 设备详情
+
+    func openDevice(_ d: DiscoveredDevice) {
+        detail = DeviceTarget.fromOnline(d)
+    }
+
+    func openRecent(_ rec: RecentDevice) {
+        detail = DeviceTarget.fromOffline(rec)
+    }
+
+    /// 设备详情页点击「进入桌面 / 重新连接」。
+    func enterDesktop(target: DeviceTarget) {
+        if target.online, let d = target.discovered {
+            askCode(
+                title: "连接到 \(target.name)",
+                subtitle: "请输入被控电脑上显示的 6 位验证码。"
+            ) { [weak self] code in
+                self?.connectByTarget(d.announce.deviceId, code: code, known: d)
+            }
+        } else {
+            askCode(
+                title: "连接到 \(target.name)",
+                subtitle: "请输入对方被控端当前显示的 6 位验证码。"
+            ) { [weak self] code in
+                self?.connectByTarget(target.deviceId, code: code)
+            }
+        }
+    }
+
     // MARK: - 连接
 
     private func parseEndpoint(_ s: String) -> (String?, UInt16) {
@@ -121,6 +152,7 @@ final class AppModel: ObservableObject {
             kbps: preset.kbps
         )
         pushRecent(name: name, id: idForRecent)
+        detail = nil
         session = SessionRequest(cfg: cfg, displayName: name.isEmpty ? idForRecent : name, deviceId: idForRecent)
     }
 
@@ -192,8 +224,8 @@ final class AppModel: ObservableObject {
 
     func openManualConnect() {
         inputDialog = InputDialogState(
-            title: "手动连接",
-            subtitle: "输入被控电脑的局域网 IP 地址与验证码（默认端口 21116 / 21117）。",
+            title: "全部设备 · 手动添加",
+            subtitle: "同一 Wi-Fi 下的被控电脑会自动出现在列表里；也可以直接填写局域网 IP 与端口连接。",
             fields: [
                 DlgField(key: "ip", label: "IP 地址", placeholder: "例如 192.168.0.100"),
                 DlgField(key: "code", label: "验证码", placeholder: "6 位验证码", numeric: true)
@@ -226,13 +258,23 @@ final class AppModel: ObservableObject {
         Prefs.saveRecent(recent)
     }
 
+    func pickRecent(_ rec: RecentDevice) {
+        recentOpen = false
+        askCode(
+            title: "连接到 \(rec.name.isEmpty ? rec.deviceId : rec.name)",
+            subtitle: "请输入对方被控端当前显示的 6 位验证码。"
+        ) { [weak self] code in
+            self?.connectByTarget(rec.deviceId, code: code)
+        }
+    }
+
     // MARK: - 收藏
 
     func editFavorite(index: Int, initial: FavoriteDevice?) {
         let isAdd = index < 0
         inputDialog = InputDialogState(
             title: isAdd ? "添加收藏设备" : "编辑收藏设备",
-            subtitle: "保存后可在「收藏」页一键连接；验证码可留空，连接时再输入。",
+            subtitle: "保存后可在「远程协助」页的收藏设备里一键连接；验证码可留空，连接时再输入。",
             fields: [
                 DlgField(key: "name", label: "备注名称", placeholder: "例如 书房电脑", initial: initial?.name ?? ""),
                 DlgField(key: "id", label: "设备 ID / IP 地址", placeholder: "9 位设备 ID 或局域网 IP", initial: initial?.deviceId ?? ""),
@@ -302,7 +344,7 @@ final class AppModel: ObservableObject {
     func showHelp() {
         infoDialog = InfoDialogState(
             title: "如何获取 ID 和验证码？",
-            message: "1. 在需要被控制的电脑上启动 GVRC 被控端（scripts\\run-host.cmd），或打开 GVRC 主控端在「开始协助」页点击「允许控制本机」。\n\n2. 被控端会显示 9 位设备 ID 和 6 位验证码（例如 678 432 400 / 949 266）。\n\n3. 在手机「远程协助」页填入这两项，点击「远程协助伙伴」。\n\n4. 同一 Wi-Fi 下会自动发现局域网设备，也可直接填写对方电脑的 IP 地址连接。"
+            message: "1. 在需要被控制的电脑上打开 GVRC（一个 exe 既可被控也可控别人），主界面「我的电脑」会显示 9 位本机 ID。\n\n2. 让对方在电脑上点击「允许控制本机」，即可生成 6 位验证码。\n\n3. 在手机「远程协助」页填入伙伴的设备 ID 和验证码，点击「开始远控」。\n\n4. 同一 Wi-Fi 下的电脑会自动出现在「可控设备」列表里，也可以直接填写局域网 IP 地址连接。"
         )
     }
 }

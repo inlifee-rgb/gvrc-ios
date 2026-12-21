@@ -33,6 +33,11 @@ final class SessionEngine: ObservableObject {
     let cfg: RemoteConfig
     let decoder = VideoDecoder()
 
+    /// 会话内事件回调（均在主线程触发）。
+    var onClipboard: ((String) -> Void)?
+    var onFileResult: ((Bool, String) -> Void)?
+    var onFileProgress: ((String) -> Void)?
+
     private var client: RemoteClient?
     private let lock = NSLock()
     private var awaitingKeyframe = true
@@ -83,7 +88,13 @@ final class SessionEngine: ObservableObject {
                     self.failReason = reason
                 }
             },
-            onStatsChanged: {}
+            onStatsChanged: {},
+            onClipboard: { [weak self] text in
+                DispatchQueue.main.async { self?.onClipboard?(text) }
+            },
+            onFileResult: { [weak self] _, ok, msg in
+                DispatchQueue.main.async { self?.onFileResult?(ok, msg) }
+            }
         )
 
         let c = RemoteClient(config: cfg, listener: listener)
@@ -117,6 +128,27 @@ final class SessionEngine: ObservableObject {
 
     func requestKeyframe() {
         client?.requestKeyframe()
+    }
+
+    /// 会话中切换画质。
+    func setVideo(fps: Int, kbps: Int) {
+        client?.sendVideo(fps: fps, kbps: kbps)
+    }
+
+    /// 发送本机剪贴板文本到被控端。
+    func sendClipboard(_ text: String) {
+        client?.sendClipboard(text: text)
+    }
+
+    /// 发送文件到被控端（后台线程分片发送，进度/结果通过回调抛到主线程）。
+    func sendFile(name: String, data: Data) {
+        guard let c = client else { return }
+        let id = UInt32.random(in: 1...0x7FFFFFFF)
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            c.sendFile(id: id, name: name, size: UInt64(data.count), data: data) { msg in
+                DispatchQueue.main.async { self?.onFileProgress?(msg) }
+            }
+        }
     }
 
     private func handleAccessUnit(_ au: [UInt8], keyframe: Bool) {
@@ -293,5 +325,13 @@ enum Keys {
 
     static func escape(_ engine: SessionEngine) {
         sendVk(engine, vk: vkEscape, scan: scanEsc)
+    }
+
+    /// Win + D：显示桌面（最小化所有窗口 / 再按恢复）。
+    static func winD(_ engine: SessionEngine) {
+        engine.sendKey(0x5B, 0x5B, Msg.keyExtended | Msg.keyDown)
+        engine.sendKey(0x44, 0x20, Msg.keyDown)
+        engine.sendKey(0x44, 0x20, 0)
+        engine.sendKey(0x5B, 0x5B, Msg.keyExtended)
     }
 }

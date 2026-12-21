@@ -21,24 +21,27 @@ extension UIColor {
     }
 }
 
-/// 与 Windows / Android 端 GVRC 主界面同一套蓝白浅色配色。
+/// 网易 UU 远控同款浅色规范（与 Windows / Android 端 GVRC 保持同一套配色）。
 enum Theme {
-    static let accent = Color(hex: 0x2E6BE6)
-    static let accentSoft = Color(hex: 0xE8F1FF)
-    static let ink = Color(hex: 0x1D2129)
-    static let muted = Color(hex: 0x86909C)
-    static let border = Color(hex: 0xE2E6EE)
-    static let bg = Color(hex: 0xF2F5FB)
+    static let accent = Color(hex: 0x2E7CF6)
+    static let accentSoft = Color(hex: 0xEAF2FF)
+    static let accentDisabled = Color(hex: 0xA9C8F8)
+    static let ink = Color(hex: 0x171A20)
+    static let muted = Color(hex: 0x8C93A0)
+    static let border = Color(hex: 0xEDF0F5)
+    static let bg = Color(hex: 0xF4F6FA)
     static let card = Color.white
-    static let field = Color(hex: 0xF5F7FA)
-    static let green = Color(hex: 0x12A150)
-    static let greenSoft = Color(hex: 0xE6F7EE)
-    static let red = Color(hex: 0xE5484D)
-    static let redSoft = Color(hex: 0xFDECEC)
-    static let amber = Color(hex: 0xD97706)
-    static let amberSoft = Color(hex: 0xFEF3E2)
-    static let chevron = Color(hex: 0xC0C6D0)
-    static let placeholder = Color(hex: 0xB4BAC5)
+    static let field = Color(hex: 0xEEF0F4)
+    static let green = Color(hex: 0x22C55E)
+    static let greenSoft = Color(hex: 0xE9F9EF)
+    static let greenText = Color(hex: 0x16A34A)
+    static let red = Color(hex: 0xF04438)
+    static let redSoft = Color(hex: 0xFEECEB)
+    static let amber = Color(hex: 0xF59E0B)
+    static let amberSoft = Color(hex: 0xFEF4E2)
+    static let chevron = Color(hex: 0xC8CDD6)
+    static let placeholder = Color(hex: 0xA0A6B1)
+    static let tabIdle = Color(hex: 0x9AA1AD)
     static let toolbarBg = Color(hex: 0x151921)
     static let toolbarSub = Color(hex: 0xB8C0CC)
 }
