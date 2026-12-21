@@ -16,6 +16,8 @@ struct SessionScreen: View {
     @State private var noticeWork: DispatchWorkItem?
     @State private var showFileImporter = false
     @State private var everConnected = false
+    @State private var showWindows = false
+    @State private var windows: [HostWindow]?
 
     init(req: SessionRequest, onExit: @escaping () -> Void) {
         self.req = req
@@ -142,13 +144,11 @@ struct SessionScreen: View {
                         ToolItem(icon: "keyboard", label: "键盘", active: keyboardOn) {
                             toggleKeyboard()
                         }
-                        ToolItem(
-                            icon: scaleFill ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
-                            label: scaleFill ? "填充" : "适应",
-                            active: scaleFill
-                        ) {
-                            scaleFill.toggle()
-                            showNotice(scaleFill ? "画面已切换为填充（裁切铺满屏幕）" : "画面已切换为适应（完整显示）")
+                        ToolItem(icon: "square.grid.2x2", label: "展开所有窗口", active: showWindows) {
+                            windows = nil
+                            showWindows = true
+                            showOps = false
+                            engine.requestWindows()
                         }
                         ToolItem(icon: "slider.horizontal.3", label: "操作", active: false) {
                             showOps = true
@@ -184,6 +184,19 @@ struct SessionScreen: View {
                 .ignoresSafeArea(edges: .bottom)
             }
 
+            // 展开所有窗口（列出被控端可见窗口，点击切到前台）
+            if showWindows && engine.state == .connected {
+                Color(hex: 0x000000, alpha: 0.6)
+                    .ignoresSafeArea()
+                    .onTapGesture { showWindows = false }
+
+                VStack(spacing: 0) {
+                    Spacer(minLength: 0)
+                    windowsSheet
+                }
+                .ignoresSafeArea(edges: .bottom)
+            }
+
             // 提示条（画质切换 / 剪贴板同步 / 文件进度）—— 最上层
             if let n = notice {
                 VStack(spacing: 0) {
@@ -212,6 +225,9 @@ struct SessionScreen: View {
             }
             engine.onFileProgress = { msg in
                 showNotice(msg)
+            }
+            engine.onWindows = { list in
+                windows = list
             }
             engine.start()
         }
@@ -294,6 +310,27 @@ struct SessionScreen: View {
             }
             .padding(.top, 8)
 
+            Text("显示方式")
+                .font(.system(size: 13))
+                .foregroundColor(Theme.muted)
+                .padding(.top, 14)
+
+            HStack(spacing: 10) {
+                segOption("适应", subtitle: "完整显示画面", selected: !scaleFill) {
+                    if scaleFill {
+                        scaleFill = false
+                        showNotice("画面已切换为适应（完整显示）")
+                    }
+                }
+                segOption("填充", subtitle: "裁切铺满屏幕", selected: scaleFill) {
+                    if !scaleFill {
+                        scaleFill = true
+                        showNotice("画面已切换为填充（裁切铺满屏幕）")
+                    }
+                }
+            }
+            .padding(.top, 8)
+
             HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("同步剪贴板")
@@ -339,6 +376,131 @@ struct SessionScreen: View {
         }
         .padding(.horizontal, 20)
         .padding(.top, 0)
+        .background(Theme.card)
+        .cornerRadius(22)
+    }
+
+    private func segOption(_ title: String, subtitle: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 2) {
+                Text(title)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundColor(selected ? .white : Theme.ink)
+                Text(subtitle)
+                    .font(.system(size: 10))
+                    .foregroundColor(selected ? Color.white.opacity(0.8) : Theme.muted)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 9)
+            .background(selected ? Theme.accent : Theme.field)
+            .cornerRadius(10)
+        }
+        .buttonStyle(PlainButtonStyle())
+    }
+
+    private var windowsSheet: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            RoundedRectangle(cornerRadius: 2)
+                .fill(Color(hex: 0xDDE1E8))
+                .frame(width: 36, height: 4)
+                .frame(maxWidth: .infinity)
+                .padding(.top, 10)
+
+            HStack(alignment: .center, spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("展开所有窗口")
+                        .font(.system(size: 17, weight: .bold))
+                        .foregroundColor(Theme.ink)
+                    Text("被控电脑上打开的窗口 · 点击切到前台")
+                        .font(.system(size: 12))
+                        .foregroundColor(Theme.muted)
+                }
+                Spacer(minLength: 0)
+                Button {
+                    windows = nil
+                    engine.requestWindows()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundColor(Theme.ink)
+                        Text("刷新")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundColor(Theme.ink)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(Theme.field)
+                    .clipShape(Capsule())
+                }
+                .buttonStyle(PlainButtonStyle())
+            }
+            .padding(.top, 14)
+
+            if let list = windows {
+                if list.isEmpty {
+                    Text("被控端当前没有可切换的窗口")
+                        .font(.system(size: 13))
+                        .foregroundColor(Theme.muted)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 22)
+                } else {
+                    ScrollView {
+                        VStack(spacing: 0) {
+                            ForEach(Array(list.enumerated()), id: \.element.id) { idx, w in
+                                Button {
+                                    engine.switchWindow(hwnd: w.hwnd)
+                                    showWindows = false
+                                    showNotice("已切换到「\(String(w.title.prefix(22)))」")
+                                } label: {
+                                    HStack(spacing: 10) {
+                                        ZStack {
+                                            RoundedRectangle(cornerRadius: 9)
+                                                .fill(Theme.accentSoft)
+                                                .frame(width: 30, height: 30)
+                                            Image(systemName: "desktopcomputer")
+                                                .font(.system(size: 14))
+                                                .foregroundColor(Theme.accent)
+                                        }
+                                        Text(w.title)
+                                            .font(.system(size: 14))
+                                            .foregroundColor(Theme.ink)
+                                            .lineLimit(1)
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                        Image(systemName: "chevron.right")
+                                            .font(.system(size: 12, weight: .semibold))
+                                            .foregroundColor(Theme.chevron)
+                                    }
+                                    .padding(.vertical, 10)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(PlainButtonStyle())
+                                if idx < list.count - 1 {
+                                    Rectangle()
+                                        .fill(Theme.border)
+                                        .frame(height: 0.6)
+                                }
+                            }
+                        }
+                    }
+                    .frame(maxHeight: 340)
+                    .padding(.top, 6)
+                }
+            } else {
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .scaleEffect(0.8)
+                    Text("正在读取被控端窗口…")
+                        .font(.system(size: 13))
+                        .foregroundColor(Theme.muted)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 22)
+            }
+        }
+        .padding(.horizontal, 20)
+        .padding(.top, 0)
+        .padding(.bottom, 22)
         .background(Theme.card)
         .cornerRadius(22)
     }

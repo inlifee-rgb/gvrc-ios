@@ -23,6 +23,7 @@ final class RemoteClient {
         var onStatsChanged: () -> Void = {}
         var onClipboard: (String) -> Void = { _ in }
         var onFileResult: (UInt32, Bool, String) -> Void = { _, _, _ in }
+        var onWindows: ([HostWindow]) -> Void = { _ in }
     }
 
     struct Snapshot {
@@ -201,6 +202,10 @@ final class RemoteClient {
                 if let r = try? Msg.parseFileDone(f.body) {
                     listener.onFileResult(r.0, r.1, r.2)
                 }
+            case MsgType.windowList.rawValue:
+                if let wins = try? Msg.parseWindowList(f.body) {
+                    listener.onWindows(wins)
+                }
             case MsgType.disconnect.rawValue:
                 notifyDisconnected()
                 return
@@ -344,6 +349,16 @@ final class RemoteClient {
     /// 把本机剪贴板文本发送到被控端。
     func sendClipboard(text: String) {
         sendFrame(type: MsgType.clipboard.rawValue, body: Msg.clipboard(text: text))
+    }
+
+    /// 请求被控端可见窗口列表（结果通过 onWindows 回调）。
+    func requestWindows() {
+        sendFrame(type: MsgType.requestWindows.rawValue, body: Msg.requestWindows())
+    }
+
+    /// 把被控端指定窗口切到前台。
+    func switchWindow(hwnd: UInt64) {
+        sendFrame(type: MsgType.switchWindow.rawValue, body: Msg.switchWindow(hwnd: hwnd))
     }
 
     /// 同步写入一帧（在后台线程用于文件分片发送，保证顺序与背压）。

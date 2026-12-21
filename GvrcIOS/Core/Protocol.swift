@@ -33,6 +33,9 @@ enum MsgType: UInt8 {
     case fileChunk = 18
     case fileFinish = 19
     case fileDone = 20
+    case requestWindows = 21
+    case windowList = 22
+    case switchWindow = 23
 }
 
 enum GvrcError: LocalizedError {
@@ -210,6 +213,13 @@ struct HostStats {
     var viewers: UInt8 = 0
 }
 
+/// 被控端可见窗口（「展开所有窗口」列表）。
+struct HostWindow: Identifiable, Equatable {
+    let hwnd: UInt64
+    let title: String
+    var id: UInt64 { hwnd }
+}
+
 struct AuthResult {
     let ok: Bool
     let message: String
@@ -329,6 +339,32 @@ enum Msg {
         let ok = try r.u8() != 0
         let msg = try r.str()
         return (id, ok, msg)
+    }
+
+    // MARK: - 窗口列表 / 切换（移动端「展开所有窗口」，与 Windows / Android 端一致）
+
+    static let maxWindows = 64
+
+    /// 请求窗口列表：空 body。
+    static func requestWindows() -> [UInt8] { [] }
+
+    /// WindowList：body = [u16 count]{[u64 hwnd][str title]}
+    static func parseWindowList(_ body: [UInt8]) throws -> [HostWindow] {
+        var r = BodyReader(body)
+        let n = min(Int(try r.u16()), maxWindows)
+        var list: [HostWindow] = []
+        list.reserveCapacity(n)
+        for _ in 0..<n {
+            let hwnd = try r.u64()
+            let title = try r.str()
+            list.append(HostWindow(hwnd: hwnd, title: title))
+        }
+        return list
+    }
+
+    /// SwitchWindow：body = [u64 hwnd]
+    static func switchWindow(hwnd: UInt64) -> [UInt8] {
+        BodyWriter().u64(hwnd).toBytes()
     }
 
     static func pingPong(ts: UInt32) -> [UInt8] {

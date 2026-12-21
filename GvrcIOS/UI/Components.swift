@@ -177,7 +177,7 @@ struct InfoChip: View {
 struct DeviceThumb: View {
     var body: some View {
         ZStack {
-            RoundedRectangle(cornerRadius: 12)
+            Rectangle()
                 .fill(
                     LinearGradient(
                         gradient: Gradient(colors: [
@@ -191,27 +191,27 @@ struct DeviceThumb: View {
                     )
                 )
             Image(systemName: "desktopcomputer")
-                .font(.system(size: 27, weight: .medium))
-                .foregroundColor(Color.white.opacity(0.35))
+                .font(.system(size: 32, weight: .medium))
+                .foregroundColor(Color.white.opacity(0.4))
         }
     }
 }
 
-/// 离线设备灰色缩略图。
+/// 离线设备灰蓝色缩略图。
 struct OfflineThumb: View {
     var body: some View {
         ZStack {
-            RoundedRectangle(cornerRadius: 12)
+            Rectangle()
                 .fill(
                     LinearGradient(
-                        gradient: Gradient(colors: [Color(hex: 0xD7DEEA), Color(hex: 0xB9C4D6)]),
+                        gradient: Gradient(colors: [Color(hex: 0x9FB3D9), Color(hex: 0x6D86B4)]),
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
                     )
                 )
             Image(systemName: "desktopcomputer")
-                .font(.system(size: 24, weight: .medium))
-                .foregroundColor(Color.white.opacity(0.55))
+                .font(.system(size: 30, weight: .medium))
+                .foregroundColor(Color.white.opacity(0.4))
         }
     }
 }

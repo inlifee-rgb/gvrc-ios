@@ -142,3 +142,33 @@ git push -u origin main
 - Release `ci-latest`：`GvrcIOS-unsigned.ipa` **265,098 B**，digest `sha256:3c9c065f991a339ac2b40c4084d6e63fd035ac5048d3711dae2a87476f702df6`，body「版本 0.4.1 (3) · commit aebd9c5987f06fa9fc81976e4cc4c038ae0b6bfb」。
 - 本地归档 `ios/dist/GvrcIOS-0.4.1-unsigned.ipa`（265,098 B，sha256 与 Release digest 一致）。
 - 未在真机/签名环境实测：iOS 端构建通过但本机无 iPhone/Xcode，运行期表现（4MB 接收缓冲是否被系统限幅、24fps 档实际解码帧率）待真机确认。
+
+## 9. 0.4.2 (4) 更新记录（2026-12-21 10:35）
+
+对照原版 UU 远程 iOS 截图重做界面，并补齐与 Android 0.4.1 对齐的会话内功能：
+
+- 界面（`UI/Theme.swift` / `Components.swift` / `AppModel.swift` / `MainScreen.swift` / `DevicesPage.swift` / `AssistPage.swift` /
+  `FavoritesPage.swift` / `SettingsPage.swift` / `Dialogs.swift`）：
+  - 配色改为 UU 蓝白系（Accent `#2E7CF6`、Bg `#F4F6FA`、Green `#22C55E`、Red `#F04438`、Amber `#F59E0B` 等）。
+  - 底部四 Tab：我的设备 / 云设备 / 远程协助 / 我（去掉旧顶栏）。
+  - 我的设备：「可控设备」大标题 + 「全部设备」胶囊；在线设备卡（缩略图 + 在线角标 + 名称 + 「电脑」/ID 蓝 chip + 箭头）；
+    离线设备卡（最近访问，取前 5 个）；底部「每 7 秒自动刷新局域网设备 · 最近扫描 HH:mm:ss」。
+  - 设备详情页：返回 + 状态胶囊/在线角标 + 名称；16:9 壁纸预览卡叠「进入桌面 / 重新连接 >」；「文件传输 / 更多」两列；
+    「快速启动」三宫格（远程桌面蓝 / 发送文件绿 / 收藏设备橙）；「设备信息」6 行；底部主按钮。
+  - 远程协助：「远控伙伴设备」卡片（副标题“通过其他设备的【设备ID】及【设备验证码】启动远程控制”、伙伴设备 ID 行 +「最近连接」按钮 →
+    `RecentDialogView` 弹窗、灰底输入框输入设备 ID/验证码、禁用态浅蓝「开始远控」）；「如何获取 ID 和验证码？」；收藏设备 + 添加。
+  - 我：本机卡片（头像 + 型号 + 版本 + 「主控端」绿胶囊）、远程画质三档、关于（版本读 Bundle）；关于/帮助文案改为“开始远控/可控设备”表述。
+  - 会话页：顶部渐变遮罩（返回圆钮 + 状态胶囊 + 设备名 + 状态行）；底部黑条四项（显示桌面 / 键盘 / 适应·填充 / 操作）；
+    操作面板（画质三档、同步剪贴板开关、发送本机剪贴板、发送文件、断开远控）；顶部提示条（3.2s）。
+- 协议/网络（`Core/Protocol.swift` / `RemoteClient.swift` / `SessionEngine.swift`）：
+  - 新增 `MsgType` 15~20 与 `fileOffer/fileChunk/fileFinish` 编码、`parseFileReject/parseFileDone`；`BodyWriter/Reader.u64`。
+  - `RemoteClient`：控制循环处理 `clipboard`（≤1,000,000 字符）、`fileReject`、`fileDone`；新增 `sendVideo(fps:kbps:)`、`sendClipboard(text:)`、
+    `sendFile(id:name:size:data:progress:)`（Offer → 16KB Chunk 每块 1ms 间隔、每 16 块报进度 → Finish）。
+  - `SessionEngine`：`onClipboard/onFileResult/onFileProgress` 回调（主线程）、`setVideo/sendClipboard/sendFile`、
+    `Keys.winD`（Win 键 extended down → D down/up → Win up）。
+  - 会话页文件发送用 `.fileImporter(allowedContentTypes: [.item])`，`startAccessingSecurityScopedResource` 后在后台读入 `Data` 再发。
+- 版本：`CFBundleShortVersionString 0.4.2`、`CFBundleVersion 4`（`Info.plist`、`project.pbxproj`、`project.yml` 同步）。
+- 构建：commit `2f7265c` → Actions run 50712282684 **success**（7 步全过，约 40s）；
+  Release `ci-latest`：`GvrcIOS-unsigned.ipa` **350,051 B**，digest `sha256:7d5ffec5bcdab7967fc90c9e80b48251c030fcc87f98ee6d11fe4e9751359aa9`；
+  本地归档 `ios/dist/GvrcIOS-0.4.2-unsigned.ipa`（解包核对版本 0.4.2 / build 4，可执行文件 795,448 B）。
+- 限制：本机无 Mac/iPhone，仅验证到“云端编译通过 + 代码与 Android 已实测路径逐条对齐”，真机 UI 细节与实际剪贴板/文件写入需 iPhone 实测确认。

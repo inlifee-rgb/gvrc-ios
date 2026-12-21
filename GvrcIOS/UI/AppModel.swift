@@ -307,6 +307,17 @@ final class AppModel: ObservableObject {
         }
     }
 
+    func addFavoriteFromDetail(_ target: DeviceTarget) {
+        if favorites.contains(where: { $0.deviceId == target.deviceId }) {
+            showToast("该设备已在收藏设备中")
+            return
+        }
+        let name = target.name.isEmpty ? target.deviceId : target.name
+        favorites.append(FavoriteDevice(name: name, deviceId: target.deviceId, password: ""))
+        Prefs.saveFavorites(favorites)
+        showToast("已收藏设备：\(name)")
+    }
+
     func confirmDeleteFavorite(index: Int) {
         guard index >= 0 && index < favorites.count else { return }
         let fav = favorites[index]

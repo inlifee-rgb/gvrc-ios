@@ -37,6 +37,7 @@ final class SessionEngine: ObservableObject {
     var onClipboard: ((String) -> Void)?
     var onFileResult: ((Bool, String) -> Void)?
     var onFileProgress: ((String) -> Void)?
+    var onWindows: (([HostWindow]) -> Void)?
 
     private var client: RemoteClient?
     private let lock = NSLock()
@@ -94,6 +95,9 @@ final class SessionEngine: ObservableObject {
             },
             onFileResult: { [weak self] _, ok, msg in
                 DispatchQueue.main.async { self?.onFileResult?(ok, msg) }
+            },
+            onWindows: { [weak self] wins in
+                DispatchQueue.main.async { self?.onWindows?(wins) }
             }
         )
 
@@ -138,6 +142,16 @@ final class SessionEngine: ObservableObject {
     /// 发送本机剪贴板文本到被控端。
     func sendClipboard(_ text: String) {
         client?.sendClipboard(text: text)
+    }
+
+    /// 请求被控端窗口列表。
+    func requestWindows() {
+        client?.requestWindows()
+    }
+
+    /// 切换到被控端指定窗口。
+    func switchWindow(hwnd: UInt64) {
+        client?.switchWindow(hwnd: hwnd)
     }
 
     /// 发送文件到被控端（后台线程分片发送，进度/结果通过回调抛到主线程）。
