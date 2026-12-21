@@ -652,9 +652,17 @@ final class PipController: NSObject, ObservableObject, AVPictureInPictureControl
         controller = nil
     }
 
-    // AVPictureInPictureSampleBufferPlaybackDelegate
+    // AVPictureInPictureSampleBufferPlaybackDelegate（实时流：时间范围无限、始终播放）
 
-    func setPlaying(_ playing: Bool) {}
+    func pictureInPictureController(_ pictureInPictureController: AVPictureInPictureController, setPlaying playing: Bool) {}
+
+    func pictureInPictureControllerTimeRangeForPlayback(_ pictureInPictureController: AVPictureInPictureController) -> CMTimeRange {
+        CMTimeRange(start: .zero, duration: .positiveInfinity)
+    }
+
+    func pictureInPictureControllerIsPlaybackPaused(_ pictureInPictureController: AVPictureInPictureController) -> Bool {
+        false
+    }
 
     func pictureInPictureController(_ pictureInPictureController: AVPictureInPictureController, didTransitionToRenderSize newRenderSize: CMVideoDimensions) {}
 
