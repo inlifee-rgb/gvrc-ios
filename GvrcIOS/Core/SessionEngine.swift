@@ -38,6 +38,7 @@ final class SessionEngine: ObservableObject {
     var onFileResult: ((Bool, String) -> Void)?
     var onFileProgress: ((String) -> Void)?
     var onWindows: (([HostWindow]) -> Void)?
+    var onDisplays: (([HostDisplay]) -> Void)?
 
     private var client: RemoteClient?
     private let lock = NSLock()
@@ -98,6 +99,9 @@ final class SessionEngine: ObservableObject {
             },
             onWindows: { [weak self] wins in
                 DispatchQueue.main.async { self?.onWindows?(wins) }
+            },
+            onDisplays: { [weak self] list in
+                DispatchQueue.main.async { self?.onDisplays?(list) }
             }
         )
 
@@ -152,6 +156,26 @@ final class SessionEngine: ObservableObject {
     /// 切换到被控端指定窗口。
     func switchWindow(hwnd: UInt64) {
         client?.switchWindow(hwnd: hwnd)
+    }
+
+    /// 系统快捷操作（锁定桌面 / 重启 / 关机）。
+    func systemAction(_ action: UInt8) {
+        client?.sendSystemAction(action)
+    }
+
+    /// 主机设置同步。
+    func hostConfig(key: UInt8, value: Bool) {
+        client?.sendHostConfig(key: key, value: value)
+    }
+
+    /// 请求被控端显示器列表。
+    func requestDisplays() {
+        client?.requestDisplays()
+    }
+
+    /// 切换被控端采集显示器。
+    func setDisplay(index: Int) {
+        client?.setDisplay(index: index)
     }
 
     /// 发送文件到被控端（后台线程分片发送，进度/结果通过回调抛到主线程）。
@@ -339,6 +363,38 @@ enum Keys {
 
     static func escape(_ engine: SessionEngine) {
         sendVk(engine, vk: vkEscape, scan: scanEsc)
+    }
+
+    /// Ctrl + Shift + Esc：被控端任务管理器。
+    static func sendCtrlShiftEsc(_ engine: SessionEngine) {
+        engine.sendKey(0xA2, 0x1D, Msg.keyDown)
+        engine.sendKey(0xA0, 0x2A, Msg.keyDown)
+        engine.sendKey(0x1B, 0x01, Msg.keyDown)
+        engine.sendKey(0x1B, 0x01, 0)
+        engine.sendKey(0xA0, 0x2A, 0)
+        engine.sendKey(0xA2, 0x1D, 0)
+    }
+
+    /// Win + Ctrl + ←/→：切换被控端虚拟桌面。
+    static func ctrlWinArrow(_ engine: SessionEngine, right: Bool) {
+        let arrow: UInt16 = right ? 0x27 : 0x25
+        let scan: UInt16 = right ? 0x4D : 0x4B
+        engine.sendKey(0xA2, 0x1D, Msg.keyDown)
+        engine.sendKey(0x5B, 0x5B, Msg.keyExtended | Msg.keyDown)
+        engine.sendKey(arrow, scan, Msg.keyExtended | Msg.keyDown)
+        engine.sendKey(arrow, scan, Msg.keyExtended)
+        engine.sendKey(0x5B, 0x5B, Msg.keyExtended)
+        engine.sendKey(0xA2, 0x1D, 0)
+    }
+
+    /// Win + Ctrl + D：新建虚拟桌面。
+    static func ctrlWinD(_ engine: SessionEngine) {
+        engine.sendKey(0xA2, 0x1D, Msg.keyDown)
+        engine.sendKey(0x5B, 0x5B, Msg.keyExtended | Msg.keyDown)
+        engine.sendKey(0x44, 0x20, Msg.keyDown)
+        engine.sendKey(0x44, 0x20, 0)
+        engine.sendKey(0x5B, 0x5B, Msg.keyExtended)
+        engine.sendKey(0xA2, 0x1D, 0)
     }
 
     /// Win + D：显示桌面（最小化所有窗口 / 再按恢复）。

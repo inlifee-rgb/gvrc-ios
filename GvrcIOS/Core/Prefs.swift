@@ -42,6 +42,39 @@ enum Prefs {
     private static let kFav = "gvrc.favorites"
     private static let kRecent = "gvrc.recent"
     private static let kQuality = "gvrc.quality"
+    private static let kKnownHosts = "gvrc.knownHosts"
+    private static let kScanSubnets = "gvrc.scanSubnets"
+
+    /// 曾经成功连接/手动填过的被控端 IP：NAT/AP 隔离下广播出不去，扫描时单播探测它们兜底。
+    static func loadKnownHosts() -> [String] {
+        (UserDefaults.standard.string(forKey: kKnownHosts) ?? "")
+            .split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+    }
+
+    static func addKnownHost(_ host: String) {
+        let h = host.trimmingCharacters(in: .whitespaces)
+        if h.isEmpty || !DeviceIds.isIPv4Literal(h) { return }
+        var list = loadKnownHosts()
+        list.removeAll(where: { $0 == h })
+        list.insert(h, at: 0)
+        while list.count > 16 { list.removeLast() }
+        UserDefaults.standard.set(list.joined(separator: ","), forKey: kKnownHosts)
+    }
+
+    /// 用户配置的扫描网段/地址（逗号分隔，如 "192.168.0.0/24"）。
+    static func loadScanSubnets() -> [String] {
+        (UserDefaults.standard.string(forKey: kScanSubnets) ?? "")
+            .split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+    }
+
+    static func saveScanSubnets(_ list: [String]) {
+        let clean = list.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        UserDefaults.standard.set(clean.joined(separator: ","), forKey: kScanSubnets)
+    }
 
     static func loadFavorites() -> [FavoriteDevice] {
         guard let data = UserDefaults.standard.data(forKey: kFav) else { return [] }
@@ -71,5 +104,125 @@ enum Prefs {
 
     static func saveQuality(_ key: String) {
         UserDefaults.standard.set(key, forKey: kQuality)
+    }
+}
+
+/// 会话内设置（操作 / 更多 / 工具 / 安全 / 外设 / 屏幕 / 画质各页），UserDefaults 持久化。
+/// 需要主机端配合的项同时通过 HostConfig / SetDisplay 下发。
+enum SessionPrefs {
+    private static let d = UserDefaults.standard
+
+    // 更多
+    static var autoHideToolbar: Int {
+        get { d.integer(forKey: "gvrc.s.autoHide") }
+        set { d.set(newValue, forKey: "gvrc.s.autoHide") }
+    }
+    static var smartMouse: Bool {
+        get { d.object(forKey: "gvrc.s.smartMouse") == nil ? true : d.bool(forKey: "gvrc.s.smartMouse") }
+        set { d.set(newValue, forKey: "gvrc.s.smartMouse") }
+    }
+
+    // 安全
+    static var autoUnlock: Bool {
+        get { d.bool(forKey: "gvrc.s.autoUnlock") }
+        set { d.set(newValue, forKey: "gvrc.s.autoUnlock") }
+    }
+    /// 开机密码仅保存在本机 UserDefaults（简单混淆），不上传。
+    static var autoUnlockPass: String {
+        get {
+            guard let raw = d.string(forKey: "gvrc.s.autoUnlockPass"), let data = Data(base64Encoded: raw) else { return "" }
+            return String(decoding: data, as: UTF8.self)
+        }
+        set { d.set(Data(newValue.utf8).base64EncodedString(), forKey: "gvrc.s.autoUnlockPass") }
+    }
+    static var lockOnEnd: Bool {
+        get { d.bool(forKey: "gvrc.s.lockOnEnd") }
+        set { d.set(newValue, forKey: "gvrc.s.lockOnEnd") }
+    }
+    static var muteHost: Bool {
+        get { d.bool(forKey: "gvrc.s.muteHost") }
+        set { d.set(newValue, forKey: "gvrc.s.muteHost") }
+    }
+    static var privacy: Bool {
+        get { d.bool(forKey: "gvrc.s.privacy") }
+        set { d.set(newValue, forKey: "gvrc.s.privacy") }
+    }
+
+    // 屏幕
+    static var fastSwitchScreen: Bool {
+        get { d.bool(forKey: "gvrc.s.fastSwitch") }
+        set { d.set(newValue, forKey: "gvrc.s.fastSwitch") }
+    }
+    static var adaptiveSafe: Bool {
+        get { d.bool(forKey: "gvrc.s.adaptiveSafe") }
+        set { d.set(newValue, forKey: "gvrc.s.adaptiveSafe") }
+    }
+    static var displayIndex: Int {
+        get { d.integer(forKey: "gvrc.s.displayIndex") }
+        set { d.set(newValue, forKey: "gvrc.s.displayIndex") }
+    }
+
+    // 操作
+    static var viewOnly: Bool {
+        get { d.bool(forKey: "gvrc.s.viewOnly") }
+        set { d.set(newValue, forKey: "gvrc.s.viewOnly") }
+    }
+    static var tabletTouch: Bool {
+        get { d.object(forKey: "gvrc.s.tabletTouch") == nil ? true : d.bool(forKey: "gvrc.s.tabletTouch") }
+        set { d.set(newValue, forKey: "gvrc.s.tabletTouch") }
+    }
+    static var virtualMouse: Bool {
+        get { d.bool(forKey: "gvrc.s.virtualMouse") }
+        set { d.set(newValue, forKey: "gvrc.s.virtualMouse") }
+    }
+    static var showMouseButtons: Bool {
+        get { d.bool(forKey: "gvrc.s.showMouseButtons") }
+        set { d.set(newValue, forKey: "gvrc.s.showMouseButtons") }
+    }
+    static var keyMapping: Bool {
+        get { d.bool(forKey: "gvrc.s.keyMapping") }
+        set { d.set(newValue, forKey: "gvrc.s.keyMapping") }
+    }
+
+    // 外设
+    static var micOn: Bool {
+        get { d.bool(forKey: "gvrc.s.micOn") }
+        set { d.set(newValue, forKey: "gvrc.s.micOn") }
+    }
+    static var micQuickBar: Bool {
+        get { d.bool(forKey: "gvrc.s.micQuickBar") }
+        set { d.set(newValue, forKey: "gvrc.s.micQuickBar") }
+    }
+    static var gamepadId: String {
+        get { d.string(forKey: "gvrc.s.gamepad") ?? "" }
+        set { d.set(newValue, forKey: "gvrc.s.gamepad") }
+    }
+
+    // 工具
+    static var wowNotify: Bool {
+        get { d.bool(forKey: "gvrc.s.wowNotify") }
+        set { d.set(newValue, forKey: "gvrc.s.wowNotify") }
+    }
+
+    // 画质
+    static var fps: Int {
+        get { d.object(forKey: "gvrc.s.fps") == nil ? 30 : d.integer(forKey: "gvrc.s.fps") }
+        set { d.set(newValue, forKey: "gvrc.s.fps") }
+    }
+    static var kbps: Int {
+        get { d.object(forKey: "gvrc.s.kbps") == nil ? 4000 : d.integer(forKey: "gvrc.s.kbps") }
+        set { d.set(newValue, forKey: "gvrc.s.kbps") }
+    }
+    static var customBitrate: Bool {
+        get { d.bool(forKey: "gvrc.s.customBitrate") }
+        set { d.set(newValue, forKey: "gvrc.s.customBitrate") }
+    }
+    static var qualityPreset: String {
+        get { d.string(forKey: "gvrc.s.qualityPreset") ?? "auto" }
+        set { d.set(newValue, forKey: "gvrc.s.qualityPreset") }
+    }
+    static var colorMode: Int {
+        get { d.integer(forKey: "gvrc.s.colorMode") }
+        set { d.set(newValue, forKey: "gvrc.s.colorMode") }
     }
 }

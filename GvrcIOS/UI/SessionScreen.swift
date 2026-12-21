@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import AVKit
 import UniformTypeIdentifiers
 
 struct SessionScreen: View {
@@ -7,25 +8,27 @@ struct SessionScreen: View {
     let onExit: () -> Void
 
     @StateObject private var engine: SessionEngine
+    @StateObject private var ops: OpsState
     @State private var showKbPanel = false
-    @State private var scaleFill = false
-    @State private var showOps = false
     @State private var clipEnabled = true
-    @State private var qualityKey: String
-    @State private var notice: String?
-    @State private var noticeWork: DispatchWorkItem?
     @State private var showFileImporter = false
     @State private var everConnected = false
-    @State private var showWindows = false
     @State private var windows: [HostWindow]?
+    @State private var desktopView = false
+    @State private var toolbarVisible = true
+    @State private var lastActivity = Date()
+    @State private var lastNx: Float = 0.5
+    @State private var lastNy: Float = 0.5
     @State private var previewTimer: Timer?
+    @State private var uiTimer: Timer?
+    @StateObject private var pip = PipController()
 
     init(req: SessionRequest, onExit: @escaping () -> Void) {
         self.req = req
         self.onExit = onExit
-        _engine = StateObject(wrappedValue: SessionEngine(cfg: req.cfg))
-        let key = QualityPresets.all.first(where: { $0.fps == req.cfg.fps && $0.kbps == req.cfg.kbps })?.key ?? "smooth"
-        _qualityKey = State(initialValue: key)
+        let e = SessionEngine(cfg: req.cfg)
+        _engine = StateObject(wrappedValue: e)
+        _ops = StateObject(wrappedValue: OpsState(engine: e))
     }
 
     var body: some View {
@@ -33,66 +36,126 @@ struct SessionScreen: View {
             Color.black.ignoresSafeArea()
 
             GeometryReader { geo in
+                let topPad: CGFloat = ops.adaptiveSafe ? 52 : 0
+                let availH = max(geo.size.height - topPad, 1)
                 let aw = CGFloat(engine.videoW > 0 ? engine.videoW : (engine.stats.videoW > 0 ? engine.stats.videoW : 16))
                 let ah = CGFloat(engine.videoH > 0 ? engine.videoH : (engine.stats.videoH > 0 ? engine.stats.videoH : 9))
                 let ratio = max(aw / max(ah, 1), 0.01)
-                let screenRatio = geo.size.width / max(geo.size.height, 1)
-                let w: CGFloat = scaleFill
-                    ? (screenRatio > ratio ? geo.size.width : geo.size.height * ratio)
-                    : (screenRatio < ratio ? geo.size.width : geo.size.height * ratio)
+                let screenRatio = geo.size.width / availH
+                let w: CGFloat = ops.scaleFill
+                    ? (screenRatio > ratio ? geo.size.width : availH * ratio)
+                    : (screenRatio < ratio ? geo.size.width : availH * ratio)
                 let h = w / ratio
                 ZStack {
                     VideoSurface(layer: engine.decoder.layer)
                         .frame(width: w, height: h)
                         .clipped()
-                    TouchView(engine: engine)
-                        .frame(width: w, height: h)
+                    TouchView(
+                        engine: engine,
+                        viewOnly: ops.viewOnly,
+                        virtualMouse: ops.virtualMouse,
+                        smartMouse: ops.smartMouse,
+                        onCursor: { nx, ny in
+                            lastNx = nx
+                            lastNy = ny
+                        },
+                        onActivity: { markActivity() }
+                    )
+                    .frame(width: w, height: h)
                 }
                 .frame(width: geo.size.width, height: geo.size.height)
+                .offset(y: topPad / 2)
             }
             .ignoresSafeArea()
 
-            // 顶部：返回 / 状态胶囊 / 设备名 / 状态行
-            VStack(spacing: 0) {
-                HStack(alignment: .top, spacing: 8) {
-                    Button {
-                        exitSession()
-                    } label: {
-                        Image(systemName: "chevron.left")
-                            .font(.system(size: 17, weight: .semibold))
-                            .foregroundColor(.white)
-                            .frame(width: 36, height: 36)
-                            .background(Color(hex: 0x000000, alpha: 0.35))
-                            .clipShape(Circle())
+            // 鼠标按键浮层（「显示鼠标按键」开启时）
+            if engine.state == .connected && ops.showMouseButtons && !ops.viewOnly && !showKbPanel && ops.panel.isEmpty {
+                HStack {
+                    Spacer(minLength: 0)
+                    VStack(spacing: 8) {
+                        MouseButton(label: "左键") {
+                            engine.sendMouse(lastNx, lastNy, buttons: 1)
+                            engine.sendMouse(lastNx, lastNy, buttons: 0)
+                        }
+                        MouseButton(label: "中键") {
+                            engine.sendMouse(lastNx, lastNy, buttons: 4)
+                            engine.sendMouse(lastNx, lastNy, buttons: 0)
+                        }
+                        MouseButton(label: "右键") {
+                            engine.sendMouse(lastNx, lastNy, buttons: 2)
+                            engine.sendMouse(lastNx, lastNy, buttons: 0)
+                        }
                     }
-                    .buttonStyle(PlainButtonStyle())
+                    .padding(.trailing, 10)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
+            }
 
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack(spacing: 6) {
-                            statePill
-                            Text(req.displayName)
-                                .font(.system(size: 15, weight: .semibold))
+            // 按键映射浮层（游戏键位 WASD / Space / Shift）
+            if engine.state == .connected && ops.keyMapping && !ops.viewOnly && !showKbPanel && ops.panel.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Spacer(minLength: 0)
+                    GameKeyRow(keys: [("W", 0x57, 0x11), ("Shift", 0xA0, 0x2A)], engine: engine)
+                    GameKeyRow(keys: [("A", 0x41, 0x1E), ("S", 0x53, 0x1F), ("D", 0x44, 0x20)], engine: engine)
+                    GameKeyRow(keys: [("Space", 0x20, 0x39)], engine: engine)
+                }
+                .padding(.leading, 14)
+                .padding(.bottom, 78)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+            }
+
+            // 顶部：返回 / 状态胶囊 / 设备名 / 状态行（桌面全屏视图时隐藏）
+            if !desktopView {
+                VStack(spacing: 0) {
+                    HStack(alignment: .top, spacing: 8) {
+                        Button {
+                            exitSession()
+                        } label: {
+                            Image(systemName: "chevron.left")
+                                .font(.system(size: 17, weight: .semibold))
                                 .foregroundColor(.white)
+                                .frame(width: 36, height: 36)
+                                .background(Color(hex: 0x000000, alpha: 0.35))
+                                .clipShape(Circle())
+                        }
+                        .buttonStyle(PlainButtonStyle())
+
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 6) {
+                                statePill
+                                Text(req.displayName)
+                                    .font(.system(size: 15, weight: .semibold))
+                                    .foregroundColor(.white)
+                                    .lineLimit(1)
+                                if ops.viewOnly {
+                                    Text("仅观看")
+                                        .font(.system(size: 10, weight: .semibold))
+                                        .foregroundColor(.white)
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 2)
+                                        .background(Color(hex: 0x2E7CF6, alpha: 0.67))
+                                        .clipShape(Capsule())
+                                }
+                            }
+                            Text(statusLine)
+                                .font(.system(size: 10))
+                                .foregroundColor(Color.white.opacity(0.82))
                                 .lineLimit(1)
                         }
-                        Text(statusLine)
-                            .font(.system(size: 10))
-                            .foregroundColor(Color.white.opacity(0.82))
-                            .lineLimit(1)
+                        Spacer(minLength: 0)
                     }
+                    .padding(.horizontal, 10)
+                    .padding(.top, 4)
+                    .padding(.bottom, 10)
+                    .background(
+                        LinearGradient(
+                            gradient: Gradient(colors: [Color(hex: 0x000000, alpha: 0.6), Color(hex: 0x000000, alpha: 0.0)]),
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
                     Spacer(minLength: 0)
                 }
-                .padding(.horizontal, 10)
-                .padding(.top, 4)
-                .padding(.bottom, 10)
-                .background(
-                    LinearGradient(
-                        gradient: Gradient(colors: [Color(hex: 0x000000, alpha: 0.6), Color(hex: 0x000000, alpha: 0.0)]),
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                )
-                Spacer(minLength: 0)
             }
 
             // 连接中浮层
@@ -133,26 +196,42 @@ struct SessionScreen: View {
                 .background(Color.black.opacity(0.8))
             }
 
-            // 底部工具栏（对照 UU 远控页底部黑条四项）
-            if engine.state == .connected && !showOps && !showKbPanel {
+            // 二级面板（操作 / 系统快捷操作 / 更多 / 工具 / 安全 / 外设 / 屏幕 / 画质 / 操控指南 / 网络状态 / 展开所有窗口）
+            if engine.state == .connected && !ops.panel.isEmpty && !showKbPanel {
+                panelView
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .padding(.bottom, 62)
+            }
+
+            // 底部四按钮栏：展开所有窗口 / 显示桌面 / 键盘 / 操作（贯穿会话内所有页面）
+            if engine.state == .connected && !showKbPanel && toolbarVisible {
                 VStack(spacing: 0) {
                     Spacer(minLength: 0)
                     HStack(spacing: 0) {
-                        ToolItem(icon: "desktopcomputer", label: "显示桌面", active: false) {
-                            Keys.winD(engine)
-                            showNotice("已发送「显示桌面」")
-                        }
-                        ToolItem(icon: "keyboard", label: "键盘", active: showKbPanel) {
-                            showKbPanel.toggle()
-                        }
-                        ToolItem(icon: "square.grid.2x2", label: "展开所有窗口", active: showWindows) {
+                        ToolItem(icon: "square.grid.2x2", label: "展开所有窗口", active: ops.panel == "windows") {
+                            lastActivity = Date()
                             windows = nil
-                            showWindows = true
-                            showOps = false
+                            ops.panel = "windows"
                             engine.requestWindows()
                         }
-                        ToolItem(icon: "slider.horizontal.3", label: "操作", active: false) {
-                            showOps = true
+                        ToolItem(icon: "desktopcomputer", label: "显示桌面", active: desktopView) {
+                            lastActivity = Date()
+                            Keys.winD(engine)
+                            desktopView.toggle()
+                            ops.toast(desktopView ? "已发送「显示桌面」：进入桌面全屏视图" : "已恢复控制视图")
+                        }
+                        ToolItem(icon: "keyboard", label: "键盘", active: showKbPanel) {
+                            lastActivity = Date()
+                            showKbPanel.toggle()
+                            ops.panel = ""
+                        }
+                        ToolItem(icon: "slider.horizontal.3", label: "操作", active: !ops.panel.isEmpty && ops.panel != "windows") {
+                            lastActivity = Date()
+                            if !ops.panel.isEmpty && ops.panel != "windows" {
+                                ops.panel = ""
+                            } else {
+                                ops.open("ops")
+                            }
                         }
                     }
                     .frame(height: 62)
@@ -165,39 +244,19 @@ struct SessionScreen: View {
                 ZStack(alignment: .bottom) {
                     Color(hex: 0x000000, alpha: 0.4)
                         .ignoresSafeArea()
-                        .onTapGesture { showKbPanel = false }
-                    KeyboardPanel(engine: engine, onClose: { showKbPanel = false })
+                        .onTapGesture {
+                            showKbPanel = false
+                            hideKeyboard()
+                        }
+                    KeyboardPanel(engine: engine, onClose: {
+                        showKbPanel = false
+                        hideKeyboard()
+                    })
                 }
-            }
-
-            // 操作面板（画质 / 剪贴板 / 文件传输 / 断开）
-            if showOps && engine.state == .connected {
-                Color(hex: 0x000000, alpha: 0.6)
-                    .ignoresSafeArea()
-                    .onTapGesture { showOps = false }
-
-                VStack(spacing: 0) {
-                    Spacer(minLength: 0)
-                    opsSheet
-                }
-                .ignoresSafeArea(edges: .bottom)
-            }
-
-            // 展开所有窗口（列出被控端可见窗口，点击切到前台）
-            if showWindows && engine.state == .connected {
-                Color(hex: 0x000000, alpha: 0.6)
-                    .ignoresSafeArea()
-                    .onTapGesture { showWindows = false }
-
-                VStack(spacing: 0) {
-                    Spacer(minLength: 0)
-                    windowsSheet
-                }
-                .ignoresSafeArea(edges: .bottom)
             }
 
             // 提示条（画质切换 / 剪贴板同步 / 文件进度）—— 最上层
-            if let n = notice {
+            if let n = ops.notice {
                 VStack(spacing: 0) {
                     Text(n)
                         .font(.system(size: 12))
@@ -214,37 +273,19 @@ struct SessionScreen: View {
             }
         }
         .statusBar(hidden: true)
-        .onAppear {
-            UIApplication.shared.isIdleTimerDisabled = true
-            engine.onClipboard = { text in
-                handleClipboard(text)
-            }
-            engine.onFileResult = { ok, msg in
-                showNotice(ok ? "文件已保存到被控端：\(msg)" : "文件传输失败：\(msg)")
-            }
-            engine.onFileProgress = { msg in
-                showNotice(msg)
-            }
-            engine.onWindows = { list in
-                windows = list
-            }
-            engine.start()
-            // 会话期间定时拉取被控端桌面缩略图写入本地缓存：断开后「最近连接」仍保留最后的预览屏
-            PreviewStore.shared.refresh(id: req.deviceId, ip: req.cfg.host)
-            previewTimer?.invalidate()
-            previewTimer = Timer.scheduledTimer(withTimeInterval: 5.0, repeats: true) { _ in
-                PreviewStore.shared.refresh(id: req.deviceId, ip: req.cfg.host)
-            }
-        }
+        .onAppear { setup() }
         .onDisappear {
             previewTimer?.invalidate()
             previewTimer = nil
+            uiTimer?.invalidate()
+            uiTimer = nil
             UIApplication.shared.isIdleTimerDisabled = false
             engine.stop()
         }
         .onChange(of: engine.state) { newState in
             if newState == .connected {
                 everConnected = true
+                syncHostConfig()
             }
         }
         .fileImporter(
@@ -257,6 +298,49 @@ struct SessionScreen: View {
     }
 
     // MARK: - 子视图
+
+    @ViewBuilder
+    private var panelView: some View {
+        switch ops.panel {
+        case "ops":
+            OpsMainPage(ops: ops)
+        case "system":
+            SystemActionsPage(ops: ops, onBack: { ops.panel = "ops" })
+        case "more":
+            MorePage(ops: ops, stats: engine.stats, onBack: { ops.panel = "ops" })
+        case "tools":
+            ToolsPage(ops: ops, onBack: { ops.panel = "ops" })
+        case "security":
+            SecurityPage(ops: ops, onBack: { ops.panel = "ops" })
+        case "periph":
+            PeripheralsPage(ops: ops, onBack: { ops.panel = "ops" })
+        case "display":
+            DisplayPage(ops: ops, onBack: { ops.panel = "ops" })
+        case "quality":
+            QualityPage(ops: ops, onBack: { ops.panel = "ops" })
+        case "guide":
+            GuidePage(onBack: { ops.panel = "more" })
+        case "netstat":
+            NetStatusPage(stats: engine.stats, onBack: { ops.panel = "more" })
+        case "windows":
+            WindowsPage(
+                ops: ops,
+                windows: windows,
+                onRefresh: {
+                    windows = nil
+                    engine.requestWindows()
+                },
+                onSwitch: { w in
+                    engine.switchWindow(hwnd: w.hwnd)
+                    ops.panel = ""
+                    ops.toast("已切换到「\(String(w.title.prefix(22)))」")
+                },
+                onBack: { ops.panel = "" }
+            )
+        default:
+            EmptyView()
+        }
+    }
 
     private var statePill: some View {
         HStack(spacing: 4) {
@@ -271,245 +355,6 @@ struct SessionScreen: View {
         .padding(.vertical, 4)
         .background(Color(hex: 0x000000, alpha: 0.45))
         .clipShape(Capsule())
-    }
-
-    private var opsSheet: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            RoundedRectangle(cornerRadius: 2)
-                .fill(Color(hex: 0xDDE1E8))
-                .frame(width: 36, height: 4)
-                .frame(maxWidth: .infinity)
-                .padding(.top, 10)
-
-            Text("操作")
-                .font(.system(size: 17, weight: .bold))
-                .foregroundColor(Theme.ink)
-                .padding(.top, 14)
-
-            Text("画质")
-                .font(.system(size: 13))
-                .foregroundColor(Theme.muted)
-                .padding(.top, 14)
-
-            HStack(spacing: 10) {
-                ForEach(QualityPresets.all) { p in
-                    let sel = qualityKey == p.key
-                    Button {
-                        qualityKey = p.key
-                        engine.setVideo(fps: p.fps, kbps: p.kbps)
-                        showNotice("画质已切换：\(p.title)（\(p.fps) fps · \(p.kbps / 1000) Mbps）")
-                    } label: {
-                        VStack(spacing: 2) {
-                            Text(p.title)
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundColor(sel ? .white : Theme.ink)
-                            Text("\(p.fps)fps")
-                                .font(.system(size: 10))
-                                .foregroundColor(sel ? Color.white.opacity(0.8) : Theme.muted)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 10)
-                        .background(sel ? Theme.accent : Theme.field)
-                        .cornerRadius(10)
-                    }
-                    .buttonStyle(PlainButtonStyle())
-                }
-            }
-            .padding(.top, 8)
-
-            Text("显示方式")
-                .font(.system(size: 13))
-                .foregroundColor(Theme.muted)
-                .padding(.top, 14)
-
-            HStack(spacing: 10) {
-                segOption("适应", subtitle: "完整显示画面", selected: !scaleFill) {
-                    if scaleFill {
-                        scaleFill = false
-                        showNotice("画面已切换为适应（完整显示）")
-                    }
-                }
-                segOption("填充", subtitle: "裁切铺满屏幕", selected: scaleFill) {
-                    if !scaleFill {
-                        scaleFill = true
-                        showNotice("画面已切换为填充（裁切铺满屏幕）")
-                    }
-                }
-            }
-            .padding(.top, 8)
-
-            HStack(spacing: 8) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("同步剪贴板")
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundColor(Theme.ink)
-                    Text("开启后可接收被控端复制的文字")
-                        .font(.system(size: 11))
-                        .foregroundColor(Theme.muted)
-                }
-                Spacer(minLength: 0)
-                Toggle("", isOn: $clipEnabled)
-                    .labelsHidden()
-                    .toggleStyle(SwitchToggleStyle(tint: Theme.accent))
-            }
-            .padding(.top, 16)
-
-            HStack(spacing: 10) {
-                SheetAction(text: "发送本机剪贴板") {
-                    sendLocalClipboard()
-                }
-                SheetAction(text: "发送文件") {
-                    showOps = false
-                    showFileImporter = true
-                }
-            }
-            .padding(.top, 6)
-
-            Button {
-                showOps = false
-                exitSession()
-            } label: {
-                Text("断开远控")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundColor(Theme.red)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 48)
-                    .background(Theme.redSoft)
-                    .cornerRadius(10)
-            }
-            .buttonStyle(PlainButtonStyle())
-            .padding(.top, 16)
-            .padding(.bottom, 22)
-        }
-        .padding(.horizontal, 20)
-        .padding(.top, 0)
-        .background(Theme.card)
-        .cornerRadius(22)
-    }
-
-    private func segOption(_ title: String, subtitle: String, selected: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            VStack(spacing: 2) {
-                Text(title)
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundColor(selected ? .white : Theme.ink)
-                Text(subtitle)
-                    .font(.system(size: 10))
-                    .foregroundColor(selected ? Color.white.opacity(0.8) : Theme.muted)
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 9)
-            .background(selected ? Theme.accent : Theme.field)
-            .cornerRadius(10)
-        }
-        .buttonStyle(PlainButtonStyle())
-    }
-
-    private var windowsSheet: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            RoundedRectangle(cornerRadius: 2)
-                .fill(Color(hex: 0xDDE1E8))
-                .frame(width: 36, height: 4)
-                .frame(maxWidth: .infinity)
-                .padding(.top, 10)
-
-            HStack(alignment: .center, spacing: 8) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("展开所有窗口")
-                        .font(.system(size: 17, weight: .bold))
-                        .foregroundColor(Theme.ink)
-                    Text("被控电脑上打开的窗口 · 点击切到前台")
-                        .font(.system(size: 12))
-                        .foregroundColor(Theme.muted)
-                }
-                Spacer(minLength: 0)
-                Button {
-                    windows = nil
-                    engine.requestWindows()
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "arrow.clockwise")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundColor(Theme.ink)
-                        Text("刷新")
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundColor(Theme.ink)
-                    }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(Theme.field)
-                    .clipShape(Capsule())
-                }
-                .buttonStyle(PlainButtonStyle())
-            }
-            .padding(.top, 14)
-
-            if let list = windows {
-                if list.isEmpty {
-                    Text("被控端当前没有可切换的窗口")
-                        .font(.system(size: 13))
-                        .foregroundColor(Theme.muted)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 22)
-                } else {
-                    ScrollView {
-                        VStack(spacing: 0) {
-                            ForEach(Array(list.enumerated()), id: \.element.id) { idx, w in
-                                Button {
-                                    engine.switchWindow(hwnd: w.hwnd)
-                                    showWindows = false
-                                    showNotice("已切换到「\(String(w.title.prefix(22)))」")
-                                } label: {
-                                    HStack(spacing: 10) {
-                                        ZStack {
-                                            RoundedRectangle(cornerRadius: 9)
-                                                .fill(Theme.accentSoft)
-                                                .frame(width: 30, height: 30)
-                                            Image(systemName: "desktopcomputer")
-                                                .font(.system(size: 14))
-                                                .foregroundColor(Theme.accent)
-                                        }
-                                        Text(w.title)
-                                            .font(.system(size: 14))
-                                            .foregroundColor(Theme.ink)
-                                            .lineLimit(1)
-                                            .frame(maxWidth: .infinity, alignment: .leading)
-                                        Image(systemName: "chevron.right")
-                                            .font(.system(size: 12, weight: .semibold))
-                                            .foregroundColor(Theme.chevron)
-                                    }
-                                    .padding(.vertical, 10)
-                                    .contentShape(Rectangle())
-                                }
-                                .buttonStyle(PlainButtonStyle())
-                                if idx < list.count - 1 {
-                                    Rectangle()
-                                        .fill(Theme.border)
-                                        .frame(height: 0.6)
-                                }
-                            }
-                        }
-                    }
-                    .frame(maxHeight: 340)
-                    .padding(.top, 6)
-                }
-            } else {
-                HStack(spacing: 8) {
-                    ProgressView()
-                        .scaleEffect(0.8)
-                    Text("正在读取被控端窗口…")
-                        .font(.system(size: 13))
-                        .foregroundColor(Theme.muted)
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 22)
-            }
-        }
-        .padding(.horizontal, 20)
-        .padding(.top, 0)
-        .padding(.bottom, 22)
-        .background(Theme.card)
-        .cornerRadius(22)
     }
 
     // MARK: - 状态与动作
@@ -533,58 +378,129 @@ struct SessionScreen: View {
         }
     }
 
-    private func showNotice(_ text: String) {
-        notice = text
-        noticeWork?.cancel()
-        let work = DispatchWorkItem { [self] in
-            self.notice = nil
+    private func setup() {
+        UIApplication.shared.isIdleTimerDisabled = true
+        ops.onExit = { exitSession() }
+        ops.onRotate = { rotateScreen() }
+        ops.onPip = { enterPip() }
+        ops.onPickFile = { showFileImporter = true }
+        engine.onClipboard = { text in
+            handleClipboard(text)
         }
-        noticeWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 3.2, execute: work)
+        engine.onFileResult = { ok, msg in
+            ops.toast(ok ? "文件已保存到被控端：\(msg)" : "文件传输失败：\(msg)")
+        }
+        engine.onFileProgress = { msg in
+            ops.toast(msg)
+        }
+        engine.onWindows = { list in
+            windows = list
+        }
+        engine.onDisplays = { list in
+            ops.displays = list
+            if let act = list.first(where: { $0.active }), act.index != ops.displayIndex {
+                ops.displayIndex = act.index
+                SessionPrefs.displayIndex = act.index
+            }
+        }
+        engine.start()
+        // 会话期间定时拉取被控端桌面缩略图写入本地缓存：断开后「最近连接」仍保留最后的预览屏
+        PreviewStore.shared.refresh(id: req.deviceId, ip: req.cfg.host)
+        previewTimer?.invalidate()
+        previewTimer = Timer.scheduledTimer(withTimeInterval: 5.0, repeats: true) { _ in
+            PreviewStore.shared.refresh(id: req.deviceId, ip: req.cfg.host)
+        }
+        // 自动隐藏工具栏（无操作 N 秒后隐藏，触摸画面或点击工具栏重新显示）
+        uiTimer?.invalidate()
+        uiTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { _ in
+            guard engine.state == .connected, ops.autoHide > 0, toolbarVisible else { return }
+            if Date().timeIntervalSince(lastActivity) >= Double(ops.autoHide) {
+                toolbarVisible = false
+            }
+        }
+    }
+
+    /// 首次连上时同步主机端安全设置（锁屏 / 防窥 / 静音 / 自动解锁标记），并拉取显示器列表。
+    private func syncHostConfig() {
+        engine.hostConfig(key: Msg.cfgLockOnEnd, value: ops.lockOnEnd)
+        engine.hostConfig(key: Msg.cfgPrivacy, value: ops.privacy)
+        engine.hostConfig(key: Msg.cfgAutoUnlock, value: ops.autoUnlock && !ops.autoUnlockPass.isEmpty)
+        if ops.muteHost {
+            engine.hostConfig(key: Msg.cfgMute, value: true)
+        }
+        if ops.displayIndex > 0 {
+            engine.setDisplay(index: ops.displayIndex)
+        }
+        engine.requestDisplays()
+    }
+
+    private func markActivity() {
+        lastActivity = Date()
+        if !toolbarVisible {
+            toolbarVisible = true
+        }
+    }
+
+    private func rotateScreen() {
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        let cur = scene?.interfaceOrientation ?? .portrait
+        let landscape = cur == .landscapeLeft || cur == .landscapeRight
+        let target: UIInterfaceOrientation = landscape ? .portrait : .landscapeRight
+        if #available(iOS 16.0, *), let sc = scene {
+            let mask: UIInterfaceOrientationMask = target == .portrait ? .portrait : .landscapeRight
+            sc.requestGeometryUpdate(.iOS(interfaceOrientations: mask))
+            for w in sc.windows {
+                w.rootViewController?.setNeedsUpdateOfSupportedInterfaceOrientations()
+            }
+        }
+        UIDevice.current.setValue(target.rawValue, forKey: "orientation")
+        UIViewController.attemptRotationToDeviceOrientation()
+        ops.toast("已旋转本机屏幕方向")
+    }
+
+    private func enterPip() {
+        if pip.start(layer: engine.decoder.layer) {
+            ops.toast("已进入小窗模式（画中画）")
+        } else {
+            ops.toast("小窗模式启动失败：当前设备不支持画中画或需在播放画面时启用")
+        }
+    }
+
+    private func hideKeyboard() {
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     }
 
     private func handleClipboard(_ text: String) {
         let preview = String(text.prefix(24)).replacingOccurrences(of: "\n", with: " ")
         if clipEnabled {
             UIPasteboard.general.string = text
-            showNotice("已同步被控端剪贴板：" + preview)
+            ops.toast("已同步被控端剪贴板：" + preview)
         } else {
             // 同步开关关闭时不写入本机剪贴板，提示也如实说明未同步
-            showNotice("被控端复制了新内容（同步剪贴板已关闭）：" + preview)
-        }
-    }
-
-    private func sendLocalClipboard() {
-        let text = UIPasteboard.general.string ?? ""
-        if text.isEmpty {
-            showNotice("本机剪贴板为空")
-        } else {
-            engine.sendClipboard(text)
-            let preview = String(text.prefix(24)).replacingOccurrences(of: "\n", with: " ")
-            showNotice("已发送剪贴板内容：" + preview)
+            ops.toast("被控端复制了新内容（同步剪贴板已关闭）：" + preview)
         }
     }
 
     private func handleFilePick(_ result: Result<[URL], Error>) {
         switch result {
         case .failure(let error):
-            showNotice("无法打开文件选择器：\(error.localizedDescription)")
+            ops.toast("无法打开文件选择器：\(error.localizedDescription)")
         case .success(let urls):
             guard let url = urls.first else { return }
             let name = url.lastPathComponent
-            showNotice("正在读取 \(name) …")
+            ops.toast("正在读取 \(name) …")
             DispatchQueue.global(qos: .userInitiated).async { [self] in
                 let scoped = url.startAccessingSecurityScopedResource()
                 defer { if scoped { url.stopAccessingSecurityScopedResource() } }
                 do {
                     let data = try Data(contentsOf: url)
                     DispatchQueue.main.async {
-                        self.showNotice("发送完毕，等待被控端确认…")
+                        self.ops.toast("发送完毕，等待被控端确认…")
                     }
                     self.engine.sendFile(name: name, data: data)
                 } catch {
                     DispatchQueue.main.async {
-                        self.showNotice("无法读取所选文件：\(error.localizedDescription)")
+                        self.ops.toast("无法读取所选文件：\(error.localizedDescription)")
                     }
                 }
             }
@@ -592,10 +508,12 @@ struct SessionScreen: View {
     }
 
     private func exitSession() {
-        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        hideKeyboard()
         onExit()
     }
 }
+
+// MARK: - 会话内小组件
 
 private struct ToolItem: View {
     let icon: String
@@ -619,6 +537,50 @@ private struct ToolItem: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(PlainButtonStyle())
+    }
+}
+
+private struct MouseButton: View {
+    let label: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text(label)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundColor(.white)
+                .frame(width: 46, height: 46)
+                .background(Color(hex: 0x000000, alpha: 0.6))
+                .clipShape(Circle())
+                .overlay(Circle().stroke(Color.white.opacity(0.33), lineWidth: 1))
+        }
+        .buttonStyle(PlainButtonStyle())
+    }
+}
+
+private struct GameKeyRow: View {
+    let keys: [(String, UInt16, UInt16)]
+    let engine: SessionEngine
+
+    var body: some View {
+        HStack(spacing: 6) {
+            ForEach(keys.indices, id: \.self) { i in
+                let k = keys[i]
+                Button {
+                    engine.sendKey(k.1, k.2, Msg.keyDown)
+                    engine.sendKey(k.1, k.2, 0)
+                } label: {
+                    Text(k.0)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundColor(.white)
+                        .frame(width: k.0.count > 1 ? 66 : 44, height: 44)
+                        .background(Color(hex: 0x000000, alpha: 0.53))
+                        .cornerRadius(10)
+                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.white.opacity(0.33), lineWidth: 1))
+                }
+                .buttonStyle(PlainButtonStyle())
+            }
+        }
     }
 }
 
@@ -646,5 +608,61 @@ struct VideoSurface: UIViewRepresentable {
             uiView.layer.addSublayer(layer)
         }
         layer.frame = uiView.bounds
+    }
+}
+
+// MARK: - 小窗模式（画中画）
+
+/// 用 AVSampleBufferDisplayLayer 作为画中画内容源（iOS 15+），把实时解码画面放进系统小窗。
+final class PipController: NSObject, ObservableObject, AVPictureInPictureControllerDelegate, AVPictureInPictureSampleBufferPlaybackDelegate {
+    private var controller: AVPictureInPictureController?
+
+    func start(layer: AVSampleBufferDisplayLayer) -> Bool {
+        if AVPictureInPictureController.isPictureInPictureSupported() == false { return false }
+        if let c = controller {
+            if c.isPictureInPictureActive { return true }
+            c.startPictureInPicture()
+            return true
+        }
+        do {
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.playback, mode: .moviePlayback)
+            try session.setActive(true)
+        } catch {
+            return false
+        }
+        let source = AVPictureInPictureController.ContentSource(sampleBufferDisplayLayer: layer, playbackDelegate: self)
+        let c = AVPictureInPictureController(contentSource: source)
+        c.delegate = self
+        controller = c
+        c.startPictureInPicture()
+        return true
+    }
+
+    func stop() {
+        controller?.stopPictureInPicture()
+        controller = nil
+    }
+
+    func pictureInPictureControllerDidStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
+        controller = nil
+    }
+
+    func pictureInPictureController(_ pictureInPictureController: AVPictureInPictureController, failedToStartPictureInPictureWithError error: Error) {
+        controller = nil
+    }
+
+    // AVPictureInPictureSampleBufferPlaybackDelegate
+
+    func setPlaying(_ playing: Bool) {}
+
+    func pictureInPictureController(_ pictureInPictureController: AVPictureInPictureController, didTransitionToRenderSize newRenderSize: CMVideoDimensions) {}
+
+    func pictureInPictureController(_ pictureInPictureController: AVPictureInPictureController, skipByInterval skipInterval: CMTime, completion completionHandler: @escaping () -> Void) {
+        completionHandler()
+    }
+
+    func pictureInPictureControllerShouldContinuePlaybackInBackground(_ controller: AVPictureInPictureController) -> Bool {
+        true
     }
 }

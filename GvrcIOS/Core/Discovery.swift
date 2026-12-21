@@ -132,20 +132,121 @@ enum Discovery {
         return list
     }
 
-    /// 广播探测并收集应答，windowMs 内返回发现的设备（按名称排序）。
-    static func scan(windowMs: Int = 1200) -> [DiscoveredDevice] {
+    /// 把「扫描网段 / 地址」写法展开成单播候选地址（与 Android / Windows 端规则一致）：
+    /// - `192.168.0.0/24`（或 /16~/30）
+    /// - `192.168.0.`（末尾带点，按 /24 处理）
+    /// - `192.168.0`（三段，按 /24 处理）
+    /// - `192.168.0.100`（单个地址）
+    static func expandSpec(_ spec: String, limit: Int = 1024) -> [String] {
+        let s = spec.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.isEmpty { return [] }
+        var out: [String] = []
+        var ipPart = s
+        var prefix = 24
+        var hasSlash = false
+        if let slash = s.firstIndex(of: "/") {
+            ipPart = String(s[..<slash]).trimmingCharacters(in: .whitespaces)
+            let p = String(s[s.index(after: slash)...]).trimmingCharacters(in: .whitespaces)
+            prefix = Int(p) ?? 24
+            hasSlash = true
+        }
+        if ipPart.hasSuffix(".") { ipPart.removeLast() }
+        let segs = ipPart.split(separator: ".", omittingEmptySubsequences: false).map { Int($0) }
+        for v in segs {
+            guard let n = v, n >= 0, n <= 255 else { return [] }
+        }
+        let v = segs.map { UInt32($0!) }
+        if segs.count == 3 {
+            let base = (v[0] << 24) | (v[1] << 16) | (v[2] << 8)
+            for h in 1...254 { out.append(ipString(base | UInt32(h))) }
+            return out
+        }
+        if segs.count != 4 { return [] }
+        let ip = (v[0] << 24) | (v[1] << 16) | (v[2] << 8) | v[3]
+        if !hasSlash {
+            out.append(ipString(ip))
+            return out
+        }
+        if prefix < 16 || prefix > 30 { prefix = 24 }
+        let mask: UInt32 = ~UInt32(0) << UInt32(32 - prefix)
+        let net = ip & mask
+        let count = UInt32(1) << UInt32(32 - prefix)
+        let last = count - 2
+        var i: UInt32 = 1
+        while i <= last && out.count < limit {
+            out.append(ipString(net | i))
+            i += 1
+        }
+        return out
+    }
+
+    private static func ipString(_ v: UInt32) -> String {
+        "\((v >> 24) & 0xFF).\((v >> 16) & 0xFF).\((v >> 8) & 0xFF).\(v & 0xFF)"
+    }
+
+    /// 把多个网段/地址配置展开、去重成单播目标列表。
+    static func unicastTargets(_ specs: [String]) -> [String] {
+        var seen = Set<String>()
+        var out: [String] = []
+        for spec in specs {
+            for a in expandSpec(spec) where !seen.contains(a) {
+                seen.insert(a)
+                out.append(a)
+            }
+        }
+        return out
+    }
+
+    /// 本机活动网卡的 IPv4 网段（/24），供「自动」扫描兜底；模拟器 NAT 下附加宿主机别名 10.0.2.2。
+    static func localSubnetSpecs() -> [String] {
+        var specs: [String] = []
+        var ifaddr: UnsafeMutablePointer<ifaddrs>?
+        if getifaddrs(&ifaddr) == 0, let first = ifaddr {
+            var ptr: UnsafeMutablePointer<ifaddrs>? = first
+            while let cur = ptr {
+                let flags = Int32(bitPattern: cur.pointee.ifa_flags)
+                if (flags & IFF_UP) != 0 && (flags & IFF_LOOPBACK) == 0,
+                   let sa = cur.pointee.ifa_addr,
+                   sa.pointee.sa_family == UInt8(AF_INET) {
+                    let ip = sa.withMemoryRebound(to: sockaddr_in.self, capacity: 1) {
+                        UInt32(bigEndian: $0.pointee.sin_addr.s_addr)
+                    }
+                    let base = ip & 0xFFFFFF00
+                    let spec = "\(ipString(base))/24"
+                    if !specs.contains(spec) { specs.append(spec) }
+                    if (ip >> 24) == 10 && ((ip >> 16) & 0xFF) == 0 && ((ip >> 8) & 0xFF) == 2 {
+                        if !specs.contains("10.0.2.2") { specs.append("10.0.2.2") }
+                    }
+                }
+                ptr = cur.pointee.ifa_next
+            }
+            freeifaddrs(first)
+        }
+        return specs
+    }
+
+    /// 广播探测 + 单播探测并收集应答，windowMs 内返回发现的设备（按名称排序）。
+    static func scan(windowMs: Int = 1200, unicast: [String] = []) -> [DiscoveredDevice] {
         guard let sock = try? UdpSocket(broadcast: true) else { return [] }
         defer { sock.close() }
         var found: [String: DiscoveredDevice] = [:]
         let targets = broadcastTargets()
         let deadline = Date().addingTimeInterval(Double(windowMs) / 1000.0)
         var nextProbe = Date.distantPast
+        var round = 0
         while Date() < deadline {
             let now = Date()
             if now >= nextProbe {
                 for t in targets {
                     sock.send(probe, to: t, port: port)
                 }
+                // 单播候选：首轮全发 + 第二轮补一次（NAT 下广播到不了真实局域网，单播是唯一通路）
+                if round < 2 {
+                    for t in unicast {
+                        sock.send(probe, to: t, port: port)
+                    }
+                }
+                round += 1
                 nextProbe = now.addingTimeInterval(0.25)
             }
             let remain = deadline.timeIntervalSinceNow
@@ -160,9 +261,9 @@ enum Discovery {
     }
 
     /// 按 9 位设备 ID 在局域网内解析地址，最多重试 attempts 次。
-    static func resolve(deviceId: String, windowMs: Int = 1200, attempts: Int = 2) -> DiscoveredDevice? {
+    static func resolve(deviceId: String, windowMs: Int = 1200, attempts: Int = 2, unicast: [String] = []) -> DiscoveredDevice? {
         for _ in 0..<max(attempts, 1) {
-            let list = scan(windowMs: windowMs)
+            let list = scan(windowMs: windowMs, unicast: unicast)
             if let hit = list.first(where: { $0.announce.deviceId == deviceId }) {
                 return hit
             }

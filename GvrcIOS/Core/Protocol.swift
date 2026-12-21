@@ -38,6 +38,11 @@ enum MsgType: UInt8 {
     case requestWindows = 21
     case windowList = 22
     case switchWindow = 23
+    case systemAction = 24
+    case hostConfig = 25
+    case listDisplays = 26
+    case displayList = 27
+    case setDisplay = 28
 }
 
 enum GvrcError: LocalizedError {
@@ -222,6 +227,19 @@ struct HostWindow: Identifiable, Equatable {
     var id: UInt64 { hwnd }
 }
 
+/// 被控端显示器（屏幕页列表）。
+struct HostDisplay: Identifiable, Equatable {
+    let index: Int
+    let name: String
+    let x: Int32
+    let y: Int32
+    let w: Int32
+    let h: Int32
+    let primary: Bool
+    let active: Bool
+    var id: Int { index }
+}
+
 struct AuthResult {
     let ok: Bool
     let message: String
@@ -367,6 +385,54 @@ enum Msg {
     /// SwitchWindow：body = [u64 hwnd]
     static func switchWindow(hwnd: UInt64) -> [UInt8] {
         BodyWriter().u64(hwnd).toBytes()
+    }
+
+    // MARK: - 系统快捷操作 / 主机设置 / 显示器管理（与 Windows Host 0.4.5+ 一致）
+
+    static let sysLock: UInt8 = 1
+    static let sysReboot: UInt8 = 2
+    static let sysShutdown: UInt8 = 3
+
+    /// SystemAction：body = [u8 action] 1=锁定桌面 2=重启电脑 3=关机
+    static func systemAction(_ action: UInt8) -> [UInt8] {
+        BodyWriter().u8(action).toBytes()
+    }
+
+    static let cfgLockOnEnd: UInt8 = 1
+    static let cfgMute: UInt8 = 2
+    static let cfgPrivacy: UInt8 = 3
+    static let cfgAutoUnlock: UInt8 = 4
+
+    /// HostConfig：body = [u8 key][u8 value]
+    static func hostConfig(key: UInt8, value: Bool) -> [UInt8] {
+        BodyWriter().u8(key).u8(value ? 1 : 0).toBytes()
+    }
+
+    /// ListDisplays：空 body。
+    static func listDisplays() -> [UInt8] { [] }
+
+    /// SetDisplay：body = [u8 index]
+    static func setDisplay(index: Int) -> [UInt8] {
+        BodyWriter().u8(UInt8(max(0, min(index, 15)))).toBytes()
+    }
+
+    /// DisplayList：body = [u8 count]{[u8 index][str name][i32 x][i32 y][i32 w][i32 h][u8 primary][u8 active]}
+    static func parseDisplayList(_ body: [UInt8]) throws -> [HostDisplay] {
+        var r = BodyReader(body)
+        let n = min(Int(try r.u8()), 16)
+        var list: [HostDisplay] = []
+        for _ in 0..<n {
+            let index = Int(try r.u8())
+            let name = try r.str()
+            let x = try r.i32()
+            let y = try r.i32()
+            let w = try r.i32()
+            let h = try r.i32()
+            let primary = try r.u8() != 0
+            let active = try r.u8() != 0
+            list.append(HostDisplay(index: index, name: name, x: x, y: y, w: w, h: h, primary: primary, active: active))
+        }
+        return list
     }
 
     static func pingPong(ts: UInt32) -> [UInt8] {

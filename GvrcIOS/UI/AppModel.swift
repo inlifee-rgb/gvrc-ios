@@ -90,13 +90,25 @@ final class AppModel: ObservableObject {
 
     // MARK: - 扫描
 
+    /// 扫描单播候选：用户配置的网段 + 本机网段（自动）+ 历史成功连接过的 IP + 模拟器 NAT 宿主机别名。
+    func scanUnicastTargets() -> [String] {
+        var specs = Prefs.loadScanSubnets()
+        specs.append(contentsOf: Discovery.localSubnetSpecs())
+        specs.append(contentsOf: Prefs.loadKnownHosts())
+        return Discovery.unicastTargets(specs)
+    }
+
     /// 扫描局域网设备。silent=true 为后台定时刷新：不显示「正在扫描 / 扫描中」文案，避免每 7 秒界面跳动。
     func scan(silent: Bool = false) {
         if scanBusy { return }
         scanBusy = true
         if !silent { scanning = true }
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let list = Discovery.scan(windowMs: 1200)
+            let unicast = self?.scanUnicastTargets() ?? []
+            let list = Discovery.scan(windowMs: 1200, unicast: unicast)
+            for d in list {
+                Prefs.addKnownHost(d.address)
+            }
             DispatchQueue.main.async {
                 guard let self = self else { return }
                 self.devices = list
@@ -105,6 +117,28 @@ final class AppModel: ObservableObject {
                 self.scanning = false
                 self.refreshPreviews()
             }
+        }
+    }
+
+    /// 编辑「扫描网段」设置（「我」页面）。留空 = 自动（广播 + 本机网段 + 历史地址）。
+    func editScanSubnets() {
+        let cur = Prefs.loadScanSubnets()
+        inputDialog = InputDialogState(
+            title: "扫描网段",
+            subtitle: "多个用逗号分隔：支持 192.168.0.0/24、192.168.0. 或 192.168.0；留空则只扫本机网段与历史连接过的地址。模拟器 NAT 模式收不到局域网广播，填写宿主机所在网段后会自动逐 IP 单播扫描。",
+            fields: [
+                DlgField(key: "subnets", label: "网段", placeholder: "192.168.0.0/24", initial: cur.joined(separator: ","))
+            ],
+            confirmText: "保存"
+        ) { [weak self] vals in
+            let raw = (vals["subnets"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let list = raw.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+            if let bad = list.first(where: { Discovery.expandSpec($0).isEmpty }) {
+                return "无法识别：\(bad)（示例 192.168.0.0/24）"
+            }
+            Prefs.saveScanSubnets(list)
+            self?.showToast(list.isEmpty ? "已恢复自动扫描" : "已保存扫描网段")
+            return nil
         }
     }
 
@@ -197,6 +231,7 @@ final class AppModel: ObservableObject {
             kbps: preset.kbps
         )
         pushRecent(name: name, id: idForRecent)
+        Prefs.addKnownHost(host)
         detail = nil
         session = SessionRequest(cfg: cfg, displayName: name.isEmpty ? idForRecent : name, deviceId: idForRecent)
     }
@@ -233,7 +268,8 @@ final class AppModel: ObservableObject {
         connecting = true
         showToast("正在局域网内查找设备 \(DeviceIds.format(id)) …")
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let found = Discovery.resolve(deviceId: id, windowMs: 1200, attempts: 2)
+            let unicast = self?.scanUnicastTargets() ?? []
+            let found = Discovery.resolve(deviceId: id, windowMs: 1200, attempts: 2, unicast: unicast)
             DispatchQueue.main.async {
                 guard let self = self else { return }
                 self.connecting = false

@@ -100,6 +100,51 @@ struct MePage: View {
                     .padding(.vertical, 2)
                 }
 
+                // 局域网扫描
+                Text("局域网扫描")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundColor(Theme.muted)
+                    .padding(.top, 18)
+                    .padding(.bottom, 8)
+
+                WhiteCardBox {
+                    VStack(alignment: .leading, spacing: 0) {
+                        Button {
+                            model.editScanSubnets()
+                        } label: {
+                            HStack(spacing: 6) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("扫描网段")
+                                        .font(.system(size: 13))
+                                        .foregroundColor(Theme.ink)
+                                    let subs = Prefs.loadScanSubnets()
+                                    Text(subs.isEmpty ? "自动（广播 + 本机网段 + 历史地址）" : subs.joined(separator: "，"))
+                                        .font(.system(size: 11))
+                                        .foregroundColor(Theme.muted)
+                                        .lineLimit(2)
+                                        .multilineTextAlignment(.leading)
+                                }
+                                Spacer(minLength: 4)
+                                Text("编辑")
+                                    .font(.system(size: 12))
+                                    .foregroundColor(Theme.accent)
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundColor(Theme.chevron)
+                            }
+                            .padding(.vertical, 12)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(PlainButtonStyle())
+                        Text("模拟器 NAT 模式收不到局域网广播，填写宿主机所在网段（如 192.168.0.0/24）后会自动逐 IP 单播扫描。")
+                            .font(.system(size: 11))
+                            .foregroundColor(Theme.muted)
+                            .lineSpacing(3)
+                            .padding(.bottom, 10)
+                    }
+                    .padding(.horizontal, 16)
+                }
+
                 // 关于
                 Text("关于")
                     .font(.system(size: 14, weight: .medium))

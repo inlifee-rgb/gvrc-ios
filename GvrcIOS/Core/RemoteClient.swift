@@ -24,6 +24,7 @@ final class RemoteClient {
         var onClipboard: (String) -> Void = { _ in }
         var onFileResult: (UInt32, Bool, String) -> Void = { _, _, _ in }
         var onWindows: ([HostWindow]) -> Void = { _ in }
+        var onDisplays: ([HostDisplay]) -> Void = { _ in }
     }
 
     struct Snapshot {
@@ -206,6 +207,10 @@ final class RemoteClient {
                 if let wins = try? Msg.parseWindowList(f.body) {
                     listener.onWindows(wins)
                 }
+            case MsgType.displayList.rawValue:
+                if let ds = try? Msg.parseDisplayList(f.body) {
+                    listener.onDisplays(ds)
+                }
             case MsgType.disconnect.rawValue:
                 notifyDisconnected()
                 return
@@ -359,6 +364,26 @@ final class RemoteClient {
     /// 把被控端指定窗口切到前台。
     func switchWindow(hwnd: UInt64) {
         sendFrame(type: MsgType.switchWindow.rawValue, body: Msg.switchWindow(hwnd: hwnd))
+    }
+
+    /// 系统快捷操作（锁定桌面 / 重启 / 关机）。
+    func sendSystemAction(_ action: UInt8) {
+        sendFrame(type: MsgType.systemAction.rawValue, body: Msg.systemAction(action))
+    }
+
+    /// 主机设置同步（结束后锁屏 / 静音运行 / 防窥模式 / 自动解锁标记）。
+    func sendHostConfig(key: UInt8, value: Bool) {
+        sendFrame(type: MsgType.hostConfig.rawValue, body: Msg.hostConfig(key: key, value: value))
+    }
+
+    /// 请求被控端显示器列表（结果通过 onDisplays 回调）。
+    func requestDisplays() {
+        sendFrame(type: MsgType.listDisplays.rawValue, body: Msg.listDisplays())
+    }
+
+    /// 切换被控端采集的显示器。
+    func setDisplay(index: Int) {
+        sendFrame(type: MsgType.setDisplay.rawValue, body: Msg.setDisplay(index: index))
     }
 
     /// 同步写入一帧（在后台线程用于文件分片发送，保证顺序与背压）。
