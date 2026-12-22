@@ -88,7 +88,12 @@ final class PreviewStore {
         lastFetch[id] = now
         queue.async { [weak self] in
             guard let self = self else { return }
-            let raw = self.fetchJpeg(ip: ip, port: Limits.defaultPreviewPort)
+            var raw = self.fetchJpeg(ip: ip, port: Limits.defaultPreviewPort)
+            if (raw == nil || (raw?.count ?? 0) <= 100), force {
+                // 刚退出会话时被控端可能还在拍退出快照（抓屏+模糊需几十毫秒），稍等重试一次
+                Thread.sleep(forTimeInterval: 0.5)
+                raw = self.fetchJpeg(ip: ip, port: Limits.defaultPreviewPort)
+            }
             // 被控端 0.7.1+ 下发的是强模糊快照；旧版被控端可能回清晰实时图，这里本地再虚化兜底
             let data: Data? = raw.map { self.blurJpeg($0) ?? $0 }
             DispatchQueue.main.async {
