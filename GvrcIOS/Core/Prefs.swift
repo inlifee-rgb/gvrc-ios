@@ -27,14 +27,16 @@ struct QualityPreset: Identifiable {
 }
 
 enum QualityPresets {
+    static let defaultKey = "hd"
     static let all: [QualityPreset] = [
-        QualityPreset(key: "smooth", title: "流畅", desc: "24 fps · 1.2 Mbps · 省流量，适合手机流量/弱网（默认）", fps: 24, kbps: 1200),
-        QualityPreset(key: "balanced", title: "均衡", desc: "30 fps · 4 Mbps · 清晰度与流畅度平衡（推荐）", fps: 30, kbps: 4000),
-        QualityPreset(key: "hd", title: "高清", desc: "60 fps · 8 Mbps · 高帧率，适合动作/游戏画面", fps: 60, kbps: 8000)
+        QualityPreset(key: "smooth", title: "流畅", desc: "30 fps · 4 Mbps · 省流量，适合手机流量/弱网", fps: 30, kbps: 4000),
+        QualityPreset(key: "balanced", title: "均衡", desc: "30 fps · 8 Mbps · 清晰度与流畅度平衡", fps: 30, kbps: 8000),
+        QualityPreset(key: "hd", title: "高清（默认）", desc: "60 fps · 12 Mbps · 高帧率高码率，局域网清晰流畅", fps: 60, kbps: 12000),
+        QualityPreset(key: "uhd", title: "超清 2K", desc: "60 fps · 20 Mbps · 2K/高分屏满血清晰度，局域网首选", fps: 60, kbps: 20000)
     ]
 
     static func byKey(_ key: String?) -> QualityPreset {
-        all.first(where: { $0.key == key }) ?? all[0]
+        all.first(where: { $0.key == key }) ?? all.first(where: { $0.key == defaultKey }) ?? all[0]
     }
 }
 
@@ -98,12 +100,25 @@ enum Prefs {
         }
     }
 
+    /// 0.7.0 起默认高清 60fps·12Mbps；旧版默认 smooth / balanced 一次性迁移，避免继续默认糊。
     static func loadQuality() -> String {
-        UserDefaults.standard.string(forKey: kQuality) ?? "smooth"
+        let d = UserDefaults.standard
+        let migratedKey = "gvrc.qualityV2Migrated"
+        var q = d.string(forKey: kQuality)
+        if !d.bool(forKey: migratedKey) {
+            if q == nil || q == "smooth" || q == "balanced" {
+                q = QualityPresets.defaultKey
+                d.set(q, forKey: kQuality)
+            }
+            d.set(true, forKey: migratedKey)
+        }
+        if let q = q, ["smooth", "balanced", "hd", "uhd"].contains(q) { return q }
+        return QualityPresets.defaultKey
     }
 
     static func saveQuality(_ key: String) {
         UserDefaults.standard.set(key, forKey: kQuality)
+        UserDefaults.standard.set(true, forKey: "gvrc.qualityV2Migrated")
     }
 }
 
@@ -206,11 +221,11 @@ enum SessionPrefs {
 
     // 画质
     static var fps: Int {
-        get { d.object(forKey: "gvrc.s.fps") == nil ? 30 : d.integer(forKey: "gvrc.s.fps") }
+        get { d.object(forKey: "gvrc.s.fps") == nil ? 60 : d.integer(forKey: "gvrc.s.fps") }
         set { d.set(newValue, forKey: "gvrc.s.fps") }
     }
     static var kbps: Int {
-        get { d.object(forKey: "gvrc.s.kbps") == nil ? 4000 : d.integer(forKey: "gvrc.s.kbps") }
+        get { d.object(forKey: "gvrc.s.kbps") == nil ? 12000 : d.integer(forKey: "gvrc.s.kbps") }
         set { d.set(newValue, forKey: "gvrc.s.kbps") }
     }
     static var customBitrate: Bool {

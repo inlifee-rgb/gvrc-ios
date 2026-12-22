@@ -19,6 +19,8 @@ struct SessionScreen: View {
     @State private var lastActivity = Date()
     @State private var lastNx: Float = 0.5
     @State private var lastNy: Float = 0.5
+    @State private var zoom: CGFloat = 1
+    @State private var pan: CGSize = .zero
     @State private var previewTimer: Timer?
     @State private var uiTimer: Timer?
     @StateObject private var pip = PipController()
@@ -55,18 +57,76 @@ struct SessionScreen: View {
                         viewOnly: ops.viewOnly,
                         virtualMouse: ops.virtualMouse,
                         smartMouse: ops.smartMouse,
+                        zoomScale: zoom,
                         onCursor: { nx, ny in
                             lastNx = nx
                             lastNy = ny
                         },
-                        onActivity: { markActivity() }
+                        onActivity: { markActivity() },
+                        onZoom: { target, anchor in
+                            // 双指捏合缩放（1x~4x）：保持 anchor（未变换视图坐标）下的画面内容不动
+                            let z0 = zoom
+                            let z1 = max(1, min(4, target))
+                            if abs(z1 - z0) < 0.0005 { return }
+                            let cx = w / 2, cy = h / 2
+                            var nx = pan.width + (z0 - z1) * (anchor.x - cx)
+                            var ny = pan.height + (z0 - z1) * (anchor.y - cy)
+                            let mx = max(0, (w * z1 - w) / 2)
+                            let my = max(0, (h * z1 - h) / 2)
+                            nx = max(-mx, min(mx, nx))
+                            ny = max(-my, min(my, ny))
+                            if z1 <= 1.001 {
+                                zoom = 1
+                                pan = .zero
+                            } else {
+                                zoom = z1
+                                pan = CGSize(width: nx, height: ny)
+                            }
+                        },
+                        onPan: { delta in
+                            // 放大状态下单指拖动 = 平移画面（本地视图坐标增量 × 缩放倍率）
+                            let z = zoom
+                            let mx = max(0, (w * z - w) / 2)
+                            let my = max(0, (h * z - h) / 2)
+                            pan = CGSize(width: max(-mx, min(mx, pan.width + delta.x * z)),
+                                         height: max(-my, min(my, pan.height + delta.y * z)))
+                        }
                     )
                     .frame(width: w, height: h)
                 }
+                .frame(width: w, height: h)
+                .scaleEffect(zoom)
+                .offset(pan)
                 .frame(width: geo.size.width, height: geo.size.height)
+                .clipped()
                 .offset(y: topPad / 2)
             }
             .ignoresSafeArea()
+
+            // 缩放倍率浮标 + 一键还原（仅放大时显示）
+            if zoom > 1.01 {
+                VStack {
+                    HStack {
+                        Spacer(minLength: 0)
+                        Button {
+                            zoom = 1
+                            pan = .zero
+                        } label: {
+                            Text(String(format: "%.1f× · 还原", zoom))
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 7)
+                                .background(Color(hex: 0x000000, alpha: 0.8))
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(PlainButtonStyle())
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(.top, 8)
+                .padding(.trailing, 12)
+            }
 
             // 鼠标按键浮层（「显示鼠标按键」开启时）
             if engine.state == .connected && ops.showMouseButtons && !ops.viewOnly && !showKbPanel && ops.panel.isEmpty {
@@ -240,19 +300,26 @@ struct SessionScreen: View {
             }
 
             // 键盘面板（输入法 / 快捷键 / 电脑键盘 三 Tab）
+            // 放在几何阅读器内按可用高度约束：横屏紧凑双列、竖屏完整布局，不让面板被屏幕边缘裁掉
             if showKbPanel && engine.state == .connected {
-                ZStack(alignment: .bottom) {
-                    Color(hex: 0x000000, alpha: 0.4)
-                        .ignoresSafeArea()
-                        .onTapGesture {
+                GeometryReader { kg in
+                    ZStack(alignment: .bottom) {
+                        Color(hex: 0x000000, alpha: 0.4)
+                            .ignoresSafeArea()
+                            .onTapGesture {
+                                showKbPanel = false
+                                hideKeyboard()
+                            }
+                        KeyboardPanel(engine: engine, onClose: {
                             showKbPanel = false
                             hideKeyboard()
-                        }
-                    KeyboardPanel(engine: engine, onClose: {
-                        showKbPanel = false
-                        hideKeyboard()
-                    })
+                        })
+                        .frame(maxWidth: .infinity)
+                        .frame(maxHeight: kg.size.height, alignment: .bottom)
+                    }
+                    .frame(width: kg.size.width, height: kg.size.height, alignment: .bottom)
                 }
+                .ignoresSafeArea(.container, edges: .bottom)
             }
 
             // 提示条（画质切换 / 剪贴板同步 / 文件进度）—— 最上层

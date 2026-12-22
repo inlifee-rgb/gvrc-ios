@@ -12,7 +12,7 @@ struct KeyboardBar: UIViewRepresentable {
 
     func makeUIView(context: Context) -> UITextField {
         let tf = UITextField()
-        tf.placeholder = "在此输入文字，回车发送，退格删除"
+        tf.placeholder = "在此打字，逐字实时输入到电脑焦点输入框"
         tf.font = UIFont.systemFont(ofSize: 15)
         tf.textColor = UIColor(hex: 0x1D2129)
         tf.backgroundColor = .white
@@ -48,8 +48,15 @@ struct KeyboardBar: UIViewRepresentable {
         }
 
         @objc func editingChanged(_ tf: UITextField) {
+            // 中文/日文/韩文输入法组词（marked text，如拼音候选未上屏）期间不发送中途拼音；
+            // 上屏/提交后 markedTextRange 清空再与 prev 做差分。英文等直接输入法即使处于 marked 状态也实时发送，
+            // 保证敲一个字电脑输入框立刻出现一个字。
             let now = tf.text ?? ""
             if now == prev { return }
+            if tf.markedTextRange != nil {
+                let lang = (tf.textInputMode?.primaryLanguage ?? "").lowercased()
+                if lang.hasPrefix("zh") || lang.hasPrefix("ja") || lang.hasPrefix("ko") { return }
+            }
             let old = Array(prev)
             let new = Array(now)
             var p = 0

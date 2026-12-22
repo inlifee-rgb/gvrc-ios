@@ -1112,18 +1112,18 @@ struct DisplayPage: View {
 
 private func presetTitle(_ key: String) -> String {
     switch key {
-    case "hd8": return "高清 8M"
-    case "uhd14": return "超清 14M"
+    case "hd8", "hd12": return "高清 12M"
+    case "uhd14", "uhd20": return "超清 20M"
     case "raw30": return "原画 30M"
     default: return "自动"
     }
 }
 
 private func autoBitrate(_ fps: Int) -> Int {
-    if fps >= 144 { return 18000 }
-    if fps >= 90 { return 12000 }
-    if fps >= 60 { return 8000 }
-    return 4000
+    if fps >= 144 { return 30000 }
+    if fps >= 90 { return 20000 }
+    if fps >= 60 { return 12000 }
+    return 6000
 }
 
 struct QualityPage: View {
@@ -1162,15 +1162,15 @@ struct QualityPage: View {
                             if !ops.customBitrate {
                                 ChipRow(items: [
                                     ChipRow.Item(label: "自动"),
-                                    ChipRow.Item(label: "高清 8M"),
-                                    ChipRow.Item(label: "超清 14M", badge: "VIP"),
+                                    ChipRow.Item(label: "高清 12M"),
+                                    ChipRow.Item(label: "超清 20M", badge: "VIP"),
                                     ChipRow.Item(label: "原画 30M", badge: "VIP")
                                 ], selected: presetTitle(ops.qualityPreset), onSelect: { label in
                                     let key: String
                                     let mbps: Int
                                     switch label {
-                                    case "高清 8M": key = "hd8"; mbps = 8000
-                                    case "超清 14M": key = "uhd14"; mbps = 14000
+                                    case "高清 12M": key = "hd12"; mbps = 12000
+                                    case "超清 20M": key = "uhd20"; mbps = 20000
                                     case "原画 30M": key = "raw30"; mbps = 30000
                                     default: key = "auto"; mbps = 0
                                     }

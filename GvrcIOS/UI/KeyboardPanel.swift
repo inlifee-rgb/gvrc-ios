@@ -262,6 +262,10 @@ struct KeyboardPanel: View {
     @State private var notice: String?
     @State private var custom: [KbShortcut] = ShortcutStore.load()
     @State private var editing = false
+    @Environment(\.verticalSizeClass) private var vSize
+
+    /// 横屏（iPhone 横屏 verticalSizeClass == .compact）：使用紧凑双列键盘，避免面板被屏幕底部/右侧裁切。
+    private var compact: Bool { vSize == .compact }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -284,7 +288,7 @@ struct KeyboardPanel: View {
                     .padding(.horizontal, 14)
                     .padding(.bottom, 4)
             }
-            Spacer(minLength: 0).frame(height: 8)
+            Spacer(minLength: 0).frame(height: compact ? 4 : 8)
         }
         .background(kbBg)
         .clipShape(RoundedRectangle(cornerRadius: 16))
@@ -298,16 +302,16 @@ struct KeyboardPanel: View {
     private var header: some View {
         HStack(spacing: 0) {
             ForEach(Array(["输入法", "快捷键", "电脑键盘"].enumerated()), id: \.offset) { i, t in
-                VStack(spacing: 4) {
+                VStack(spacing: compact ? 2 : 4) {
                     Text(t)
-                        .font(.system(size: 15, weight: tab == i ? .semibold : .regular))
+                        .font(.system(size: compact ? 13 : 15, weight: tab == i ? .semibold : .regular))
                         .foregroundColor(tab == i ? kbTint : kbMuted)
                     Rectangle()
                         .fill(tab == i ? kbTint : Color.clear)
                         .frame(width: 40, height: 2)
                 }
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 8)
+                .padding(.vertical, compact ? 4 : 8)
                 .contentShape(Rectangle())
                 .onTapGesture {
                     tab = i
@@ -332,9 +336,9 @@ struct KeyboardPanel: View {
 
     private var imeTab: some View {
         KeyboardBar(engine: engine)
-            .frame(height: 46)
+            .frame(height: 44)
             .padding(.horizontal, 12)
-            .padding(.vertical, 10)
+            .padding(.vertical, compact ? 6 : 10)
     }
 
     private var pcTab: some View {
@@ -363,44 +367,62 @@ struct KeyboardPanel: View {
                         mods ^= m.modBit
                     } label: {
                         Text(m.label)
-                            .font(.system(size: 13, weight: .medium))
+                            .font(.system(size: compact ? 12 : 13, weight: .medium))
                             .foregroundColor(.white)
                             .frame(maxWidth: .infinity)
-                            .frame(height: 38)
+                            .frame(height: compact ? 30 : 38)
                             .background(active ? kbKeyActive : kbKeyBg)
                             .cornerRadius(8)
                     }
                     .buttonStyle(PlainButtonStyle())
                 }
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
+            .padding(.horizontal, compact ? 6 : 10)
+            .padding(.vertical, compact ? 2 : 6)
 
-            // 两页键位
-            TabView(selection: $page) {
-                keyPageView(kbPage1).tag(0)
-                keyPageView(kbPage2).tag(1)
-            }
-            .tabViewStyle(PageTabViewStyle(indexDisplayMode: .never))
-            .frame(height: 268)
-
-            // 指示点（可点击切页）
-            HStack(spacing: 4) {
-                ForEach(0..<2, id: \.self) { i in
-                    Button {
-                        withAnimation { page = i }
-                    } label: {
-                        Capsule()
-                            .fill(page == i ? Color(hex: 0xD0D5DD) : Color(hex: 0x4B5563))
-                            .frame(width: page == i ? 16 : 6, height: 3)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 10)
-                            .contentShape(Rectangle())
+            if compact {
+                // 横屏紧凑布局：两页键位并排左右两列，每页 5 行 × 30pt，任意横屏高度都能完整显示
+                HStack(alignment: .top, spacing: 8) {
+                    VStack(spacing: 2) {
+                        ForEach(Array(kbPage1.enumerated()), id: \.offset) { _, row in
+                            keyRow(row, keyHeight: 30)
+                        }
                     }
-                    .buttonStyle(PlainButtonStyle())
+                    VStack(spacing: 2) {
+                        ForEach(Array(kbPage2.enumerated()), id: \.offset) { _, row in
+                            keyRow(row, keyHeight: 30)
+                        }
+                    }
                 }
+                .padding(.horizontal, 6)
+                .padding(.top, 2)
+            } else {
+                // 两页键位
+                TabView(selection: $page) {
+                    keyPageView(kbPage1).tag(0)
+                    keyPageView(kbPage2).tag(1)
+                }
+                .tabViewStyle(PageTabViewStyle(indexDisplayMode: .never))
+                .frame(height: 268)
+
+                // 指示点（可点击切页）
+                HStack(spacing: 4) {
+                    ForEach(0..<2, id: \.self) { i in
+                        Button {
+                            withAnimation { page = i }
+                        } label: {
+                            Capsule()
+                                .fill(page == i ? Color(hex: 0xD0D5DD) : Color(hex: 0x4B5563))
+                                .frame(width: page == i ? 16 : 6, height: 3)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 10)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(PlainButtonStyle())
+                    }
+                }
+                .padding(.top, 2)
             }
-            .padding(.top, 2)
         }
     }
 
@@ -415,7 +437,7 @@ struct KeyboardPanel: View {
         .padding(.top, 2)
     }
 
-    private func keyRow(_ keys: [KKey]) -> some View {
+    private func keyRow(_ keys: [KKey], keyHeight: CGFloat = 42) -> some View {
         GeometryReader { geo in
             let total = keys.reduce(CGFloat(0)) { $0 + $1.weight }
             let avail = max(0, geo.size.width - CGFloat(keys.count - 1) * 4)
@@ -431,10 +453,10 @@ struct KeyboardPanel: View {
                         }
                     } label: {
                         Text(k.label)
-                            .font(.system(size: k.label.count > 2 ? 11 : 14, weight: .medium))
+                            .font(.system(size: k.label.count > 2 ? (keyHeight < 36 ? 9 : 11) : (keyHeight < 36 ? 12 : 14), weight: .medium))
                             .foregroundColor(kbText)
                             .lineLimit(1)
-                            .frame(width: avail * k.weight / total, height: 42)
+                            .frame(width: avail * k.weight / total, height: keyHeight)
                             .background(active ? kbKeyActive : kbKeyBg)
                             .cornerRadius(8)
                     }
@@ -442,7 +464,7 @@ struct KeyboardPanel: View {
                 }
             }
         }
-        .frame(height: 42)
+        .frame(height: keyHeight)
     }
 
     private var shortcutTab: some View {
@@ -504,7 +526,7 @@ struct KeyboardPanel: View {
             .padding(.horizontal, 8)
             .padding(.vertical, 6)
         }
-        .frame(maxHeight: 380)
+        .frame(maxHeight: compact ? 186 : 380)
         .sheet(isPresented: $editing) {
             ShortcutEditor(engine: engine, custom: $custom)
         }
