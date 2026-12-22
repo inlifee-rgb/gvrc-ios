@@ -21,7 +21,6 @@ struct SessionScreen: View {
     @State private var lastNy: Float = 0.5
     @State private var zoom: CGFloat = 1
     @State private var pan: CGSize = .zero
-    @State private var previewTimer: Timer?
     @State private var uiTimer: Timer?
     @StateObject private var pip = PipController()
 
@@ -342,8 +341,6 @@ struct SessionScreen: View {
         .statusBar(hidden: true)
         .onAppear { setup() }
         .onDisappear {
-            previewTimer?.invalidate()
-            previewTimer = nil
             uiTimer?.invalidate()
             uiTimer = nil
             UIApplication.shared.isIdleTimerDisabled = false
@@ -471,12 +468,7 @@ struct SessionScreen: View {
             }
         }
         engine.start()
-        // 会话期间定时拉取被控端桌面缩略图写入本地缓存：断开后「最近连接」仍保留最后的预览屏
-        PreviewStore.shared.refresh(id: req.deviceId, ip: req.cfg.host)
-        previewTimer?.invalidate()
-        previewTimer = Timer.scheduledTimer(withTimeInterval: 5.0, repeats: true) { _ in
-            PreviewStore.shared.refresh(id: req.deviceId, ip: req.cfg.host)
-        }
+        // 预览图只在会话退出那一刻由被控端生成模糊快照；会话期间不再轮询预览画面
         // 自动隐藏工具栏（无操作 N 秒后隐藏，触摸画面或点击工具栏重新显示）
         uiTimer?.invalidate()
         uiTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { _ in

@@ -3,10 +3,11 @@ import Darwin
 
 /// 设备桌面预览缓存（对照 UU「可控设备」卡片 / 详情页的预览屏）。
 ///
-/// - 在线设备：向被控端 TCP 21119 拉取当前桌面缩略图（发 "GVP1"，回 "GVP1" + [u32 BE len] + JPEG），
-///   显示在列表卡片与详情页预览区，并写入 Documents/previews，下次离线仍能看到上次画面。
-/// - 离线设备：读本地缓存的最后一次缩略图；没有缓存时 UI 回退到渐变占位图。
-/// - 会话期间会话页也会每 5 秒刷新一次，断开后「最近连接」设备保留最后画面。
+/// 隐私策略（0.7.1）：
+/// - 被控端只在会话退出那一刻拍快照并强模糊后才下发；GET 不再实时抓屏。
+/// - 端上再做一次本地模糊兜底（兼容尚未升级的旧版被控端，避免旧端返回的清晰实时画面直接展示），
+///   并一次性清理旧版本残留在本机的清晰截图（.blur_v2 标记）。
+/// - 会话期间不再轮询预览；会话退出回到首页后才拉取最新「退出快照」。
 final class PreviewStore {
     static let shared = PreviewStore()
 
@@ -17,11 +18,40 @@ final class PreviewStore {
     private let queue = DispatchQueue(label: "gvrc.preview", qos: .utility)
     private let maxJpeg = 2_000_000
     private let refreshGap: TimeInterval = 4.0
+    private let blurWidth: CGFloat = 64
 
     private init() {
         let base = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         dir = base.appendingPathComponent("previews", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let marker = dir.appendingPathComponent(".blur_v2")
+        if !FileManager.default.fileExists(atPath: marker.path) {
+            if let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) {
+                for f in files where f.pathExtension.lowercased() == "jpg" {
+                    try? FileManager.default.removeItem(at: f)
+                }
+            }
+            try? Data("v2".utf8).write(to: marker)
+        }
+    }
+
+    /// 本地强模糊兜底：缩到 64px 宽再放大回原尺寸，任何输入都变成不可辨认的虚化图。
+    private func blurJpeg(_ data: Data) -> Data? {
+        guard let img = UIImage(data: data) else { return nil }
+        let w = img.size.width, h = img.size.height
+        guard w >= 8, h >= 8 else { return nil }
+        let bw = min(blurWidth, w)
+        let bh = max(1, (bw * h / w).rounded())
+        let fmt = UIGraphicsImageRendererFormat()
+        fmt.scale = 1
+        fmt.opaque = true
+        let small = UIGraphicsImageRenderer(size: CGSize(width: bw, height: bh), format: fmt).image { _ in
+            img.draw(in: CGRect(x: 0, y: 0, width: bw, height: bh))
+        }
+        let big = UIGraphicsImageRenderer(size: CGSize(width: w, height: h), format: fmt).image { _ in
+            small.draw(in: CGRect(x: 0, y: 0, width: w, height: h))
+        }
+        return big.jpegData(compressionQuality: 0.68)
     }
 
     private func fileName(_ id: String) -> String {
@@ -48,17 +78,19 @@ final class PreviewStore {
         return img
     }
 
-    /// 异步拉取被控端当前桌面缩略图（同设备 4 秒内不重复请求），成功后写磁盘并在主线程回调。
-    func refresh(id: String, ip: String?, completion: @escaping (UIImage) -> Void = { _ in }) {
+    /// 异步拉取被控端最近一次「会话退出快照」（模糊图）；本地再虚化一次兜底后写磁盘并回调。
+    func refresh(id: String, ip: String?, force: Bool = false, completion: @escaping (UIImage) -> Void = { _ in }) {
         guard let ip = ip, !ip.isEmpty, DeviceIds.isIPv4Literal(ip), !id.isEmpty else { return }
         let now = Date().timeIntervalSince1970
-        if now - (lastFetch[id] ?? 0) < refreshGap { return }
+        if !force && now - (lastFetch[id] ?? 0) < refreshGap { return }
         if fetching.contains(id) { return }
         fetching.insert(id)
         lastFetch[id] = now
         queue.async { [weak self] in
             guard let self = self else { return }
-            let data = self.fetchJpeg(ip: ip, port: Limits.defaultPreviewPort)
+            let raw = self.fetchJpeg(ip: ip, port: Limits.defaultPreviewPort)
+            // 被控端 0.7.1+ 下发的是强模糊快照；旧版被控端可能回清晰实时图，这里本地再虚化兜底
+            let data: Data? = raw.map { self.blurJpeg($0) ?? $0 }
             DispatchQueue.main.async {
                 self.fetching.remove(id)
                 guard let data = data, data.count > 100, let img = UIImage(data: data) else { return }

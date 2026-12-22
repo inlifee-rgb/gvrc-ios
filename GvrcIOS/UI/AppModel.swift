@@ -142,8 +142,9 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// 刷新设备预览屏：离线/最近设备读本地缓存；在线设备同时向被控端 TCP 21119 拉取当前桌面缩略图。
-    func refreshPreviews() {
+    /// 刷新设备预览屏：读本地模糊缓存；在线设备按需向被控端取最近一次会话退出时的模糊快照（不实时抓屏）。
+    /// forceRemote=true 用于退出会话返回首页时强制取新快照（绕过 4 秒节流）。
+    func refreshPreviews(forceRemote: Bool = false) {
         for rec in recent where previews[rec.deviceId] == nil {
             if let img = PreviewStore.shared.cached(rec.deviceId) {
                 previews[rec.deviceId] = img
@@ -154,8 +155,10 @@ final class AppModel: ObservableObject {
             if previews[id] == nil, let img = PreviewStore.shared.cached(id) {
                 previews[id] = img
             }
-            PreviewStore.shared.refresh(id: id, ip: d.address) { [weak self] img in
-                self?.previews[id] = img
+            if forceRemote || previews[id] == nil {
+                PreviewStore.shared.refresh(id: id, ip: d.address, force: forceRemote) { [weak self] img in
+                    self?.previews[id] = img
+                }
             }
         }
     }

@@ -16,8 +16,8 @@ SCHEME_DIR = os.path.join(PROJ, "xcshareddata", "xcschemes")
 
 BUNDLE_ID = "com.gvrc.remote.ios"
 DEPLOYMENT_TARGET = "15.0"
-MARKETING_VERSION = "0.7.0"
-BUILD_NUMBER = "11"
+MARKETING_VERSION = "0.7.1"
+BUILD_NUMBER = "12"
 
 
 def oid(*parts):
