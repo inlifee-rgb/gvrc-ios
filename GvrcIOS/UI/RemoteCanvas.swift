@@ -72,6 +72,9 @@ final class RemoteCanvasUIView: UIView {
     private var contentCenter: CGPoint = .zero
     private var zoom: CGFloat = 1
     private var pan: CGSize = .zero
+    /// 0.8.6：渲染分辨率随缩放提交——捏合结束后把视频层 bounds 放大到 zoom 倍，
+    /// 让 AVSampleBufferDisplayLayer 直接按显示尺寸采样源画面（解决放大 4× 后用 1× 小位图放大发糊）。
+    private var renderZoom: CGFloat = 1
 
     private var pinchStartZoom: CGFloat = 1
     private var pinchStartPan: CGSize = .zero
@@ -199,10 +202,16 @@ final class RemoteCanvasUIView: UIView {
 
     private func applyTransform() {
         guard contentSize.width > 1 else { return }
+        // 以 renderZoom 为已提交的渲染倍率：捏合过程中仅用 transform 平滑缩放（不重排视频层），
+        // 松手/还原时把 bounds 真正放大到最终倍率并重置 transform，保证放大后画面按源分辨率渲染清晰。
+        let rz = max(renderZoom, 0.01)
         contentView.transform = .identity
-        contentView.bounds = CGRect(origin: .zero, size: contentSize)
+        contentView.bounds = CGRect(x: 0, y: 0, width: contentSize.width * rz, height: contentSize.height * rz)
         contentView.center = CGPoint(x: contentCenter.x + pan.width, y: contentCenter.y + pan.height)
-        contentView.transform = CGAffineTransform(scaleX: zoom, y: zoom)
+        let rel = zoom / rz
+        if abs(rel - 1) > 0.0005 {
+            contentView.transform = CGAffineTransform(scaleX: rel, y: rel)
+        }
         if videoLayer.superlayer !== contentView.layer {
             contentView.layer.addSublayer(videoLayer)
         }
@@ -238,6 +247,11 @@ final class RemoteCanvasUIView: UIView {
     private func endPinch() {
         pinchStartZoom = zoom
         pinchStartPan = pan
+        // 提交最终倍率：放大视频层实际渲染尺寸（清晰），再以 transform 倍数归零
+        if abs(zoom - renderZoom) > 0.001 {
+            renderZoom = max(1, zoom)
+            applyTransform()
+        }
         zoomController?.update(zoom)
     }
 
@@ -254,6 +268,7 @@ final class RemoteCanvasUIView: UIView {
         pan = .zero
         pinchStartZoom = 1
         pinchStartPan = .zero
+        renderZoom = 1
         applyTransform()
         zoomController?.update(1)
     }

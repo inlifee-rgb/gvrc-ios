@@ -252,6 +252,25 @@ private let kbFixedShortcuts: [FixedShortcut] = [
 
 // ---------- 面板 UI ----------
 
+/// 0.8.6：仅上方圆角、底部平直——面板底边与系统键盘无缝贴合（仿 UU 键盘顶部页签条）。
+struct TopRoundedRect: Shape {
+    var radius: CGFloat = 14
+    func path(in rect: CGRect) -> Path {
+        let r = min(radius, min(rect.width, rect.height) / 2)
+        var p = Path()
+        p.move(to: CGPoint(x: rect.minX, y: rect.maxY))
+        p.addLine(to: CGPoint(x: rect.minX, y: rect.minY + r))
+        p.addArc(center: CGPoint(x: rect.minX + r, y: rect.minY + r), radius: r,
+                 startAngle: .degrees(180), endAngle: .degrees(270), clockwise: false)
+        p.addLine(to: CGPoint(x: rect.maxX - r, y: rect.minY))
+        p.addArc(center: CGPoint(x: rect.maxX - r, y: rect.minY + r), radius: r,
+                 startAngle: .degrees(270), endAngle: .degrees(360), clockwise: false)
+        p.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
+        p.closeSubpath()
+        return p
+    }
+}
+
 struct KeyboardPanel: View {
     let engine: SessionEngine
     let onClose: () -> Void
@@ -293,14 +312,14 @@ struct KeyboardPanel: View {
         .background(
             ZStack {
                 Rectangle().fill(.ultraThinMaterial)
-                Color(hex: 0x000000, alpha: 0.28)
+                Color(hex: 0x1B1C20, alpha: 0.74)
             }
         )
         .environment(\.colorScheme, .dark)
-        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .clipShape(TopRoundedRect(radius: 14))
         .overlay(
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .stroke(Color.white.opacity(0.12), lineWidth: 0.6)
+            TopRoundedRect(radius: 14)
+                .stroke(Color.white.opacity(0.10), lineWidth: 0.6)
         )
         .onChange(of: tab) { newValue in
             if newValue != 0 {

@@ -293,9 +293,8 @@ struct SessionScreen: View {
                             hideKeyboard()
                         })
                         .frame(maxWidth: .infinity)
-                        .frame(maxHeight: max(kg.size.height - kb.height - 10, 120), alignment: .bottom)
-                        .padding(.horizontal, 8)
-                        .padding(.bottom, kb.height)
+                        .frame(maxHeight: max(kg.size.height - kb.height, 120), alignment: .bottom)
+                        .padding(.bottom, max(kb.height - 1, 0))
                     }
                     .frame(width: kg.size.width, height: kg.size.height, alignment: .bottom)
                 }
