@@ -207,6 +207,13 @@ final class SessionEngine: ObservableObject {
         client?.sendVideo(fps: fps, kbps: kbps)
     }
 
+    /// 0.8.20：每次连上（含重连）按本地持久化的会话档位对齐主机，避免 UI 显示 30 帧而主机仍按全局预设 60 帧编码。
+    /// 与握手参数一致时不重复下发，避免无谓重启 ffmpeg。
+    func syncVideo(fps: Int, kbps: Int) {
+        guard cfg.fps != fps || cfg.kbps != kbps else { return }
+        setVideo(fps: fps, kbps: kbps)
+    }
+
     /// 发送本机剪贴板文本到被控端。
     func sendClipboard(_ text: String) {
         client?.sendClipboard(text: text)

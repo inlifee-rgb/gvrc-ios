@@ -374,6 +374,8 @@ struct SessionScreen: View {
                 // 0.8.18：每次连上（含重连）都要按当前开关重发 Audio=31 / Mic=36，
                 // Host 新会话的 AudioOn/MicOn 默认为 false，仅靠本地状态判断会让重连后静默失声
                 audio.resendToHost()
+                // 0.8.20：按持久化会话画质对齐主机实际编码档位（重连后 Host 复位为全局预设）
+                engine.syncVideo(fps: ops.fps, kbps: ops.kbps)
                 if req.initialPanel == "files" {
                     ops.panel = "files"
                 }

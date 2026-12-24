@@ -114,7 +114,8 @@ enum Prefs {
             }
             d.set(true, forKey: migratedKey)
         }
-        if let q = q, ["smooth", "balanced", "hd", "uhd"].contains(q) { return q }
+        // 0.8.20：白名单直接从 QualityPresets.all 派生，避免新增 esports/pro 档位后重启被静默打回默认高清
+        if let q = q, QualityPresets.all.contains(where: { $0.key == q }) { return q }
         return QualityPresets.defaultKey
     }
 

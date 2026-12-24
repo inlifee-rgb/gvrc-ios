@@ -476,6 +476,10 @@ final class AppModel: ObservableObject {
     func setQuality(_ key: String) {
         quality = key
         Prefs.saveQuality(key)
+        // 0.8.20：全局档位与会话内画质设置保持同步，避免进会话时 SessionPrefs 仍是旧档位覆盖新选择
+        let p = QualityPresets.byKey(key)
+        SessionPrefs.fps = p.fps
+        SessionPrefs.kbps = p.kbps
     }
 
     func showHelp() {
