@@ -107,6 +107,13 @@ final class VideoDecoder {
         layer.flush()
     }
 
+    /// 0.8.3：会话重连前清空旧解码状态与图层残留画面，等待新会话关键帧（含 SPS/PPS）重建格式。
+    func resetForReconnect() {
+        if released { return }
+        resetDecoderState()
+        layer.flush()
+    }
+
     // MARK: - Annex-B 解析
 
     private struct Nal {

@@ -27,11 +27,13 @@ final class SessionEngine: ObservableObject {
 
     @Published var state: ConnState = .connecting
     @Published var failReason: String?
+    /// 0.8.3：切后台回来 / 断线重连时置 true，界面显示「正在重新加载…」。
+    @Published var reloading = false
     @Published var stats = SessionStats()
     @Published var videoW = 0
     @Published var videoH = 0
 
-    let cfg: RemoteConfig
+    private(set) var cfg: RemoteConfig
     let decoder = VideoDecoder()
 
     /// 会话内事件回调（均在主线程触发）。
@@ -51,6 +53,7 @@ final class SessionEngine: ObservableObject {
     private var watchdogTimer: DispatchSourceTimer?
     private var statsTimer: DispatchSourceTimer?
     private var started = false
+    private var connGen = 0
 
     init(cfg: RemoteConfig) {
         self.cfg = cfg
@@ -67,13 +70,42 @@ final class SessionEngine: ObservableObject {
                 self?.videoH = h
             }
         }
+        openConnection()
+    }
+
+    /// 0.8.3：重新加载会话（切后台回来 / 断线 / 换验证码）。保留解码器图层，重建网络与定时器。
+    /// 界面先展示「正在重新加载…」，连上后自动恢复画面。
+    func reconnect(password: String? = nil) {
+        guard started else { return }
+        if let p = password?.trimmingCharacters(in: .whitespacesAndNewlines), !p.isEmpty {
+            cfg.password = p
+        }
+        reloading = true
+        failReason = nil
+        state = .connecting
+        openConnection()
+    }
+
+    private func openConnection() {
+        connGen += 1
+        let gen = connGen
+        haltNetwork()
+        lock.lock()
+        awaitingKeyframe = true
+        awaitingSince = SessionEngine.nowMs()
+        lastKfRequest = 0
+        pendingCount = 0
+        lock.unlock()
+        decoder.resetForReconnect()
 
         let listener = RemoteClient.Listener(
             onConnected: { [weak self] info in
-                guard let self = self else { return }
+                guard let self = self, self.connGen == gen else { return }
                 self.decoder.setFallbackSize(Int(info.videoW), Int(info.videoH))
                 DispatchQueue.main.async {
+                    guard self.connGen == gen else { return }
                     self.state = .connected
+                    self.reloading = false
                     self.failReason = nil
                 }
             },
@@ -84,10 +116,12 @@ final class SessionEngine: ObservableObject {
                 self?.handleAccessUnit(au, keyframe: keyframe)
             },
             onDisconnected: { [weak self] reason in
-                guard let self = self else { return }
+                guard let self = self, self.connGen == gen else { return }
                 self.haltNetwork()
                 DispatchQueue.main.async {
+                    guard self.connGen == gen else { return }
                     self.state = .failed
+                    self.reloading = false
                     self.failReason = reason
                 }
             },
@@ -117,9 +151,10 @@ final class SessionEngine: ObservableObject {
                 c.close()
                 let msg = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
                 DispatchQueue.main.async {
-                    guard let self = self else { return }
+                    guard let self = self, self.connGen == gen else { return }
                     if self.state != .failed {
                         self.state = .failed
+                        self.reloading = false
                         self.failReason = msg
                     }
                 }
@@ -404,6 +439,14 @@ enum Keys {
         engine.sendKey(0x5B, 0x5B, Msg.keyExtended | Msg.keyDown)
         engine.sendKey(0x44, 0x20, Msg.keyDown)
         engine.sendKey(0x44, 0x20, 0)
+        engine.sendKey(0x5B, 0x5B, Msg.keyExtended)
+    }
+
+    /// Win + Tab：任务视图（「展示所有窗口」，与 Windows 快捷键一致）。
+    static func winTab(_ engine: SessionEngine) {
+        engine.sendKey(0x5B, 0x5B, Msg.keyExtended | Msg.keyDown)
+        engine.sendKey(0x09, 0x0F, Msg.keyDown)
+        engine.sendKey(0x09, 0x0F, 0)
         engine.sendKey(0x5B, 0x5B, Msg.keyExtended)
     }
 }

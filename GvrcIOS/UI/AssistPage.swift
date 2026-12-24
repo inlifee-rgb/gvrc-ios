@@ -155,6 +155,18 @@ struct AssistPage: View {
             }
             .padding(.horizontal, 20)
         }
+        .onChange(of: pid) { v in
+            // 0.8.3：输入的设备 ID/IP 曾连接过时，自动带出已记住的验证码
+            if pcode.isEmpty {
+                let t = v.trimmingCharacters(in: .whitespacesAndNewlines)
+                let key = DeviceIds.isValid(t) ? DeviceIds.normalize(t) : t
+                if let c = Prefs.savedCode(keys: [key]) { pcode = c }
+            }
+        }
+        .onAppear {
+            // 从会话退回后清掉旧的错误提示
+            if err != nil { err = nil }
+        }
     }
 
     private func submit() {

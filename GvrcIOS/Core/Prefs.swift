@@ -122,6 +122,36 @@ enum Prefs {
         UserDefaults.standard.set(key, forKey: kQuality)
         UserDefaults.standard.set(true, forKey: "gvrc.qualityV2Migrated")
     }
+
+    // MARK: - 记住验证码（0.8.3）
+    // 连接成功后按「设备 ID / IP」记住验证码，下次点设备直接连，不再每次弹窗输入。
+    private static let kSavedCodes = "gvrc.savedCodes"
+
+    private static func codeMap() -> [String: String] {
+        (UserDefaults.standard.dictionary(forKey: kSavedCodes) as? [String: String]) ?? [:]
+    }
+
+    static func savedCode(keys: [String]) -> String? {
+        let map = codeMap()
+        for k in keys where !k.isEmpty {
+            if let c = map[k], !c.isEmpty { return c }
+        }
+        return nil
+    }
+
+    static func saveCode(_ code: String, keys: [String]) {
+        let c = code.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !c.isEmpty else { return }
+        var map = codeMap()
+        for k in keys where !k.isEmpty { map[k] = c }
+        UserDefaults.standard.set(map, forKey: kSavedCodes)
+    }
+
+    static func clearCode(keys: [String]) {
+        var map = codeMap()
+        for k in keys where !k.isEmpty { map.removeValue(forKey: k) }
+        UserDefaults.standard.set(map, forKey: kSavedCodes)
+    }
 }
 
 /// 会话内设置（操作 / 更多 / 工具 / 安全 / 外设 / 屏幕 / 画质各页），UserDefaults 持久化。

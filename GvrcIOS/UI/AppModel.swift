@@ -190,20 +190,33 @@ final class AppModel: ObservableObject {
 
     /// 设备详情页点击「进入桌面 / 重新连接」。
     func enterDesktop(target: DeviceTarget) {
-        if target.online, let d = target.discovered {
-            askCode(
-                title: "连接到 \(target.name)",
-                subtitle: "请输入被控电脑上显示的 6 位验证码。"
-            ) { [weak self] code in
-                self?.connectByTarget(d.announce.deviceId, code: code, known: d)
-            }
+        let saved = Prefs.savedCode(keys: [target.deviceId, target.ip ?? ""])
+        let code: String
+        if let s = saved, !s.isEmpty {
+            // 已记住验证码：直接连接，不再每次输入
+            code = s
         } else {
-            askCode(
-                title: "连接到 \(target.name)",
-                subtitle: "请输入对方被控端当前显示的 6 位验证码。"
-            ) { [weak self] code in
-                self?.connectByTarget(target.deviceId, code: code)
+            if target.online, let d = target.discovered {
+                askCode(
+                    title: "连接到 \(target.name)",
+                    subtitle: "请输入被控电脑上显示的 6 位验证码；连接成功后会记住，下次无需再输。"
+                ) { [weak self] code in
+                    self?.connectByTarget(d.announce.deviceId, code: code, known: d)
+                }
+            } else {
+                askCode(
+                    title: "连接到 \(target.name)",
+                    subtitle: "请输入对方被控端当前显示的 6 位验证码；连接成功后会记住，下次无需再输。"
+                ) { [weak self] code in
+                    self?.connectByTarget(target.deviceId, code: code)
+                }
             }
+            return
+        }
+        if target.online, let d = target.discovered {
+            connectByTarget(d.announce.deviceId, code: code, known: d)
+        } else {
+            connectByTarget(target.deviceId, code: code)
         }
     }
 
@@ -351,6 +364,10 @@ final class AppModel: ObservableObject {
 
     func pickRecent(_ rec: RecentDevice) {
         recentOpen = false
+        if let saved = Prefs.savedCode(keys: [rec.deviceId]), !saved.isEmpty {
+            connectByTarget(rec.deviceId, code: saved)
+            return
+        }
         askCode(
             title: "连接到 \(rec.name.isEmpty ? rec.deviceId : rec.name)",
             subtitle: "请输入对方被控端当前显示的 6 位验证码。"
@@ -433,8 +450,10 @@ final class AppModel: ObservableObject {
     }
 
     func connectFavorite(_ fav: FavoriteDevice) {
-        if !fav.password.isEmpty {
-            connectByTarget(fav.deviceId, code: fav.password)
+        let saved = Prefs.savedCode(keys: [fav.deviceId]) ?? ""
+        let pwd = fav.password.isEmpty ? saved : fav.password
+        if !pwd.isEmpty {
+            connectByTarget(fav.deviceId, code: pwd)
         } else {
             askCode(title: "连接到 \(fav.name)", subtitle: "该收藏未保存验证码，请输入对方当前显示的 6 位验证码。") { [weak self] code in
                 self?.connectByTarget(fav.deviceId, code: code)

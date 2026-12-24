@@ -1270,7 +1270,7 @@ struct GuidePage: View {
                     OpsCard {
                         OpsRow(title: "底部「键盘」", sub: "输入法（系统软键盘 Unicode 直输）/ 快捷键 / 电脑键盘（含 F1-F12 与组合键）")
                         OpsDivider()
-                        OpsRow(title: "底部「展开所有窗口」", sub: "列出被控端窗口并切到前台，支持切换/新建虚拟桌面")
+                        OpsRow(title: "底部「展示所有窗口」", sub: "向被控端发送 Win+Tab 任务视图快捷键（与 Windows 一致）")
                         OpsDivider()
                         OpsRow(title: "底部「操作」", sub: "顶部快捷栏与画质、屏幕、外设、安全、工具等入口")
                     }

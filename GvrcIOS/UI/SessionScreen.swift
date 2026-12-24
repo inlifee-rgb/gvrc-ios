@@ -9,12 +9,14 @@ struct SessionScreen: View {
 
     @StateObject private var engine: SessionEngine
     @StateObject private var ops: OpsState
+    @Environment(\.scenePhase) private var scenePhase
     @State private var showKbPanel = false
     @State private var clipEnabled = true
     @State private var showFileImporter = false
     @State private var everConnected = false
-    @State private var windows: [HostWindow]?
     @State private var desktopView = false
+    @State private var wasBackground = false
+    @State private var retryCode = ""
     @State private var toolbarVisible = true
     @StateObject private var zoomCtl = ZoomController()
     @StateObject private var kb = KeyboardObserver()
@@ -167,13 +169,13 @@ struct SessionScreen: View {
                 }
             }
 
-            // 连接中浮层
+            // 连接中 / 重新加载浮层
             if engine.state == .connecting {
                 VStack(spacing: 14) {
                     ProgressView()
                         .progressViewStyle(CircularProgressViewStyle(tint: .white))
                         .scaleEffect(1.2)
-                    Text("正在连接…")
+                    Text(engine.reloading ? "正在重新加载…" : "正在连接…")
                         .font(.system(size: 14))
                         .foregroundColor(.white)
                 }
@@ -181,6 +183,7 @@ struct SessionScreen: View {
 
             // 失败/断开浮层
             if engine.state == .failed {
+                let authFailed = (engine.failReason ?? "").contains("鉴权失败")
                 VStack(spacing: 0) {
                     Image(systemName: "exclamationmark.triangle")
                         .font(.system(size: 40))
@@ -195,33 +198,61 @@ struct SessionScreen: View {
                         .multilineTextAlignment(.center)
                         .padding(.horizontal, 36)
                         .padding(.top, 6)
+                    if authFailed {
+                        TextField("请输入新的 6 位验证码", text: $retryCode)
+                            .keyboardType(.numberPad)
+                            .multilineTextAlignment(.center)
+                            .font(.system(size: 15))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 14)
+                            .frame(width: 200, height: 40)
+                            .background(Color(hex: 0x1D2129, alpha: 0.9))
+                            .cornerRadius(10)
+                            .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.white.opacity(0.25), lineWidth: 1))
+                            .padding(.top, 14)
+                        Button("重新连接") {
+                            let code = retryCode.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if code.isEmpty { return }
+                            hideKeyboard()
+                            engine.reconnect(password: code)
+                        }
+                        .buttonStyle(PrimaryButtonStyle(height: 42, fillWidth: false))
+                        .padding(.top, 14)
+                    } else {
+                        Button("重新连接") {
+                            engine.reconnect()
+                        }
+                        .buttonStyle(PrimaryButtonStyle(height: 42, fillWidth: false))
+                        .padding(.top, 20)
+                    }
                     Button("返回首页") {
                         exitSession()
                     }
-                    .buttonStyle(PrimaryButtonStyle(height: 42, fillWidth: false))
-                    .padding(.top, 20)
+                    .buttonStyle(OutlineButtonStyle(height: 42))
+                    .frame(width: 200)
+                    .padding(.top, authFailed ? 8 : 10)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Color.black.opacity(0.8))
             }
 
-            // 二级面板（操作 / 系统快捷操作 / 更多 / 工具 / 安全 / 外设 / 屏幕 / 画质 / 操控指南 / 网络状态 / 展开所有窗口）
+            // 二级面板（操作 / 系统快捷操作 / 更多 / 工具 / 安全 / 外设 / 屏幕 / 画质 / 操控指南 / 网络状态）
             if engine.state == .connected && !ops.panel.isEmpty && !showKbPanel {
                 panelView
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .padding(.bottom, 62)
             }
 
-            // 底部四按钮栏：展开所有窗口 / 显示桌面 / 键盘 / 操作（贯穿会话内所有页面）
+            // 底部四按钮栏：展示所有窗口（Win+Tab） / 显示桌面（Win+D） / 键盘 / 操作（贯穿会话内所有页面）
             if engine.state == .connected && !showKbPanel && toolbarVisible {
                 VStack(spacing: 0) {
                     Spacer(minLength: 0)
                     HStack(spacing: 0) {
-                        ToolItem(icon: "square.grid.2x2", label: "展开所有窗口", active: ops.panel == "windows") {
+                        ToolItem(icon: "square.grid.2x2", label: "展示所有窗口", active: false) {
                             ops.lastActivityAt = Date()
-                            windows = nil
-                            ops.panel = "windows"
-                            engine.requestWindows()
+                            ops.panel = ""
+                            Keys.winTab(engine)
+                            ops.toast("已发送 Win+Tab：展示所有窗口")
                         }
                         ToolItem(icon: "desktopcomputer", label: "显示桌面", active: desktopView) {
                             ops.lastActivityAt = Date()
@@ -234,9 +265,9 @@ struct SessionScreen: View {
                             showKbPanel.toggle()
                             ops.panel = ""
                         }
-                        ToolItem(icon: "slider.horizontal.3", label: "操作", active: !ops.panel.isEmpty && ops.panel != "windows") {
+                        ToolItem(icon: "slider.horizontal.3", label: "操作", active: !ops.panel.isEmpty) {
                             ops.lastActivityAt = Date()
-                            if !ops.panel.isEmpty && ops.panel != "windows" {
+                            if !ops.panel.isEmpty {
                                 ops.panel = ""
                             } else {
                                 ops.open("ops")
@@ -302,7 +333,25 @@ struct SessionScreen: View {
         .onChange(of: engine.state) { newState in
             if newState == .connected {
                 everConnected = true
+                retryCode = ""
+                // 0.8.3：连接成功后记住验证码，下次直接进入会话
+                Prefs.saveCode(engine.cfg.password, keys: [req.deviceId, req.cfg.host])
                 syncHostConfig()
+            } else if newState == .failed {
+                // 验证码已失效（被控端改了长期验证码）：清掉旧记录，提示重新输入
+                if (engine.failReason ?? "").contains("鉴权失败") {
+                    Prefs.clearCode(keys: [req.deviceId, req.cfg.host])
+                }
+            }
+        }
+        .onChange(of: scenePhase) { phase in
+            if phase == .background {
+                // 程序切到后台：系统会挂起网络，连接随之断开
+                wasBackground = true
+            } else if phase == .active, wasBackground {
+                wasBackground = false
+                // 0.8.3：切回来不退出、不报断开，直接显示「正在重新加载…」并自动重连
+                engine.reconnect()
             }
         }
         .fileImporter(
@@ -339,21 +388,6 @@ struct SessionScreen: View {
             GuidePage(onBack: { ops.panel = "more" })
         case "netstat":
             NetStatusPage(stats: engine.stats, onBack: { ops.panel = "more" })
-        case "windows":
-            WindowsPage(
-                ops: ops,
-                windows: windows,
-                onRefresh: {
-                    windows = nil
-                    engine.requestWindows()
-                },
-                onSwitch: { w in
-                    engine.switchWindow(hwnd: w.hwnd)
-                    ops.panel = ""
-                    ops.toast("已切换到「\(String(w.title.prefix(22)))」")
-                },
-                onBack: { ops.panel = "" }
-            )
         default:
             EmptyView()
         }
@@ -364,7 +398,7 @@ struct SessionScreen: View {
             Circle()
                 .fill(engine.state == .connected ? Theme.green : (engine.state == .connecting ? Theme.amber : Color(hex: 0xB8C0CC)))
                 .frame(width: 6, height: 6)
-            Text(engine.state == .connected ? "在线" : (engine.state == .connecting ? "连接中" : "已断开"))
+            Text(engine.state == .connected ? "在线" : (engine.state == .connecting ? (engine.reloading ? "重新加载中" : "连接中") : "已断开"))
                 .font(.system(size: 10, weight: .medium))
                 .foregroundColor(.white)
         }
@@ -379,7 +413,7 @@ struct SessionScreen: View {
     private var statusLine: String {
         switch engine.state {
         case .connecting:
-            return "正在连接 \(req.cfg.host):\(req.cfg.port) …"
+            return engine.reloading ? "正在重新加载会话…" : "正在连接 \(req.cfg.host):\(req.cfg.port) …"
         case .failed:
             return everConnected ? "已断开" : "连接失败"
         case .connected:
@@ -411,9 +445,6 @@ struct SessionScreen: View {
         }
         engine.onFileProgress = { msg in
             ops.toast(msg)
-        }
-        engine.onWindows = { list in
-            windows = list
         }
         engine.onDisplays = { list in
             ops.displays = list
