@@ -271,6 +271,14 @@ struct TopRoundedRect: Shape {
     }
 }
 
+/// 0.8.8：打开键盘面板期间把窗口外观临时切深色，让系统/第三方键盘跟随变深色，与深色操作栏无缝衔接（仿 UU）。
+func setKeyboardWindowStyle(_ style: UIUserInterfaceStyle) {
+    for scene in UIApplication.shared.connectedScenes {
+        guard let ws = scene as? UIWindowScene else { continue }
+        for w in ws.windows { w.overrideUserInterfaceStyle = style }
+    }
+}
+
 struct KeyboardPanel: View {
     let engine: SessionEngine
     let onClose: () -> Void
@@ -321,6 +329,8 @@ struct KeyboardPanel: View {
             TopRoundedRect(radius: 14)
                 .stroke(Color.white.opacity(0.10), lineWidth: 0.6)
         )
+        .onAppear { setKeyboardWindowStyle(.dark) }
+        .onDisappear { setKeyboardWindowStyle(.unspecified) }
         .onChange(of: tab) { newValue in
             if newValue != 0 {
                 UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)

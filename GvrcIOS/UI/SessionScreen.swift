@@ -294,7 +294,7 @@ struct SessionScreen: View {
                         })
                         .frame(maxWidth: .infinity)
                         .frame(maxHeight: max(kg.size.height - kb.height, 120), alignment: .bottom)
-                        .padding(.bottom, max(kb.height - 1, 0))
+                        .padding(.bottom, max(kb.height - 6, 0))
                     }
                     .frame(width: kg.size.width, height: kg.size.height, alignment: .bottom)
                 }

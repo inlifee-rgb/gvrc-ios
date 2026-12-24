@@ -19,6 +19,7 @@ struct KeyboardBar: UIViewRepresentable {
         tf.alpha = 0.01
         // 0.8.6：强制深色键盘外观，与上方面板同色系融为一体（对齐 UU 的深色键盘条，消除浅色缝隙违和感）
         tf.keyboardAppearance = .dark
+        tf.overrideUserInterfaceStyle = .dark
         tf.borderStyle = .none
         tf.autocorrectionType = .no
         tf.autocapitalizationType = .none
