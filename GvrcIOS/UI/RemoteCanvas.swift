@@ -73,9 +73,6 @@ final class RemoteCanvasUIView: UIView {
     private var zoom: CGFloat = 1
     private var pan: CGSize = .zero
 
-    private var pinchStartZoom: CGFloat = 1
-    private var pinchStartPan: CGSize = .zero
-    private var pinchStartMid: CGPoint = .zero
 
     init(engine: SessionEngine, videoLayer: CALayer) {
         self.videoLayer = videoLayer
@@ -97,8 +94,8 @@ final class RemoteCanvasUIView: UIView {
         touchView.isMultipleTouchEnabled = true
 
         touchView.onDot = { [weak self] p in self?.setDot(p) }
-        touchView.onZoomBegan = { [weak self] mid in self?.beginPinch(mid) }
-        touchView.onZoom = { [weak self] target, mid in self?.updatePinch(target, mid: mid) }
+        touchView.onZoomBegan = { [weak self] _ in self?.beginPinch() }
+        touchView.onZoomDelta = { [weak self] delta, mid in self?.applyZoom(delta: delta, mid: mid) }
         touchView.onZoomEnded = { [weak self] in self?.endPinch() }
         touchView.onPan = { [weak self] delta in self?.panBy(delta) }
     }
@@ -161,7 +158,7 @@ final class RemoteCanvasUIView: UIView {
     /// 纵向（0.8.5 按用户反馈）允许一直往上/下拉，哪怕拖出黑边，只保留至少 36pt 画面可见，
     /// 这样被键盘挡住的输入框也能拖到键盘上方看到。
     private func clampedPan(_ target: CGSize, for z: CGFloat) -> CGSize {
-        guard freeDrag else {
+        guard freeDrag || z > 1.01 else {
             let (mx, my) = limits(for: z)
             return CGSize(width: max(-mx, min(mx, target.width)),
                           height: max(-my, min(my, target.height)))
@@ -170,15 +167,22 @@ final class RemoteCanvasUIView: UIView {
         let H = max(bounds.height, 1)
         let dispW = contentSize.width * z
         let dispH = contentSize.height * z
-        let minCx = dispW <= W ? dispW / 2 : W - dispW / 2
-        let maxCx = dispW <= W ? W - dispW / 2 : dispW / 2
-        let pMinX = minCx - contentCenter.x, pMaxX = maxCx - contentCenter.x
         let keep: CGFloat = 36
-        // 内容底边 >= keep（向上拖到底仍露出底部一条）；内容顶边 <= H - keep
+        // 纵向：允许一直拖出黑边（至少留 keep 可见）；横向：放大后也允许留边，
+        // 这样手指在画面外黑边区域捏合时锚点不会被 clamp 拉回中心造成"甩一下再回来"。
         let pMinY = keep - dispH / 2 - contentCenter.y
         let pMaxY = H - keep + dispH / 2 - contentCenter.y
-        return CGSize(width: max(pMinX, min(pMaxX, target.width)),
-                      height: max(pMinY, min(pMaxY, target.height)))
+        let pMinX: CGFloat
+        let pMaxX: CGFloat
+        if freeDrag && z <= 1.01 && dispW <= W {
+            let minCx = dispW / 2, maxCx = W - dispW / 2
+            pMinX = minCx - contentCenter.x; pMaxX = maxCx - contentCenter.x
+        } else {
+            pMinX = keep - dispW / 2 - contentCenter.x
+            pMaxX = W - keep + dispW / 2 - contentCenter.x
+        }
+        return CGSize(width: max(min(pMinX, pMaxX), min(max(pMinX, pMaxX), target.width)),
+                      height: max(min(pMinY, pMaxY), min(max(pMinY, pMaxY), target.height)))
     }
 
     private func clampPan() {
@@ -211,34 +215,34 @@ final class RemoteCanvasUIView: UIView {
         touchView.viewport = TouchViewport(contentSize: contentSize, center: contentCenter, zoom: zoom, pan: pan)
     }
 
-    // MARK: 捏合缩放（确定性公式：以捏合开始时手指下的内容点为锚，不累积误差）
+    // MARK: 捏合缩放（0.8.9：逐帧增量式——每帧只用「上一帧→这一帧」的缩放增量与当前中点重算，
+    // 不再依赖手势开始时的快照，避免锚点漂移/夹取造成的左右甩动回弹）
 
-    private func beginPinch(_ mid: CGPoint) {
-        pinchStartZoom = zoom
-        pinchStartPan = pan
-        pinchStartMid = mid
+    private func beginPinch() {
+        // 逐帧增量不需要保存起始状态；保留钩子便于以后扩展
     }
 
-    private func updatePinch(_ target: CGFloat, mid: CGPoint) {
-        let z1 = max(1, min(8, target))
+    private func applyZoom(delta: CGFloat, mid: CGPoint) {
+        let z0 = zoom
+        let z1 = max(1, min(8, z0 * delta))
+        if abs(z1 - z0) < 0.0001 { return }
         if z1 <= 1.001 {
             zoom = 1
             pan = freeDrag ? clampedPan(pan, for: 1) : .zero
             applyTransform()
             return
         }
-        let sx = (pinchStartMid.x - contentCenter.x - pinchStartPan.width) / max(pinchStartZoom, 0.01)
-        let sy = (pinchStartMid.y - contentCenter.y - pinchStartPan.height) / max(pinchStartZoom, 0.01)
-        let nx = mid.x - contentCenter.x - sx * z1
-        let ny = mid.y - contentCenter.y - sy * z1
+        let denom = max(z0, 0.01)
+        let px = (mid.x - contentCenter.x - pan.width) / denom
+        let py = (mid.y - contentCenter.y - pan.height) / denom
         zoom = z1
-        pan = clampedPan(CGSize(width: nx, height: ny), for: z1)
+        let raw = CGSize(width: mid.x - contentCenter.x - px * z1,
+                         height: mid.y - contentCenter.y - py * z1)
+        pan = clampedPan(raw, for: z1)
         applyTransform()
     }
 
     private func endPinch() {
-        pinchStartZoom = zoom
-        pinchStartPan = pan
         zoomController?.update(zoom)
     }
 
@@ -253,8 +257,6 @@ final class RemoteCanvasUIView: UIView {
     func resetZoom() {
         zoom = 1
         pan = .zero
-        pinchStartZoom = 1
-        pinchStartPan = .zero
         applyTransform()
         zoomController?.update(1)
     }

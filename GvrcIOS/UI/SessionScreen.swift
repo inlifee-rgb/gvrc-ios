@@ -19,7 +19,7 @@ struct SessionScreen: View {
     @State private var retryCode = ""
     @State private var toolbarVisible = true
     @StateObject private var zoomCtl = ZoomController()
-    @StateObject private var kb = KeyboardObserver()
+    @State private var kbTab = 0      // 0 输入法(inputAccessoryView 页签条) / 1 快捷键 / 2 电脑键盘
     @State private var uiTimer: Timer?
     @StateObject private var pip = PipController()
 
@@ -266,6 +266,7 @@ struct SessionScreen: View {
                         ToolItem(icon: "keyboard", label: "键盘", active: showKbPanel) {
                             ops.lastActivityAt = Date()
                             showKbPanel.toggle()
+                            if showKbPanel { kbTab = 0 } else { hideKeyboard() }
                             ops.panel = ""
                         }
                         ToolItem(icon: "slider.horizontal.3", label: "操作", active: !ops.panel.isEmpty) {
@@ -282,24 +283,32 @@ struct SessionScreen: View {
                 }
             }
 
-            // 键盘面板（输入法 / 快捷键 / 电脑键盘 三 Tab）
-            // 0.8.4：仿 UU——半透明磨砂玻璃悬浮面板（左右留边、圆角），不盖遮罩；上方/下方远端画面一直流着可滑动；
-            // 点面板右上角 X 关闭。
+            // 键盘面板：0.8.9 输入法页的「输入法/快捷键/电脑键盘/X」页签条改为 UITextField.inputAccessoryView，
+            // 由系统键盘容器直接托管（紧贴键盘顶、无间隙，不靠测量键盘高度）；快捷键/电脑键盘页仍为底部面板。
             if showKbPanel && engine.state == .connected {
-                GeometryReader { kg in
-                    ZStack(alignment: .bottom) {
-                        KeyboardPanel(engine: engine, onClose: {
-                            showKbPanel = false
-                            hideKeyboard()
-                        })
-                        .frame(maxWidth: .infinity)
-                        .frame(maxHeight: max(kg.size.height - kb.height, 120), alignment: .bottom)
-                        .padding(.bottom, max(kb.height - 20, 0))
+                if kbTab == 0 {
+                    KeyboardBar(engine: engine, tab: $kbTab, onClose: {
+                        showKbPanel = false
+                        hideKeyboard()
+                    })
+                    .frame(width: 1, height: 1)
+                    .opacity(0.01)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                } else {
+                    GeometryReader { kg in
+                        ZStack(alignment: .bottom) {
+                            KeyboardPanel(engine: engine, tab: $kbTab, onClose: {
+                                showKbPanel = false
+                                hideKeyboard()
+                            })
+                            .frame(maxWidth: .infinity)
+                            .frame(maxHeight: max(kg.size.height - 60, 120), alignment: .bottom)
+                        }
+                        .frame(width: kg.size.width, height: kg.size.height, alignment: .bottom)
                     }
-                    .frame(width: kg.size.width, height: kg.size.height, alignment: .bottom)
+                    .ignoresSafeArea(.container, edges: .bottom)
+                    .ignoresSafeArea(.keyboard, edges: .bottom)
                 }
-                .ignoresSafeArea(.container, edges: .bottom)
-                .ignoresSafeArea(.keyboard, edges: .bottom)
             }
 
             // 提示条（画质切换 / 剪贴板同步 / 文件进度）—— 最上层
@@ -326,6 +335,8 @@ struct SessionScreen: View {
             uiTimer?.invalidate()
             uiTimer = nil
             UIApplication.shared.isIdleTimerDisabled = false
+            setKeyboardWindowStyle(.unspecified)
+            hideKeyboard()
             engine.stop()
         }
         .onChange(of: engine.state) { newState in
@@ -351,6 +362,14 @@ struct SessionScreen: View {
                 // 0.8.3：切回来不退出、不报断开，直接显示「正在重新加载…」并自动重连
                 engine.reconnect()
             }
+        }
+        .onChange(of: showKbPanel) { on in
+            // 键盘面板/页签条打开期间窗口临时深色，让系统/第三方键盘跟随深色，和深色页签条无缝
+            setKeyboardWindowStyle(on ? .dark : .unspecified)
+            if !on { kbTab = 0 }
+        }
+        .onChange(of: kbTab) { t in
+            if t != 0 { hideKeyboard() }
         }
         .fileImporter(
             isPresented: $showFileImporter,

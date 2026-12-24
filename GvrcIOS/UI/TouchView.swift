@@ -33,7 +33,7 @@ final class RemoteTouchUIView: UIView {
     /// 0.8.4：触点提示位置（nil=隐藏）。触屏模式跟随手指；虚拟鼠标模式显示远端指针位置。
     var onDot: ((CGPoint?) -> Void)?
     var onZoomBegan: ((CGPoint) -> Void)?
-    var onZoom: ((CGFloat, CGPoint) -> Void)?
+    var onZoomDelta: ((CGFloat, CGPoint) -> Void)?
     var onZoomEnded: (() -> Void)?
     var onPan: ((CGPoint) -> Void)?
 
@@ -56,7 +56,7 @@ final class RemoteTouchUIView: UIView {
     // 双指手势（捏合缩放 / 平移滚轮）
     private var twoMode: TwoMode = .none
     private var startDist: CGFloat = 1
-    private var startZoom: CGFloat = 1
+    private var prevDist: CGFloat = 1
     private var prevMid: CGPoint = .zero
     private var startMid: CGPoint = .zero
     private var twoMoved = false
@@ -141,7 +141,7 @@ final class RemoteTouchUIView: UIView {
         let t0 = active[0]
         let t1 = active[1]
         startDist = fingerDistance(t0, t1)
-        startZoom = viewport.zoom
+        prevDist = startDist
         let m = fingerMid(t0, t1)
         startMid = m
         prevMid = m
@@ -191,7 +191,8 @@ final class RemoteTouchUIView: UIView {
             guard active.count >= 2 else { return }
             let t0 = active[0]
             let t1 = active[1]
-            let scale = fingerDistance(t0, t1) / startDist
+            let dist = fingerDistance(t0, t1)
+            let scale = dist / startDist
             let m = fingerMid(t0, t1)
             if twoMode == .undecided {
                 if abs(scale - 1) > 0.08 {
@@ -206,9 +207,14 @@ final class RemoteTouchUIView: UIView {
                 }
             }
             if twoMode == .pinch {
-                // 只上报（绝对缩放目标 + 当前中点）：锚点和平移补偿由 RemoteCanvasUIView 按捏合起点统一计算，
-                // 不再同时叠加「中点增量平移」，避免两路补偿互相打架导致画面跳动/迟滞。
-                onZoom?(startZoom * scale, m)
+                // 0.8.9：逐帧增量——先按两指中点位移平移，再按两指距离增量缩放；锚点用当前中点，稳定不甩。
+                let pdx = m.x - prevMid.x
+                let pdy = m.y - prevMid.y
+                if pdx != 0 || pdy != 0 { onPan?(CGPoint(x: pdx, y: pdy)) }
+                if prevDist > 1 {
+                    onZoomDelta?(dist / prevDist, m)
+                    prevDist = dist
+                }
             } else if twoMode == .scroll {
                 let dy = m.y - scrollLastY
                 scrollLastY = m.y

@@ -281,9 +281,9 @@ func setKeyboardWindowStyle(_ style: UIUserInterfaceStyle) {
 
 struct KeyboardPanel: View {
     let engine: SessionEngine
+    @Binding var tab: Int      // 0 输入法（由 SessionScreen 挂 KeyboardBar 的 inputAccessoryView 页签条）/ 1 快捷键 / 2 电脑键盘
     let onClose: () -> Void
 
-    @State private var tab = 0   // 0.8.2：打开键盘默认进「输入法」（系统键盘直接弹出，只显示页签条）
     @State private var mods = 0
     @State private var page = 0
     @State private var notice: String?
@@ -299,7 +299,7 @@ struct KeyboardPanel: View {
             header
             Group {
                 if tab == 0 {
-                    imeTab
+                    EmptyView()
                 } else if tab == 1 {
                     shortcutTab
                 } else {
@@ -316,9 +316,6 @@ struct KeyboardPanel: View {
                     .padding(.bottom, 4)
             }
             if tab != 0 { Spacer(minLength: 0).frame(height: compact ? 4 : 8) }
-            // 0.8.8：底部深色延伸条（会被系统键盘窗口盖住），把面板背景往下压进键盘顶边，彻底消除
-            // 第三方输入法顶部自带留白/阴影造成的视觉缝隙（内容位置不变）。
-            Color.clear.frame(height: 18)
         }
         .background(
             ZStack {
@@ -332,8 +329,6 @@ struct KeyboardPanel: View {
             TopRoundedRect(radius: 14)
                 .stroke(Color.white.opacity(0.10), lineWidth: 0.6)
         )
-        .onAppear { setKeyboardWindowStyle(.dark) }
-        .onDisappear { setKeyboardWindowStyle(.unspecified) }
         .onChange(of: tab) { newValue in
             if newValue != 0 {
                 UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
@@ -374,16 +369,6 @@ struct KeyboardPanel: View {
         }
         .padding(.top, 6)
         .padding(.horizontal, 8)
-    }
-
-    private var imeTab: some View {
-        // 0.8.2：输入法页不再显示独立输入框，只留一枚 1×1 透明捕获框；
-        // 面板高度≈页签条本身，紧贴系统键盘上方，不遮挡远端画面。
-        KeyboardBar(engine: engine)
-            .frame(width: 1, height: 1)
-            .opacity(0.01)
-            .frame(maxWidth: .infinity)
-            .frame(height: 1)
     }
 
     private var pcTab: some View {
