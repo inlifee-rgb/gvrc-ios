@@ -26,8 +26,8 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.gvrc.remote.ios
         PRODUCT_NAME: GvrcIOS
-        MARKETING_VERSION: "0.8.9"
-        CURRENT_PROJECT_VERSION: "22"
+        MARKETING_VERSION: "0.8.10"
+        CURRENT_PROJECT_VERSION: "23"
         GENERATE_INFOPLIST_FILE: NO
         INFOPLIST_FILE: GvrcIOS/Info.plist
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon

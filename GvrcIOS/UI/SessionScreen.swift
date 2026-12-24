@@ -650,7 +650,11 @@ private struct GameKeyRow: View {
 final class VideoContainerView: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
+        // 0.8.10：sublayers 里的视频层是独立 CALayer，改 frame 会触发隐式动画，这里同样关闭
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         layer.sublayers?.forEach { $0.frame = bounds }
+        CATransaction.commit()
     }
 }
 

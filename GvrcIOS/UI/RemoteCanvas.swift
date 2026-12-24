@@ -72,6 +72,8 @@ final class RemoteCanvasUIView: UIView {
     private var contentCenter: CGPoint = .zero
     private var zoom: CGFloat = 1
     private var pan: CGSize = .zero
+    /// 0.8.10：捏合手势进行中（此时不做 pan 夹取，保证锚点严格跟随两指中点，松手再夹取）
+    private var pinching = false
 
 
     init(engine: SessionEngine, videoLayer: CALayer) {
@@ -158,6 +160,9 @@ final class RemoteCanvasUIView: UIView {
     /// 纵向（0.8.5 按用户反馈）允许一直往上/下拉，哪怕拖出黑边，只保留至少 36pt 画面可见，
     /// 这样被键盘挡住的输入框也能拖到键盘上方看到。
     private func clampedPan(_ target: CGSize, for z: CGFloat) -> CGSize {
+        // 0.8.10：捏合进行中不夹取——锚点必须严格落在两指中点（否则靠边捏合会被拉回）；
+        // 松手（endPinch）时再夹取回合法范围。
+        if pinching { return target }
         guard freeDrag || z > 1.01 else {
             let (mx, my) = limits(for: z)
             return CGSize(width: max(-mx, min(mx, target.width)),
@@ -203,8 +208,11 @@ final class RemoteCanvasUIView: UIView {
 
     private func applyTransform() {
         guard contentSize.width > 1 else { return }
-        // 0.8.7：视频层 bounds 直接等于当前显示尺寸（contentSize × zoom），不发散 transform 放大位图——
-        // 放大过程中一直按实际大小重新合成（清晰），松手也不会有二次放大跳动。
+        // 0.8.10 根治：videoLayer 是独立 CALayer（AVSampleBufferDisplayLayer，非 view 宿主层），
+        // 直接改 frame 会触发 Core Animation 默认 0.25s 隐式动画——捏合每帧改尺寸/位置都被动画「追赶」，
+        // 画面滞后、甩动回弹、锚点不在两指之间。所有几何变更必须在关闭隐式动画的事务里同步生效。
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         contentView.transform = .identity
         contentView.bounds = CGRect(x: 0, y: 0, width: contentSize.width * zoom, height: contentSize.height * zoom)
         contentView.center = CGPoint(x: contentCenter.x + pan.width, y: contentCenter.y + pan.height)
@@ -212,6 +220,7 @@ final class RemoteCanvasUIView: UIView {
             contentView.layer.addSublayer(videoLayer)
         }
         videoLayer.frame = contentView.bounds
+        CATransaction.commit()
         touchView.viewport = TouchViewport(contentSize: contentSize, center: contentCenter, zoom: zoom, pan: pan)
     }
 
@@ -219,7 +228,7 @@ final class RemoteCanvasUIView: UIView {
     // 不再依赖手势开始时的快照，避免锚点漂移/夹取造成的左右甩动回弹）
 
     private func beginPinch() {
-        // 逐帧增量不需要保存起始状态；保留钩子便于以后扩展
+        pinching = true
     }
 
     private func applyZoom(delta: CGFloat, mid: CGPoint) {
@@ -243,18 +252,24 @@ final class RemoteCanvasUIView: UIView {
     }
 
     private func endPinch() {
+        guard pinching else { return }
+        pinching = false
+        // 松手时把位置夹回合法范围（至少保留 36pt 画面可见）
+        pan = clampedPan(pan, for: zoom)
+        applyTransform()
         zoomController?.update(zoom)
     }
 
     // MARK: 单指平移（容器坐标增量直接加到 pan，1:1 跟手）
 
     private func panBy(_ delta: CGPoint) {
-        guard zoom > 1.01 || freeDrag else { return }
+        guard zoom > 1.01 || freeDrag || pinching else { return }
         pan = clampedPan(CGSize(width: pan.width + delta.x, height: pan.height + delta.y), for: zoom)
         applyTransform()
     }
 
     func resetZoom() {
+        pinching = false
         zoom = 1
         pan = .zero
         applyTransform()
