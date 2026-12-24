@@ -290,8 +290,17 @@ struct KeyboardPanel: View {
             }
             if tab != 0 { Spacer(minLength: 0).frame(height: compact ? 4 : 8) }
         }
-        .background(kbBg)
-        .clipShape(RoundedRectangle(cornerRadius: 16))
+        .background(
+            ZStack {
+                Rectangle().fill(.ultraThinMaterial)
+                Color(hex: 0x0C0E13, alpha: 0.62)
+            }
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .stroke(Color.white.opacity(0.12), lineWidth: 0.6)
+        )
         .onChange(of: tab) { newValue in
             if newValue != 0 {
                 UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)

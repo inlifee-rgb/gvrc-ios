@@ -21,13 +21,17 @@ final class RemoteTouchUIView: UIView {
 
     private let engine: SessionEngine
     var viewOnly = false
-    var virtualMouse = false
+    var virtualMouse = false {
+        didSet { if oldValue && !virtualMouse { onDot?(nil) } }
+    }
     var smartMouse = true
     /// 0.8.4：键盘/输入面板打开时为 true —— 单指滑动改为拖动整块远端画面（轻点仍是点击）。
     var freeDrag = false
     var viewport = TouchViewport()
     var onCursor: ((Float, Float) -> Void)?
     var onActivity: (() -> Void)?
+    /// 0.8.4：触点提示位置（nil=隐藏）。触屏模式跟随手指；虚拟鼠标模式显示远端指针位置。
+    var onDot: ((CGPoint?) -> Void)?
     var onZoomBegan: ((CGPoint) -> Void)?
     var onZoom: ((CGFloat, CGPoint) -> Void)?
     var onZoomEnded: (() -> Void)?
@@ -153,6 +157,7 @@ final class RemoteTouchUIView: UIView {
         lastPoint = p
         downAt = Date().timeIntervalSince1970
         scrollAcc = 0
+        onDot?(p)
         if !smartMouse && viewport.zoom <= 1.01 && !freeDrag {
             // 游戏模式：按下立即按住左键
             mode = .drag
@@ -219,6 +224,7 @@ final class RemoteTouchUIView: UIView {
         if mode == .done || mode == .none { return }
         guard let t = touches.first else { return }
         let p = t.location(in: self)
+        onDot?(p)
         if mode == .pan {
             let dx = p.x - lastPoint.x
             let dy = p.y - lastPoint.y
@@ -267,12 +273,14 @@ final class RemoteTouchUIView: UIView {
             }
             twoMode = .none
             mode = .none
+            if !virtualMouse && activeTouches(event, touches).isEmpty { onDot?(nil) }
             return
         }
         if virtualMouse {
             onVirtualEnded(touches, with: event)
             return
         }
+        if active.isEmpty { onDot?(nil) }
         if mode == .scroll {
             mode = .done
             return
@@ -302,6 +310,7 @@ final class RemoteTouchUIView: UIView {
         }
         mode = .none
         twoMode = .none
+        if !virtualMouse { onDot?(nil) }
     }
 
     // MARK: - 虚拟鼠标（触控板式）
@@ -316,6 +325,7 @@ final class RemoteTouchUIView: UIView {
         twoFingerTap = false
         vmMoved = 0
         mode = .pending
+        onDot?(viewport.screenPoint(nx: curNx, ny: curNy))
     }
 
     private func onVirtualMoved(_ touches: Set<UITouch>, all: [UITouch]) {
@@ -335,6 +345,7 @@ final class RemoteTouchUIView: UIView {
         curNy = max(0, min(1, curNy + Float(dy) / h * speed))
         engine.sendMouse(curNx, curNy, buttons: 0)
         onCursor?(curNx, curNy)
+        onDot?(viewport.screenPoint(nx: curNx, ny: curNy))
     }
 
     private func onVirtualEnded(_ touches: Set<UITouch>, with event: UIEvent?) {

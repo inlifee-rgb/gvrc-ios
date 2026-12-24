@@ -20,8 +20,6 @@ struct SessionScreen: View {
     @State private var toolbarVisible = true
     @StateObject private var zoomCtl = ZoomController()
     @StateObject private var kb = KeyboardObserver()
-    /// 0.8.4：键盘面板实际高度（用于把远端画面收缩到键盘+面板上方，不被遮挡）
-    @State private var kbPanelHeight: CGFloat = 0
     @State private var uiTimer: Timer?
     @StateObject private var pip = PipController()
 
@@ -37,18 +35,15 @@ struct SessionScreen: View {
         ZStack {
             Color.black.ignoresSafeArea()
 
-            GeometryReader { geo in
-                // 0.8.4：键盘打开时把远端画面收缩到「顶部工具栏下方 ~ 键盘+面板上方」之间，整个画面完整露出；
-                // 同时 freeDrag 允许单指拖动画布在剩余区域内任意停靠（1× 也能拖到键盘上方）。
-                let topInset: CGFloat = showKbPanel ? 52 : 0
-                let bottomInset = showKbPanel ? (kb.height + kbPanelHeight) : 0
-                let areaH = max(120, geo.size.height - topInset - bottomInset)
+            GeometryReader { _ in
+                // 0.8.4：键盘打开时不再压缩/遮罩画面——远端界面保持全屏流在下方（透过半透明面板可见），
+                // freeDrag 允许单指整块拖动画面滑到键盘上方/任意位置，边打字边拖看内容。
                 RemoteCanvas(
                     engine: engine,
                     videoW: CGFloat(engine.videoW > 0 ? engine.videoW : (engine.stats.videoW > 0 ? engine.stats.videoW : 16)),
                     videoH: CGFloat(engine.videoH > 0 ? engine.videoH : (engine.stats.videoH > 0 ? engine.stats.videoH : 9)),
                     scaleFill: ops.scaleFill,
-                    topPad: showKbPanel ? 0 : (ops.adaptiveSafe ? 52 : 0),
+                    topPad: ops.adaptiveSafe ? 52 : 0,
                     viewOnly: ops.viewOnly,
                     virtualMouse: ops.virtualMouse,
                     smartMouse: ops.smartMouse,
@@ -60,9 +55,6 @@ struct SessionScreen: View {
                     },
                     onActivity: { markActivity() }
                 )
-                .frame(width: geo.size.width, height: areaH)
-                .offset(y: topInset)
-                .animation(.easeOut(duration: 0.2), value: bottomInset)
             }
             .ignoresSafeArea()
 
@@ -291,7 +283,8 @@ struct SessionScreen: View {
             }
 
             // 键盘面板（输入法 / 快捷键 / 电脑键盘 三 Tab）
-            // 0.8.4：不再盖全屏遮罩（上方画面可继续点击/拖动/缩放）；面板贴键盘上方，画面已收缩到它上面。
+            // 0.8.4：仿 UU——半透明磨砂玻璃悬浮面板（左右留边、圆角），不盖遮罩；上方/下方远端画面一直流着可滑动；
+            // 点面板右上角 X 关闭。
             if showKbPanel && engine.state == .connected {
                 GeometryReader { kg in
                     ZStack(alignment: .bottom) {
@@ -300,19 +293,14 @@ struct SessionScreen: View {
                             hideKeyboard()
                         })
                         .frame(maxWidth: .infinity)
-                        .frame(maxHeight: max(kg.size.height - kb.height, 120), alignment: .bottom)
-                        .background(GeometryReader { gp in
-                            Color.clear.preference(key: KbPanelHeightKey.self, value: gp.size.height)
-                        })
-                        .padding(.bottom, kb.height)
+                        .frame(maxHeight: max(kg.size.height - kb.height - 16, 120), alignment: .bottom)
+                        .padding(.horizontal, 8)
+                        .padding(.bottom, kb.height + 4)
                     }
                     .frame(width: kg.size.width, height: kg.size.height, alignment: .bottom)
                 }
                 .ignoresSafeArea(.container, edges: .bottom)
                 .ignoresSafeArea(.keyboard, edges: .bottom)
-                .onPreferenceChange(KbPanelHeightKey.self) { h in
-                    if abs(h - kbPanelHeight) > 0.5 { kbPanelHeight = h }
-                }
             }
 
             // 提示条（画质切换 / 剪贴板同步 / 文件进度）—— 最上层
@@ -570,11 +558,6 @@ struct SessionScreen: View {
 }
 
 // MARK: - 会话内小组件
-
-private struct KbPanelHeightKey: PreferenceKey {
-    static var defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
-}
 
 private struct ToolItem: View {
     let icon: String

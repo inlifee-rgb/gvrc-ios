@@ -20,6 +20,18 @@ struct TouchViewport {
         let ly = (p.y - cy) / z + h / 2
         return (Float(max(0, min(1, lx / w))), Float(max(0, min(1, ly / h))))
     }
+
+    /// 归一化远端坐标 → 容器内屏幕坐标（虚拟鼠标模式下画触点提示用）。
+    func screenPoint(nx: Float, ny: Float) -> CGPoint {
+        let w = max(contentSize.width, 1)
+        let h = max(contentSize.height, 1)
+        let z = max(zoom, 0.01)
+        let cx = center.x + pan.width
+        let cy = center.y + pan.height
+        let lx = CGFloat(max(0, min(1, nx))) * w
+        let ly = CGFloat(max(0, min(1, ny))) * h
+        return CGPoint(x: cx + (lx - w / 2) * z, y: cy + (ly - h / 2) * z)
+    }
 }
 
 /// 缩放状态控制器：只在手势结束 / 重置时更新 @Published zoom（供「1.5× · 还原」浮标显示）；
@@ -45,6 +57,8 @@ final class RemoteCanvasUIView: UIView {
     let touchView: RemoteTouchUIView
     weak var zoomController: ZoomController?
 
+    /// 0.8.4：触屏模式触点提示（被控端不再绘制原桌面鼠标，按下的手指位置显示半透明灰点，对齐 UU）。
+    private let dotLayer = CALayer()
     private let videoLayer: CALayer
     private var videoW: CGFloat = 16
     private var videoH: CGFloat = 9
@@ -73,10 +87,16 @@ final class RemoteCanvasUIView: UIView {
         contentView.layer.masksToBounds = true
         addSubview(contentView)
         contentView.layer.addSublayer(videoLayer)
+        dotLayer.bounds = CGRect(x: 0, y: 0, width: 24, height: 24)
+        dotLayer.cornerRadius = 12
+        dotLayer.backgroundColor = UIColor(red: 0.58, green: 0.58, blue: 0.58, alpha: 0.62).cgColor
+        dotLayer.isHidden = true
+        layer.addSublayer(dotLayer)
         addSubview(touchView)
         touchView.backgroundColor = .clear
         touchView.isMultipleTouchEnabled = true
 
+        touchView.onDot = { [weak self] p in self?.setDot(p) }
         touchView.onZoomBegan = { [weak self] mid in self?.beginPinch(mid) }
         touchView.onZoom = { [weak self] target, mid in self?.updatePinch(target, mid: mid) }
         touchView.onZoomEnded = { [weak self] in self?.endPinch() }
@@ -160,6 +180,18 @@ final class RemoteCanvasUIView: UIView {
 
     private func clampPan() {
         pan = clampedPan(pan, for: zoom)
+    }
+
+    private func setDot(_ p: CGPoint?) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if let p = p {
+            dotLayer.position = p
+            dotLayer.isHidden = false
+        } else {
+            dotLayer.isHidden = true
+        }
+        CATransaction.commit()
     }
 
     private func applyTransform() {
