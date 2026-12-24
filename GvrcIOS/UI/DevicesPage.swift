@@ -214,6 +214,9 @@ struct DevicesPage: View {
             }
             .padding(.horizontal, 20)
         }
+        .refreshable {
+            model.scan()
+        }
     }
 
     private var footerText: String {
@@ -225,7 +228,7 @@ struct DevicesPage: View {
     }
 }
 
-/// 设备卡片：左侧 92pt 预览屏（真实桌面缩略图，没有时回退渐变占位）+ 在线胶囊 + 名称 / 「电脑」chip + 箭头。
+/// 设备卡片：左侧 148pt 宽清晰壁纸预览（占卡宽约 41%，对齐 UU）+ 在线胶囊 + 名称 / 「电脑」chip + 箭头。
 private struct DeviceRow: View {
     let device: DiscoveredDevice
     var preview: UIImage? = nil
@@ -239,10 +242,11 @@ private struct DeviceRow: View {
                         Image(uiImage: img)
                             .resizable()
                             .scaledToFill()
-                            .frame(width: 92, height: 92)
+                            .frame(width: 148, height: 92)
                             .clipped()
                     } else {
                         DeviceThumb()
+                            .frame(width: 148, height: 92)
                     }
                     if device.announce.busy {
                         HStack(spacing: 4) {
@@ -260,7 +264,7 @@ private struct DeviceRow: View {
                         OnlineBadge(onThumb: true).padding(6)
                     }
                 }
-                .frame(width: 92, height: 92)
+                .frame(width: 148, height: 92)
 
                 VStack(alignment: .leading, spacing: 7) {
                     Text(device.announce.name.isEmpty ? "未命名设备" : device.announce.name)
@@ -297,11 +301,11 @@ private struct OfflineRow: View {
                     Image(uiImage: img)
                         .resizable()
                         .scaledToFill()
-                        .frame(width: 92, height: 92)
+                        .frame(width: 148, height: 92)
                         .clipped()
                 } else {
                     OfflineThumb()
-                        .frame(width: 92, height: 92)
+                        .frame(width: 148, height: 92)
                 }
 
                 VStack(alignment: .leading, spacing: 7) {
@@ -340,11 +344,14 @@ struct DeviceDetailPage: View {
                     Button {
                         model.detail = nil
                     } label: {
-                        Image(systemName: "chevron.left")
-                            .font(.system(size: 18, weight: .semibold))
-                            .foregroundColor(Theme.ink)
-                            .frame(width: 36, height: 36)
-                            .contentShape(Rectangle())
+                        ZStack {
+                            Circle().fill(Color(hex: 0x000000, alpha: 0.45))
+                            Image(systemName: "xmark")
+                                .font(.system(size: 14, weight: .bold))
+                                .foregroundColor(.white)
+                        }
+                        .frame(width: 34, height: 34)
+                        .contentShape(Circle())
                     }
                     .buttonStyle(PlainButtonStyle())
 
@@ -406,7 +413,7 @@ struct DeviceDetailPage: View {
 
                     HStack(spacing: 0) {
                         DetailAction(icon: "folder", title: "文件传输") {
-                            model.showToast("进入桌面后，点击底部「操作」→「发送文件」即可传输到被控端下载目录")
+                            model.enterDesktop(target: target, initialPanel: "files")
                         }
                         Rectangle()
                             .fill(Theme.border)
@@ -442,7 +449,7 @@ struct DeviceDetailPage: View {
                         model.enterDesktop(target: target)
                     }
                     QuickTile(label: "发送文件", icon: "folder", tint: Color(hex: 0x22A06B)) {
-                        model.showToast("进入桌面后，点击底部「操作」→「发送文件」")
+                        model.enterDesktop(target: target, initialPanel: "files")
                     }
                     QuickTile(label: "收藏设备", icon: "star.fill", tint: Color(hex: 0xF59E0B)) {
                         model.openFavoritesTab()
@@ -565,58 +572,3 @@ private struct DetailRow: View {
     }
 }
 
-// MARK: - 云设备（占位，对照 UU 底部「云设备」tab）
-
-struct CloudPage: View {
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                PageTitle(title: "云设备")
-
-                WhiteCardBox {
-                    VStack(spacing: 0) {
-                        ZStack {
-                            Circle()
-                                .fill(Theme.accentSoft)
-                                .frame(width: 64, height: 64)
-                            Image(systemName: "cloud")
-                                .font(.system(size: 28, weight: .medium))
-                                .foregroundColor(Theme.accent)
-                        }
-                        Text("云设备暂未开通")
-                            .font(.system(size: 17, weight: .semibold))
-                            .foregroundColor(Theme.ink)
-                            .padding(.top, 14)
-                        Text("当前版本仅支持局域网直连：在「我的设备」里选择同一 Wi-Fi 下的被控电脑，或在「远程协助」中输入设备 ID 和验证码。")
-                            .font(.system(size: 12))
-                            .foregroundColor(Theme.muted)
-                            .multilineTextAlignment(.center)
-                            .lineSpacing(5)
-                            .padding(.top, 8)
-                    }
-                    .padding(.vertical, 34)
-                    .padding(.horizontal, 22)
-                    .frame(maxWidth: .infinity)
-                }
-
-                Spacer().frame(height: 14)
-
-                WhiteCardBox {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("即将支持")
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundColor(Theme.ink)
-                        Text("· 云电脑与云硬盘\n· 多设备账号同步（我的设备列表）\n· 跨网络自动中转（不要求同一局域网）")
-                            .font(.system(size: 13))
-                            .foregroundColor(Theme.muted)
-                            .lineSpacing(9)
-                    }
-                    .padding(16)
-                }
-
-                Spacer().frame(height: 16)
-            }
-            .padding(.horizontal, 20)
-        }
-    }
-}

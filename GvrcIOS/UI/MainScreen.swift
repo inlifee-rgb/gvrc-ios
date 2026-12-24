@@ -18,8 +18,6 @@ struct RootView: View {
                         switch model.page {
                         case "devices":
                             DevicesPage(model: model)
-                        case "cloud":
-                            CloudPage()
                         case "assist":
                             AssistPage(model: model)
                         default:
@@ -99,7 +97,7 @@ struct RootView: View {
     }
 }
 
-/// 底部导航：我的设备 / 云设备 / 远程协助 / 我（对照 UU 远控底部 4 tab）。
+/// 底部导航：我的设备 / 远程协助 / 我（仅保留真实可用页面，去掉云设备占位）。
 private struct UuTabItem {
     let key: String
     let label: String
@@ -112,7 +110,6 @@ private struct UuBottomBar: View {
 
     private let items: [UuTabItem] = [
         UuTabItem(key: "devices", label: "我的设备", icon: "desktopcomputer"),
-        UuTabItem(key: "cloud", label: "云设备", icon: "cloud"),
         UuTabItem(key: "assist", label: "远程协助", icon: "rectangle.on.rectangle"),
         UuTabItem(key: "me", label: "我", icon: "person")
     ]

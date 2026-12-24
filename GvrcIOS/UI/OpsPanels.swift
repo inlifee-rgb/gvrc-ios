@@ -38,6 +38,10 @@ final class OpsState: ObservableObject {
     var onRotate: () -> Void = {}
     var onPip: () -> Void = {}
     var onPickFile: () -> Void = {}
+    /// 0.8.14：真声音/麦克风通道绑定（由 SessionScreen 接到 AudioChannel）
+    var onSpeaker: (Bool) -> Void = { _ in }
+    var onMic: (Bool) -> Void = { _ in }
+    var onVolume: (Float) -> Void = { _ in }
 
     // 0.8.1：高频更新的轻量状态（非 @Published，不触发 SwiftUI 重绘，避免手势/拖动时卡顿）
     var lastNx: Float = 0.5
@@ -64,6 +68,8 @@ final class OpsState: ObservableObject {
     // 工具 / 外设
     @Published var wowNotify = SessionPrefs.wowNotify
     @Published var micOn = SessionPrefs.micOn
+    @Published var speakerOn = true
+    @Published var audioVolume: Float = 1.0
     @Published var micQuickBar = SessionPrefs.micQuickBar
     @Published var gamepadId = SessionPrefs.gamepadId
 
@@ -568,8 +574,10 @@ struct OpsMainPage: View {
                         HStack(spacing: 8) {
                             QuickChip(label: "退出远控", icon: "power", danger: true) { confirmExit = true }
                             QuickChip(label: "旋转屏幕", icon: "rotate.right") { ops.onRotate() }
-                            QuickChip(label: "声音", icon: "speaker.wave.2.fill") {
-                                ops.toast("音频通道未实现：协议暂无音频传输，仅保留入口")
+                            QuickChip(label: "声音", icon: "speaker.wave.2.fill", active: ops.speakerOn) {
+                                ops.speakerOn.toggle()
+                                ops.onSpeaker(ops.speakerOn)
+                                ops.toast(ops.speakerOn ? "已开启被控端声音（GVA1 48kHz 立体声）" : "已关闭被控端声音")
                             }
                             QuickChip(label: "仅观看", icon: "eye", active: ops.viewOnly, badge: "限免") {
                                 ops.viewOnly.toggle()
@@ -581,7 +589,8 @@ struct OpsMainPage: View {
                                 QuickChip(label: "麦克风", icon: "mic.fill", active: ops.micOn) {
                                     ops.micOn.toggle()
                                     SessionPrefs.micOn = ops.micOn
-                                    ops.toast(ops.micOn ? "麦克风已开（音频通道未实现，仅本地状态）" : "麦克风已关")
+                                    ops.onMic(ops.micOn)
+                                    ops.toast(ops.micOn ? "麦克风已开（GVK1 16kHz 单声道，向被控端传声）" : "麦克风已关")
                                 }
                             }
                             if ops.fastSwitch {
@@ -648,7 +657,7 @@ struct OpsMainPage: View {
                         OpsDivider()
                         OpsRow(title: "屏幕", value: "显示屏 \(ops.displayIndex + 1)", icon: "display", action: { ops.open("display") })
                         OpsDivider()
-                        OpsRow(title: "外设", value: ops.gamepadId.isEmpty ? "未连接" : ops.gamepadId, icon: "gamecontroller", action: { ops.open("periph") })
+                        OpsRow(title: "音频与外设", value: ops.speakerOn ? "声音已开" : "静音", icon: "speaker.wave.2", action: { ops.open("periph") })
                         OpsDivider()
                         OpsRow(title: "更多", icon: "ellipsis", action: { ops.open("more") })
                         OpsDivider()
@@ -800,22 +809,14 @@ struct ToolsPage: View {
                 VStack(spacing: 0) {
                     OpsGroupLabel("文件与窗口")
                     OpsCard {
-                        OpsRow(title: "文件传输", sub: "把本机文件发送到被控端「下载\\GVRC 接收」", icon: "folder", action: {
-                            ops.panel = ""
-                            ops.onPickFile()
+                        OpsRow(title: "文件传输", sub: "发送照片/文件、浏览并下载被控端文件（PC 端保存至「下载\\GVRC 接收」）", icon: "folder", action: {
+                            ops.panel = "files"
                         })
                         OpsDivider()
                         OpsRow(title: "小窗模式", sub: "把远程画面缩为悬浮小窗（画中画）", icon: "pip", action: {
                             ops.panel = ""
                             ops.onPip()
                         })
-                    }
-                    OpsGroupLabel("游戏")
-                    OpsCard {
-                        OpsSwitchRow(title: "魔兽世界排队提醒工具", sub: "开启后，将被控端上实时监测游戏排队进度，排队完成时以通知形式推送提醒（需主机端游戏窗口检测，当前未实现，仅保存开关状态）", isOn: $ops.wowNotify) { v in
-                            SessionPrefs.wowNotify = v
-                            ops.toast(v ? "已开启开关；排队监测需主机端支持，当前未实现" : "已关闭魔兽排队提醒")
-                        }
                     }
                     Spacer(minLength: 24)
                 }
@@ -880,7 +881,7 @@ struct SecurityPage: View {
                             ops.toast(v ? "已开启：远程结束后锁屏被控端" : "已关闭：远程结束后不锁屏")
                         }
                         OpsDivider()
-                        OpsSwitchRow(title: "被控端静音运行", sub: "开启后将被控端设置为静音，控制端仍能播放被控端声音（音频通道未实现）", isOn: $ops.muteHost) { v in
+                        OpsSwitchRow(title: "被控端静音运行", sub: "开启后将被控端设置为静音，控制端仍能播放被控端声音", isOn: $ops.muteHost) { v in
                             SessionPrefs.muteHost = v
                             ops.engine.hostConfig(key: Msg.cfgMute, value: v)
                             ops.toast(v ? "已开启：被控端静音运行" : "已关闭：被控端恢复声音")
@@ -961,27 +962,37 @@ struct SecurityPage: View {
 struct PeripheralsPage: View {
     @ObservedObject var ops: OpsState
     let onBack: () -> Void
-    @State private var pick = 0 // 1=手柄 2=键盘 3=鼠标
-    @State private var gamepads: [String] = []
 
     var body: some View {
         VStack(spacing: 0) {
-            OpsPageHeader(title: "外设", onBack: onBack)
+            OpsPageHeader(title: "音频与外设", onBack: onBack)
             ScrollView {
                 VStack(spacing: 0) {
-                    OpsGroupLabel("外设选择")
-                    OpsCard {
-                        OpsRow(title: "手柄", sub: "使用本机蓝牙/USB 手柄（虚拟摇杆映射为键鼠事件，未实现）", value: ops.gamepadId.isEmpty ? "无" : ops.gamepadId, badge: "限免", icon: "gamecontroller", action: { pick = 1 })
-                        OpsDivider()
-                        OpsRow(title: "键盘", sub: "外接键盘映射（未实现）", value: "无", badge: "VIP", icon: "keyboard", action: { pick = 2 })
-                        OpsDivider()
-                        OpsRow(title: "鼠标", sub: "外接鼠标映射（未实现）", value: "无", badge: "VIP", icon: "computermouse", action: { pick = 3 })
-                    }
                     OpsGroupLabel("音频")
                     OpsCard {
-                        OpsSwitchRow(title: "麦克风", sub: "开启后把本机麦克风声音发送到被控端（音频通道未实现，仅保存开关状态）", isOn: $ops.micOn) { v in
+                        OpsSwitchRow(title: "被控端声音", sub: "开启后播放被控端声音（GVA1 48kHz 立体声）", isOn: $ops.speakerOn) { v in
+                            ops.onSpeaker(v)
+                            ops.toast(v ? "已开启被控端声音" : "已关闭被控端声音")
+                        }
+                        OpsDivider()
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Text("播放音量").font(.system(size: 15, weight: .medium)).foregroundColor(Glass.ink)
+                                Spacer(minLength: 0)
+                                Text("\(Int(ops.audioVolume * 100))%").font(.system(size: 13)).foregroundColor(Glass.muted)
+                            }
+                            Slider(value: $ops.audioVolume, in: 0...1, step: 0.05) { _ in
+                                ops.onVolume(ops.audioVolume)
+                            }
+                            .accentColor(Glass.accent)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
+                        OpsDivider()
+                        OpsSwitchRow(title: "麦克风", sub: "开启后把本机麦克风声音发送到被控端（GVK1 16kHz 单声道）", isOn: $ops.micOn) { v in
                             SessionPrefs.micOn = v
-                            ops.toast(v ? "麦克风已开（音频通道未实现，仅本地状态）" : "麦克风已关")
+                            ops.onMic(v)
+                            ops.toast(v ? "麦克风已开，正在向被控端传声" : "麦克风已关")
                         }
                         OpsDivider()
                         OpsSwitchRow(title: "在【操作】顶部快捷栏显示", sub: "开启后可在【操作】顶部快捷栏快速使用麦克风", isOn: $ops.micQuickBar) { v in
@@ -994,47 +1005,6 @@ struct PeripheralsPage: View {
             }
         }
         .background(Glass.bg)
-        .overlay {
-            if pick != 0 {
-                let kind = pick
-                let options: [(String, String)] = {
-                    if kind == 1 {
-                        if gamepads.isEmpty {
-                            return [("无", "未检测到已连接的手柄（系统 GameController 无控制器）")]
-                        }
-                        return gamepads.map { ($0, "系统检测到的已连接手柄（映射为键鼠事件未实现，仅记录选择）") }
-                    }
-                    return [("无", "当前仅使用触屏/系统软键盘，外接外设映射未实现")]
-                }()
-                let sel: Int = {
-                    if kind == 1 {
-                        let cur = ops.gamepadId.isEmpty ? "无" : ops.gamepadId
-                        return options.firstIndex(where: { $0.0 == cur }) ?? 0
-                    }
-                    return 0
-                }()
-                ChoiceSheet(
-                    title: kind == 1 ? "选择手柄" : (kind == 2 ? "选择键盘" : "选择鼠标"),
-                    options: options,
-                    selected: sel,
-                    onSelect: { i in
-                        pick = 0
-                        if kind == 1 {
-                            let label = options[i].0
-                            ops.gamepadId = label == "无" ? "" : label
-                            SessionPrefs.gamepadId = ops.gamepadId
-                            ops.toast(ops.gamepadId.isEmpty ? "手柄：无" : "已选择手柄：\(ops.gamepadId)（映射未实现）")
-                        } else {
-                            ops.toast("外接\(kind == 2 ? "键盘" : "鼠标")映射未实现，仅保留入口")
-                        }
-                    },
-                    onDismiss: { pick = 0 }
-                )
-            }
-        }
-        .onAppear {
-            gamepads = GCController.controllers().map { $0.vendorName ?? "手柄" }
-        }
     }
 }
 
@@ -1043,8 +1013,6 @@ struct PeripheralsPage: View {
 struct DisplayPage: View {
     @ObservedObject var ops: OpsState
     let onBack: () -> Void
-    @State private var infoTitle: String?
-    @State private var infoText = ""
 
     var body: some View {
         let active = ops.displays.first(where: { $0.index == ops.displayIndex }) ?? ops.displays.first
@@ -1094,19 +1062,19 @@ struct DisplayPage: View {
                     }
                     OpsGroupLabel("显示参数")
                     OpsCard {
-                        OpsRow(title: "分辨率", value: active != nil ? "\(active!.w) × \(active!.h)" : "—", action: {
-                            infoTitle = "分辨率"
-                            infoText = active != nil ? "被控端当前分辨率：\(active!.w) × \(active!.h)。\n远程修改被控端分辨率需在 Windows 显示设置中调整，本协议暂不支持修改；可切换不同显示屏获得其原生分辨率。" : "尚未获取被控端显示屏信息。"
-                        })
+                        HStack {
+                            Text("分辨率").font(.system(size: 15, weight: .medium)).foregroundColor(Glass.ink)
+                            Spacer(minLength: 0)
+                            Text(active != nil ? "\(active!.w) × \(active!.h)" : "—").font(.system(size: 14)).foregroundColor(Glass.muted)
+                        }
+                        .padding(.horizontal, 12).padding(.vertical, 12)
                         OpsDivider()
-                        OpsRow(title: "缩放 (推荐 100%)", value: "100%", action: {
-                            infoTitle = "缩放"
-                            infoText = "被控端缩放由 Windows 显示设置决定（推荐 100%）。本机画面缩放请使用操作面板中的「显示方式：适应 / 填充」。远程修改 DPI 缩放暂不支持。"
-                        })
-                        OpsDivider()
-                        OpsRow(title: "切换使用超级屏", sub: "虚拟扩展屏（需主机端虚拟显示器驱动）", badge: "VIP", icon: "rectangle.inset.filled", action: {
-                            ops.toast("超级屏：需主机端虚拟显示器驱动，当前未实现")
-                        })
+                        HStack {
+                            Text("缩放").font(.system(size: 15, weight: .medium)).foregroundColor(Glass.ink)
+                            Spacer(minLength: 0)
+                            Text("由被控端 Windows 显示设置决定").font(.system(size: 12)).foregroundColor(Glass.muted)
+                        }
+                        .padding(.horizontal, 12).padding(.vertical, 12)
                     }
                     OpsGroupLabel("快捷与适配")
                     OpsCard {
@@ -1126,11 +1094,6 @@ struct DisplayPage: View {
             }
         }
         .background(Glass.bg)
-        .overlay {
-            if let t = infoTitle {
-                ConfirmSheet(title: t, message: infoText, confirmText: "知道了", danger: false, onConfirm: { infoTitle = nil }, onDismiss: { infoTitle = nil })
-            }
-        }
     }
 }
 
@@ -1222,29 +1185,6 @@ struct QualityPage: View {
                             }
                             let mb = Int((Double(ops.kbps) * 60.0 / 8.0 / 1024.0).rounded())
                             Text("使用流量时，预估消耗：\(mb) MB/分钟").font(.system(size: 12)).foregroundColor(Glass.muted)
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 12)
-                    }
-                    OpsGroupLabel("色彩")
-                    OpsCard {
-                        VStack(alignment: .leading, spacing: 8) {
-                            ChipRow(items: [
-                                ChipRow.Item(label: "常规"),
-                                ChipRow.Item(label: "真彩", badge: "VIP", enabled: false)
-                            ], selected: ops.colorMode == 1 ? "真彩" : "常规", onSelect: { label in
-                                if label == "真彩" {
-                                    ops.toast("真彩：需 H.264 4:4:4 编码与硬解，当前主机端仅支持常规 4:2:0 编码，暂未支持")
-                                } else {
-                                    ops.colorMode = 0
-                                    SessionPrefs.colorMode = 0
-                                    ops.toast("色彩：常规")
-                                }
-                            })
-                            Text("常规：标准 4:2:0 编码；真彩（4:4:4）需主机端编码与设备硬解支持，当前未实现。")
-                                .font(.system(size: 12))
-                                .foregroundColor(Glass.muted)
-                                .lineSpacing(3)
                         }
                         .padding(.horizontal, 12)
                         .padding(.vertical, 12)

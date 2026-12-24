@@ -23,6 +23,12 @@ final class RemoteClient {
         var onStatsChanged: () -> Void = {}
         var onClipboard: (String) -> Void = { _ in }
         var onFileResult: (UInt32, Bool, String) -> Void = { _, _, _ in }
+        var onFileAccept: (UInt32, UInt64) -> Void = { _, _ in }
+        var onFileChunk: (UInt32, UInt32, [UInt8]) -> Void = { _, _, _ in }
+        var onFileFinish: (UInt32) -> Void = { _ in }
+        var onDirList: (UInt32, Bool, String, String, [Msg.RemoteDirEntry]) -> Void = { _, _, _, _, _ in }
+        var onAudioPcm: ([UInt8]) -> Void = { _ in }
+        var onHostNotice: (String) -> Void = { _ in }
         var onWindows: ([HostWindow]) -> Void = { _ in }
         var onDisplays: ([HostDisplay]) -> Void = { _ in }
     }
@@ -200,11 +206,31 @@ final class RemoteClient {
                 }
             case MsgType.fileReject.rawValue:
                 if let r = try? Msg.parseFileReject(f.body) {
-                    listener.onFileResult(r.0, false, "被控端拒绝接收：" + r.1)
+                    listener.onFileResult(r.0, false, "被控端拒绝：" + r.1)
+                }
+            case MsgType.fileAccept.rawValue:
+                if let r = try? Msg.parseFileAccept(f.body) {
+                    listener.onFileAccept(r.0, r.1)
+                }
+            case MsgType.fileChunk.rawValue:
+                if let r = try? Msg.parseFileChunk(f.body) {
+                    listener.onFileChunk(r.0, r.1, r.2)
+                }
+            case MsgType.fileFinish.rawValue:
+                if let id = try? Msg.parseFileFinish(f.body) {
+                    listener.onFileFinish(id)
                 }
             case MsgType.fileDone.rawValue:
                 if let r = try? Msg.parseFileDone(f.body) {
                     listener.onFileResult(r.0, r.1, r.2)
+                }
+            case MsgType.dirList.rawValue:
+                if let r = try? Msg.parseDirList(f.body) {
+                    listener.onDirList(r.0, r.1, r.2, r.3, r.4)
+                }
+            case MsgType.hostNotice.rawValue:
+                if let s = try? BodyReader(f.body).str(), !s.isEmpty {
+                    listener.onHostNotice(s)
                 }
             case MsgType.windowList.rawValue:
                 if let wins = try? Msg.parseWindowList(f.body) {
@@ -240,8 +266,13 @@ final class RemoteClient {
         var lastBind = RemoteClient.nowMs()
         var lastKfWait = lastBind
         var lastNackAt: UInt64 = 0
+        var lastAudioSeq: UInt16 = 0
+        var audioSeqInit = false
+        var recentAudioSeq = Set<UInt16>()
         while !isClosed {
-            if let (data, _) = media.receive(timeoutMs: 30), !data.isEmpty {
+            // 排空本轮到达的 UDP 包（音频 5ms/包，需及时取走避免缓冲堆积）
+            for _ in 0..<32 {
+                guard let (data, _) = media.receive(timeoutMs: 0), !data.isEmpty else { break }
                 if MediaPacket.isBindAck(data) {
                     statsLock.lock()
                     _mediaPathOk = true
@@ -251,8 +282,39 @@ final class RemoteClient {
                           MediaPacket.le32(data, 0) == MediaPacket.magicMedia,
                           MediaPacket.le32(data, 4) == sessionId {
                     rx.add(data, now: RemoteClient.nowMs())
+                } else if data.count >= MediaPacket.audioHeaderSize,
+                          MediaPacket.le32(data, 0) == MediaPacket.magicAudio,
+                          MediaPacket.le32(data, 4) == sessionId {
+                    let seq = MediaPacket.le16(data, 8)
+                    let n = Int(MediaPacket.le16(data, 10))
+                    if n > 0 && MediaPacket.audioHeaderSize + n <= data.count {
+                        let fresh: Bool
+                        if !audioSeqInit {
+                            fresh = true; audioSeqInit = true
+                        } else {
+                            let diff = Int16(bitPattern: seq &- lastAudioSeq)
+                            if diff <= 0 { fresh = false }
+                            else if diff > 16 {
+                                // 跳号较大（刚开或丢包）：清理旧集合后接收
+                                recentAudioSeq.removeAll()
+                                fresh = true
+                            } else {
+                                fresh = !recentAudioSeq.contains(seq)
+                            }
+                        }
+                        if fresh {
+                            lastAudioSeq = seq
+                            recentAudioSeq.insert(seq)
+                            if recentAudioSeq.count > 32 {
+                                recentAudioSeq.removeAll()
+                                recentAudioSeq.insert(seq)
+                            }
+                            listener.onAudioPcm(Array(data[MediaPacket.audioHeaderSize..<(MediaPacket.audioHeaderSize + n)]))
+                        }
+                    }
                 }
             }
+            if isClosed { break }
 
             // 按 frameId 顺序取出已完整的帧；缺片的帧靠 NACK 重传补齐
             let now = RemoteClient.nowMs()
@@ -298,6 +360,7 @@ final class RemoteClient {
                 lastBind = now
                 media.send(bind, to: cfg.host, port: cfg.mediaPort)
             }
+            usleep(4_000) // 4ms 轮询间隔：音频 5ms/包不堆积，同时不空转烧 CPU
         }
     }
 
@@ -407,8 +470,71 @@ final class RemoteClient {
         }
     }
 
+    // MARK: - 双向文件传输 / 远程目录 / 声音通道（0.8.14 全量接真）
+
+    private let micSeqLock = NSLock()
+    private var micSeq: UInt16 = 0
+
+    func sendFileOffer(id: UInt32, size: UInt64, name: String, dir: String = "", policy: UInt8 = Msg.filePolicyRename) {
+        writeFrameSync(Data(Wire.frameBytes(type: MsgType.fileOffer.rawValue,
+                                            body: Msg.fileOffer(id: id, size: size, name: name, dir: dir, policy: policy))))
+    }
+
+    func sendFileChunk(id: UInt32, seq: UInt32, data: [UInt8]) {
+        writeFrameSync(Data(Wire.frameBytes(type: MsgType.fileChunk.rawValue, body: Msg.fileChunk(id: id, seq: seq, data: data))))
+    }
+
+    func sendFileFinish(id: UInt32) {
+        writeFrameSync(Data(Wire.frameBytes(type: MsgType.fileFinish.rawValue, body: Msg.fileFinish(id: id))))
+    }
+
+    func sendFileCancel(id: UInt32) {
+        sendFrame(type: MsgType.fileCancel.rawValue, body: Msg.fileCancel(id: id))
+    }
+
+    func sendFilePause(id: UInt32, paused: Bool) {
+        sendFrame(type: MsgType.filePause.rawValue, body: Msg.filePause(id: id, paused: paused))
+    }
+
+    func sendFileDone(id: UInt32, ok: Bool, message: String) {
+        sendFrame(type: MsgType.fileDone.rawValue, body: Msg.fileDone(id: id, ok: ok, message: message))
+    }
+
+    func requestDirList(reqId: UInt32, path: String) {
+        sendFrame(type: MsgType.dirListReq.rawValue, body: Msg.dirListReq(reqId: reqId, path: path))
+    }
+
+    func sendDirOp(reqId: UInt32, op: UInt8, path: String, newName: String = "") {
+        sendFrame(type: MsgType.dirOp.rawValue, body: Msg.dirOp(reqId: reqId, op: op, path: path, newName: newName))
+    }
+
+    func requestDownload(id: UInt32, fromOffset: UInt64, path: String) {
+        sendFrame(type: MsgType.downloadReq.rawValue, body: Msg.downloadReq(id: id, fromOffset: fromOffset, path: path))
+    }
+
+    /// 声音转发开关（Host 用 WASAPI loopback 推 GVA1 包）。
+    func setAudio(_ enabled: Bool) {
+        sendFrame(type: MsgType.audio.rawValue, body: Msg.audio(enabled))
+    }
+
+    /// 麦克风转发开关（本机采 16kHz/mono/16bit 推 GVK1 包）。
+    func setMic(_ enabled: Bool) {
+        sendFrame(type: MsgType.mic.rawValue, body: Msg.mic(enabled))
+    }
+
+    /// 发送一帧麦克风 PCM（640 字节 = 20ms @16kHz/mono/16bit）。
+    func sendMicPcm(_ pcm: [UInt8]) {
+        guard let media = udp, !isClosed, !pcm.isEmpty else { return }
+        micSeqLock.lock()
+        micSeq = micSeq &+ 1
+        let seq = micSeq
+        micSeqLock.unlock()
+        media.send(MediaPacket.encodeMic(sessionId: sessionId, seq: seq, pcm: pcm),
+                   to: cfg.host, port: cfg.mediaPort)
+    }
+
     /// 发送文件到被控端（阻塞调用线程，请在后台线程调用）。
-    /// 协议：FileOffer(id,size,name) -> 多个 FileChunk(id,seq,≤16KB) -> FileFinish(id)，结果通过 onFileResult 回调。
+    /// 协议：FileOffer(id,size,name,dir,policy) -> FileAccept → 多个 FileChunk(id,seq,≤64KB) -> FileFinish(id)，结果通过 onFileResult 回调。
     func sendFile(id: UInt32, name: String, size: UInt64, data: Data, progress: (String) -> Void) {
         let offer = Data(Wire.frameBytes(type: MsgType.fileOffer.rawValue, body: Msg.fileOffer(id: id, size: size, name: name)))
         writeFrameSync(offer)

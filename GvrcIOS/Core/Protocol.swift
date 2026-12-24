@@ -43,7 +43,23 @@ enum MsgType: UInt8 {
     case listDisplays = 26
     case displayList = 27
     case setDisplay = 28
+    case hostNotice = 29
+    case cursorShape = 30
+    case audio = 31          // viewer -> host [u8 enabled]；被控端声音经 UDP GVA1 推流
+    case dirListReq = 32     // viewer -> host [u32 reqId][str path]
+    case dirList = 33        // host -> viewer [u32 reqId][u8 ok][str msg][str path][u16 count]{...}
+    case downloadReq = 34    // viewer -> host [u32 id][u64 fromOffset][str path]
+    case setCodec = 35
+    case mic = 36            // viewer -> host [u8 enabled]；主控麦克风经 UDP GVK1 推流
+    case keyLockState = 37
+    case privacyScreen = 38
+    case privacyState = 39
+    case fileCancel = 40     // viewer -> host [u32 id]
+    case mouseHWheel = 41
+    case draw = 42
     case desktopState = 43   // 0.29.1 对齐：host -> viewer [u8 state] 0=正常桌面 1=锁屏/登录界面 2=其他
+    case filePause = 44      // viewer -> host [u32 id][u8 paused] 下载流控
+    case dirOp = 45          // viewer -> host [u32 reqId][u8 op][str path][str newName]
 }
 
 enum GvrcError: LocalizedError {
@@ -105,6 +121,11 @@ final class BodyWriter {
         u32(UInt32(truncatingIfNeeded: v))
         u32(UInt32(truncatingIfNeeded: v >> 32))
         return self
+    }
+
+    @discardableResult
+    func i64(_ v: Int64) -> BodyWriter {
+        u64(UInt64(bitPattern: v))
     }
 
     @discardableResult
@@ -184,6 +205,10 @@ struct BodyReader {
         return lo | (hi << 32)
     }
 
+    mutating func i64() throws -> Int64 {
+        Int64(bitPattern: try u64())
+    }
+
     mutating func f32() throws -> Float {
         Float(bitPattern: try u32())
     }
@@ -193,6 +218,12 @@ struct BodyReader {
         try ensure(n)
         defer { p += n }
         return String(decoding: b[p..<(p + n)], as: UTF8.self)
+    }
+
+    mutating func rest() -> [UInt8] {
+        let r = Array(b[p..<b.count])
+        p = b.count
+        return r
     }
 }
 
@@ -322,13 +353,25 @@ enum Msg {
         return try r.str()
     }
 
-    // MARK: - 文件传输（viewer -> host，与 Windows / Android 端一致）
+    // MARK: - 文件传输（双向，与 Windows Host / Viewer 协议 100% 一致）
 
-    static let fileChunkMax = 16 * 1024
+    static let fileChunkMax = 64 * 1024
+    static let filePolicyRename: UInt8 = 0
+    static let filePolicyOverwrite: UInt8 = 1
+    static let filePolicySkip: UInt8 = 2
 
-    /// 文件发送请求：body = [u32 id][u64 size][str name]
-    static func fileOffer(id: UInt32, size: UInt64, name: String) -> [UInt8] {
-        BodyWriter().u32(id).u64(size).str(name).toBytes()
+    /// FileOffer：body = [u32 id][u64 size][str name][str dir][u8 policy]
+    static func fileOffer(id: UInt32, size: UInt64, name: String, dir: String = "", policy: UInt8 = filePolicyRename) -> [UInt8] {
+        BodyWriter().u32(id).u64(size).str(name).str(dir).u8(policy).toBytes()
+    }
+
+    /// FileAccept：上传方向 [u32 id][u64 resumeFrom]；下载方向 resumeFrom = 文件总大小
+    static func parseFileAccept(_ body: [UInt8]) throws -> (UInt32, UInt64) {
+        var r = BodyReader(body)
+        let id = try r.u32()
+        var resume: UInt64 = 0
+        if r.hasMore { resume = try r.u64() }
+        return (id, resume)
     }
 
     /// 文件分片：body = [u32 id][u32 seq][raw bytes]（不带长度，剩余字节即分片数据）
@@ -340,9 +383,34 @@ enum Msg {
         return w.toBytes()
     }
 
+    /// 解析来自被控端的下载分片。
+    static func parseFileChunk(_ body: [UInt8]) throws -> (UInt32, UInt32, [UInt8]) {
+        var r = BodyReader(body)
+        let id = try r.u32()
+        let seq = try r.u32()
+        return (id, seq, r.rest())
+    }
+
     /// 文件发送结束：body = [u32 id]
     static func fileFinish(id: UInt32) -> [UInt8] {
         BodyWriter().u32(id).toBytes()
+    }
+
+    static func parseFileFinish(_ body: [UInt8]) throws -> UInt32 {
+        try BodyReader(body).u32()
+    }
+
+    /// FileDone：body = [u32 id][u8 ok][str message]
+    static func fileDone(id: UInt32, ok: Bool, message: String) -> [UInt8] {
+        BodyWriter().u32(id).u8(ok ? 1 : 0).str(message).toBytes()
+    }
+
+    static func parseFileDone(_ body: [UInt8]) throws -> (UInt32, Bool, String) {
+        var r = BodyReader(body)
+        let id = try r.u32()
+        let ok = try r.u8() != 0
+        let msg = try r.str()
+        return (id, ok, msg)
     }
 
     /// FileReject：body = [u32 id][str reason]
@@ -353,14 +421,61 @@ enum Msg {
         return (id, reason)
     }
 
-    /// FileDone：body = [u32 id][u8 ok][str message]
-    static func parseFileDone(_ body: [UInt8]) throws -> (UInt32, Bool, String) {
+    static func fileCancel(id: UInt32) -> [UInt8] { BodyWriter().u32(id).toBytes() }
+    static func parseFileCancel(_ body: [UInt8]) throws -> UInt32 { try BodyReader(body).u32() }
+    static func filePause(id: UInt32, paused: Bool) -> [UInt8] {
+        BodyWriter().u32(id).u8(paused ? 1 : 0).toBytes()
+    }
+
+    // MARK: - 远程目录浏览 / 目录管理 / 下载（被控端 -> 主控）
+
+    struct RemoteDirEntry {
+        var isDir = false
+        var size: UInt64 = 0
+        var mtime: Int64 = 0
+        var name = ""
+    }
+
+    static func dirListReq(reqId: UInt32, path: String) -> [UInt8] {
+        BodyWriter().u32(reqId).str(path).toBytes()
+    }
+
+    static func parseDirList(_ body: [UInt8]) throws -> (UInt32, Bool, String, String, [RemoteDirEntry]) {
         var r = BodyReader(body)
-        let id = try r.u32()
+        let reqId = try r.u32()
         let ok = try r.u8() != 0
         let msg = try r.str()
-        return (id, ok, msg)
+        let path = try r.str()
+        let n = Int(try r.u16())
+        var list: [RemoteDirEntry] = []
+        list.reserveCapacity(min(n, 2000))
+        for _ in 0..<min(n, 2000) {
+            var e = RemoteDirEntry()
+            e.isDir = try r.u8() != 0
+            e.size = try r.u64()
+            e.mtime = try r.i64() // 注意：body 为小端有符号 64 位
+            e.name = try r.str()
+            list.append(e)
+        }
+        return (reqId, ok, msg, path, list)
     }
+
+    static let dirOpMkdir: UInt8 = 1
+    static let dirOpRename: UInt8 = 2
+    static let dirOpDelete: UInt8 = 3
+
+    static func dirOp(reqId: UInt32, op: UInt8, path: String, newName: String = "") -> [UInt8] {
+        BodyWriter().u32(reqId).u8(op).str(path).str(newName).toBytes()
+    }
+
+    static func downloadReq(id: UInt32, fromOffset: UInt64, path: String) -> [UInt8] {
+        BodyWriter().u32(id).u64(fromOffset).str(path).toBytes()
+    }
+
+    // MARK: - 声音 / 麦克风通道开关
+
+    static func audio(_ enabled: Bool) -> [UInt8] { BodyWriter().u8(enabled ? 1 : 0).toBytes() }
+    static func mic(_ enabled: Bool) -> [UInt8] { BodyWriter().u8(enabled ? 1 : 0).toBytes() }
 
     // MARK: - 窗口列表 / 切换（移动端「展开所有窗口」，与 Windows / Android 端一致）
 

@@ -11,6 +11,27 @@ enum MediaPacket {
     static let magicBind: UInt32 = 0x31425647    // 内存字节序 G V B 1
     static let bindSize = 8
     static let flagKeyframe: UInt8 = 1
+    /// 0.9.0 声音包 GVA1（host -> viewer）：[0..4)magic [4..8)sessionId [8..10)seq [10..12)len [12..)PCM 48kHz/2ch/16bit
+    static let magicAudio: UInt32 = 0x31415647
+    /// 0.14.0 麦克风包 GVK1（viewer -> host）：同头，PCM 16kHz/mono/16bit
+    static let magicMic: UInt32 = 0x314B5647
+    static let audioHeaderSize = 12
+
+    static func encodeMic(sessionId: UInt32, seq: UInt16, pcm: [UInt8]) -> [UInt8] {
+        var b = [UInt8](repeating: 0, count: audioHeaderSize + pcm.count)
+        let m = magicMic
+        b[0] = UInt8(m & 0xFF); b[1] = UInt8((m >> 8) & 0xFF)
+        b[2] = UInt8((m >> 16) & 0xFF); b[3] = UInt8((m >> 24) & 0xFF)
+        b[4] = UInt8(sessionId & 0xFF); b[5] = UInt8((sessionId >> 8) & 0xFF)
+        b[6] = UInt8((sessionId >> 16) & 0xFF); b[7] = UInt8((sessionId >> 24) & 0xFF)
+        b[8] = UInt8(seq & 0xFF); b[9] = UInt8((seq >> 8) & 0xFF)
+        let n = UInt16(min(pcm.count, 0xFFFF))
+        b[10] = UInt8(n & 0xFF); b[11] = UInt8((n >> 8) & 0xFF)
+        if pcm.count >= n.intValue {
+            b.replaceSubrange(audioHeaderSize..<(audioHeaderSize + n.intValue), with: pcm[0..<n.intValue])
+        }
+        return b
+    }
 
     static func le32(_ b: [UInt8], _ o: Int) -> UInt32 {
         UInt32(b[o]) | (UInt32(b[o + 1]) << 8) | (UInt32(b[o + 2]) << 16) | (UInt32(b[o + 3]) << 24)

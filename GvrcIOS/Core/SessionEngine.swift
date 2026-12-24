@@ -36,12 +36,19 @@ final class SessionEngine: ObservableObject {
     private(set) var cfg: RemoteConfig
     let decoder = VideoDecoder()
 
-    /// 会话内事件回调（均在主线程触发）。
+    /// 会话内事件回调（均在主线程触发，音频 PCM 回调在 UDP 线程触发）。
     var onClipboard: ((String) -> Void)?
     var onFileResult: ((Bool, String) -> Void)?
     var onFileProgress: ((String) -> Void)?
     var onWindows: (([HostWindow]) -> Void)?
     var onDisplays: (([HostDisplay]) -> Void)?
+    var onHostNotice: ((String) -> Void)?
+    var onFileAccept: ((UInt32, UInt64) -> Void)?
+    var onFileChunk: ((UInt32, UInt32, [UInt8]) -> Void)?
+    var onFileFinish: ((UInt32) -> Void)?
+    var onDirList: ((UInt32, Bool, String, String, [Msg.RemoteDirEntry]) -> Void)?
+    /// 0.8.14：GVA1 解码后的 48kHz/2ch/16bit PCM，供 AudioChannel 抖动缓冲播放。
+    var onAudioPcm: (([UInt8]) -> Void)?
 
     private var client: RemoteClient?
     private let lock = NSLock()
@@ -131,6 +138,24 @@ final class SessionEngine: ObservableObject {
             },
             onFileResult: { [weak self] _, ok, msg in
                 DispatchQueue.main.async { self?.onFileResult?(ok, msg) }
+            },
+            onFileAccept: { [weak self] id, val in
+                self?.onFileAccept?(id, val)
+            },
+            onFileChunk: { [weak self] id, seq, data in
+                self?.onFileChunk?(id, seq, data)
+            },
+            onFileFinish: { [weak self] id in
+                self?.onFileFinish?(id)
+            },
+            onDirList: { [weak self] reqId, ok, msg, path, entries in
+                DispatchQueue.main.async { self?.onDirList?(reqId, ok, msg, path, entries) }
+            },
+            onAudioPcm: { [weak self] pcm in
+                self?.onAudioPcm?(pcm)
+            },
+            onHostNotice: { [weak self] text in
+                DispatchQueue.main.async { self?.onHostNotice?(text) }
             },
             onWindows: { [weak self] wins in
                 DispatchQueue.main.async { self?.onWindows?(wins) }
@@ -224,6 +249,31 @@ final class SessionEngine: ObservableObject {
             }
         }
     }
+
+    // MARK: - 0.8.14：双向文件传输 / 目录 / 声音通道转发
+
+    func sendFileOffer(id: UInt32, size: UInt64, name: String, dir: String = "", policy: UInt8 = Msg.filePolicyRename) {
+        client?.sendFileOffer(id: id, size: size, name: name, dir: dir, policy: policy)
+    }
+    func sendFileChunk(id: UInt32, seq: UInt32, data: [UInt8]) {
+        client?.sendFileChunk(id: id, seq: seq, data: data)
+    }
+    func sendFileFinish(id: UInt32) { client?.sendFileFinish(id: id) }
+    func sendFileCancel(id: UInt32) { client?.sendFileCancel(id: id) }
+    func sendFilePause(id: UInt32, paused: Bool) { client?.sendFilePause(id: id, paused: paused) }
+    func sendFileDone(id: UInt32, ok: Bool, message: String) {
+        client?.sendFileDone(id: id, ok: ok, message: message)
+    }
+    func requestDirList(reqId: UInt32, path: String) { client?.requestDirList(reqId: reqId, path: path) }
+    func sendDirOp(reqId: UInt32, op: UInt8, path: String, newName: String = "") {
+        client?.sendDirOp(reqId: reqId, op: op, path: path, newName: newName)
+    }
+    func requestDownload(id: UInt32, fromOffset: UInt64, path: String) {
+        client?.requestDownload(id: id, fromOffset: fromOffset, path: path)
+    }
+    func setAudio(_ enabled: Bool) { client?.setAudio(enabled) }
+    func setMic(_ enabled: Bool) { client?.setMic(enabled) }
+    func sendMicPcm(_ pcm: [UInt8]) { client?.sendMicPcm(pcm) }
 
     private func handleAccessUnit(_ au: [UInt8], keyframe: Bool) {
         lock.lock()

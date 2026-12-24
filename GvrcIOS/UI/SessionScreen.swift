@@ -9,6 +9,8 @@ struct SessionScreen: View {
 
     @StateObject private var engine: SessionEngine
     @StateObject private var ops: OpsState
+    @StateObject private var transfer: FileTransferManager
+    @StateObject private var audio: AudioChannel
     @Environment(\.scenePhase) private var scenePhase
     @State private var showKbPanel = false
     @State private var clipEnabled = true
@@ -29,6 +31,8 @@ struct SessionScreen: View {
         let e = SessionEngine(cfg: req.cfg)
         _engine = StateObject(wrappedValue: e)
         _ops = StateObject(wrappedValue: OpsState(engine: e))
+        _transfer = StateObject(wrappedValue: FileTransferManager(engine: e))
+        _audio = StateObject(wrappedValue: AudioChannel(engine: e))
     }
 
     var body: some View {
@@ -243,7 +247,9 @@ struct SessionScreen: View {
             // 0.8.12：对齐 UU——只占底部约 55% 屏高、半透明毛玻璃，上半屏透出远端画面，点上半屏空白处关闭。
             if engine.state == .connected && !ops.panel.isEmpty && !showKbPanel {
                 GeometryReader { pg in
-                    let panelH = min(pg.size.height * 0.56, pg.size.height - 62)
+                    let panelH = ops.panel == "files"
+                        ? min(pg.size.height * 0.88, pg.size.height - 62)
+                        : min(pg.size.height * 0.56, pg.size.height - 62)
                     VStack(spacing: 0) {
                         Spacer(minLength: 0)
                             .contentShape(Rectangle())
@@ -350,6 +356,7 @@ struct SessionScreen: View {
             UIApplication.shared.isIdleTimerDisabled = false
             setKeyboardWindowStyle(.unspecified)
             hideKeyboard()
+            audio.stopAll()
             engine.stop()
         }
         .onChange(of: engine.state) { newState in
@@ -359,6 +366,15 @@ struct SessionScreen: View {
                 // 0.8.3：连接成功后记住验证码，下次直接进入会话
                 Prefs.saveCode(engine.cfg.password, keys: [req.deviceId, req.cfg.host])
                 syncHostConfig()
+                // 0.8.14：连上即自动打开被控端声音（对齐 UU）；麦克风按上次设置恢复（需权限）
+                if !audio.speakerOn {
+                    ops.speakerOn = true
+                    audio.setSpeaker(true)
+                }
+                if ops.micOn && !audio.micOn { audio.setMic(true) }
+                if req.initialPanel == "files" {
+                    ops.panel = "files"
+                }
             } else if newState == .failed {
                 // 验证码已失效（被控端改了长期验证码）：清掉旧记录，提示重新输入
                 if (engine.failReason ?? "").contains("鉴权失败") {
@@ -418,6 +434,8 @@ struct SessionScreen: View {
             GuidePage(onBack: { ops.panel = "more" })
         case "netstat":
             NetStatusPage(stats: engine.stats, onBack: { ops.panel = "more" })
+        case "files":
+            FileTransferPage(manager: transfer, onClose: { ops.panel = "" })
         default:
             EmptyView()
         }
@@ -466,16 +484,19 @@ struct SessionScreen: View {
         ops.onExit = { exitSession() }
         ops.onRotate = { rotateScreen() }
         ops.onPip = { enterPip() }
-        ops.onPickFile = { showFileImporter = true }
+        ops.onPickFile = { ops.panel = "files" }
+        ops.onSpeaker = { on in audio.setSpeaker(on) }
+        ops.onMic = { on in
+            ops.micOn = on
+            SessionPrefs.micOn = on
+            audio.setMic(on)
+            if !audio.message.isEmpty { ops.toast(audio.message) }
+        }
+        ops.onVolume = { v in audio.volume = v }
         engine.onClipboard = { text in
             handleClipboard(text)
         }
-        engine.onFileResult = { ok, msg in
-            ops.toast(ok ? "文件已保存到被控端：\(msg)" : "文件传输失败：\(msg)")
-        }
-        engine.onFileProgress = { msg in
-            ops.toast(msg)
-        }
+        // 0.8.14：文件传输回调由 FileTransferManager 接管（init 时已挂接真实双向链路）
         engine.onDisplays = { list in
             ops.displays = list
             if let act = list.first(where: { $0.active }), act.index != ops.displayIndex {
@@ -583,6 +604,7 @@ struct SessionScreen: View {
     }
 
     private func exitSession() {
+        transfer.close()
         hideKeyboard()
         onExit()
     }

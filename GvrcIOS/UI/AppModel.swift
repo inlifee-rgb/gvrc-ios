@@ -7,6 +7,7 @@ struct SessionRequest: Identifiable {
     let cfg: RemoteConfig
     let displayName: String
     let deviceId: String
+    var initialPanel: String = ""
 }
 
 struct DlgField: Identifiable {
@@ -59,6 +60,8 @@ final class AppModel: ObservableObject {
     @Published var infoDialog: InfoDialogState?
     @Published var detail: DeviceTarget?
     @Published var recentOpen = false
+    /// 详情页「文件传输 / 发送文件」进入会话后自动打开的面板（"files"）。
+    var pendingInitialPanel: String = ""
     /// 设备桌面壁纸预览：key = 设备 ID（最近连接里的 IP 也使用同一 key），value = 清晰壁纸（真实壁纸缓存或内置兜底）。
     @Published var previews: [String: UIImage] = [:]
 
@@ -192,7 +195,8 @@ final class AppModel: ObservableObject {
     }
 
     /// 设备详情页点击「进入桌面 / 重新连接」。
-    func enterDesktop(target: DeviceTarget) {
+    func enterDesktop(target: DeviceTarget, initialPanel: String = "") {
+        pendingInitialPanel = initialPanel
         let saved = Prefs.savedCode(keys: [target.deviceId, target.ip ?? ""])
         let code: String
         if let s = saved, !s.isEmpty {
@@ -252,7 +256,10 @@ final class AppModel: ObservableObject {
         pushRecent(name: name, id: idForRecent)
         Prefs.addKnownHost(host)
         detail = nil
-        session = SessionRequest(cfg: cfg, displayName: name.isEmpty ? idForRecent : name, deviceId: idForRecent)
+        let panel = pendingInitialPanel
+        pendingInitialPanel = ""
+        session = SessionRequest(cfg: cfg, displayName: name.isEmpty ? idForRecent : name,
+                                 deviceId: idForRecent, initialPanel: panel)
     }
 
     func connectByTarget(_ targetRaw: String, code: String, known: DiscoveredDevice? = nil) {
