@@ -111,7 +111,7 @@ final class OpsState: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 3.2, execute: w)
     }
 
-    /// 隐私安全需关注项数量（结束后锁屏未开 / 防窥未开 / 自动解锁已开但未录密码）。
+    /// 隐私安全需关注项数量（结束后锁屏未开 / 防窥未开 / 记住密码已开但未录密码）。
     func privacyIssues() -> Int {
         var n = 0
         if !lockOnEnd { n += 1 }
@@ -843,14 +843,14 @@ struct SecurityPage: View {
                 VStack(spacing: 0) {
                     OpsGroupLabel("被控端安全")
                     OpsCard {
-                        OpsSwitchRow(title: "自动解锁被控端",
-                                     sub: ops.autoUnlockPass.isEmpty ? "录入 Windows 开机密码后可快速访问被控端（尚未录入密码）" : "录入 Windows 开机密码后可快速访问被控端（已录入，仅保存在本机）",
+                        OpsSwitchRow(title: "记住被控端开机密码",
+                                     sub: ops.autoUnlockPass.isEmpty ? "仅保存在本机；锁屏/登录界面时可手动发送解锁（尚未录入密码）" : "仅保存在本机；锁屏/登录界面时可手动发送解锁（已录入）",
                                      isOn: Binding(get: { ops.autoUnlock }, set: { _ in })) { _ in
                             if ops.autoUnlock {
                                 ops.autoUnlock = false
                                 SessionPrefs.autoUnlock = false
                                 ops.engine.hostConfig(key: Msg.cfgAutoUnlock, value: false)
-                                ops.toast("已关闭自动解锁")
+                                ops.toast("已关闭记住开机密码")
                             } else {
                                 passDraft = ops.autoUnlockPass
                                 passError = nil
@@ -859,6 +859,14 @@ struct SecurityPage: View {
                         }
                         if ops.autoUnlock && !ops.autoUnlockPass.isEmpty {
                             OpsDivider()
+                            OpsRow(title: "解锁被控端",
+                                   sub: ops.engine.stats.desktopState == 1 ? "被控端正处于锁屏/登录界面，点击发送密码" : "被控端当前不在锁屏/登录界面（点击后主机端会校验）",
+                                   icon: "lock.open",
+                                   action: {
+                                       ops.engine.sendAutoUnlock(ops.autoUnlockPass)
+                                       ops.toast("已向被控端发送解锁请求…")
+                                   })
+                            OpsDivider()
                             OpsRow(title: "修改开机密码", sub: "本地保存，不上传", action: {
                                 passDraft = ops.autoUnlockPass
                                 passError = nil
@@ -866,7 +874,7 @@ struct SecurityPage: View {
                             })
                         }
                     }
-                    Text("将仅在本地保存密码，不会上传你的密码信息；主机端开机锁屏后的自动登录需主机端登录界面支持（当前仅保存凭据）。")
+                    Text("密码仅保存在本机，不会自动发送；只有被控端处于锁屏/登录界面（Winlogon）且你主动点「解锁被控端」时才会把密码注入登录框。微软账户 PIN 登录需在被控端手动输入 PIN。")
                         .font(.system(size: 11))
                         .foregroundColor(Glass.muted)
                         .lineSpacing(3)
@@ -917,7 +925,7 @@ struct SecurityPage: View {
                         Text("录入被控端开机密码")
                             .font(.system(size: 17, weight: .bold))
                             .foregroundColor(Glass.ink)
-                        Text("密码仅保存在本机，不会上传；用于后续主机端自动解锁")
+                        Text("密码仅保存在本机，不会自动上传；仅在被控端锁屏/登录界面时由你点击「解锁被控端」发送")
                             .font(.system(size: 12))
                             .foregroundColor(Glass.muted)
                         SecureField("请输入开机密码", text: $passDraft)
@@ -939,7 +947,7 @@ struct SecurityPage: View {
                                 SessionPrefs.autoUnlockPass = passDraft
                                 SessionPrefs.autoUnlock = true
                                 ops.engine.hostConfig(key: Msg.cfgAutoUnlock, value: true)
-                                ops.toast("已录入开机密码并开启自动解锁（仅保存在本机）")
+                                ops.toast("已保存开机密码（仅本机；锁屏时点「解锁被控端」发送）")
                                 showPassEditor = false
                             }) {
                                 Text("确定").font(.system(size: 15, weight: .semibold)).foregroundColor(.white)

@@ -449,6 +449,11 @@ final class RemoteClient {
         sendFrame(type: MsgType.hostConfig.rawValue, body: Msg.hostConfig(key: key, value: value))
     }
 
+    /// 手动解锁被控端安全桌面（仅在用户主动点击且被控端处于锁屏/登录界面时调用）。
+    func sendAutoUnlock(_ password: String) {
+        sendFrame(type: MsgType.autoUnlock.rawValue, body: Msg.autoUnlock(password))
+    }
+
     /// 请求被控端显示器列表（结果通过 onDisplays 回调）。
     func requestDisplays() {
         sendFrame(type: MsgType.listDisplays.rawValue, body: Msg.listDisplays())

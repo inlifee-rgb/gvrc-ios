@@ -14,7 +14,6 @@ struct SessionScreen: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var showKbPanel = false
     @State private var clipEnabled = true
-    @State private var showFileImporter = false
     @State private var everConnected = false
     @State private var desktopView = false
     @State private var wasBackground = false
@@ -400,13 +399,6 @@ struct SessionScreen: View {
         .onChange(of: kbTab) { t in
             if t != 0 { hideKeyboard() }
         }
-        .fileImporter(
-            isPresented: $showFileImporter,
-            allowedContentTypes: [.item],
-            allowsMultipleSelection: false
-        ) { result in
-            handleFilePick(result)
-        }
     }
 
     // MARK: - 子视图
@@ -493,6 +485,7 @@ struct SessionScreen: View {
             if !audio.message.isEmpty { ops.toast(audio.message) }
         }
         ops.onVolume = { v in audio.volume = v }
+        engine.onHostNotice = { text in ops.toast(text) }
         engine.onClipboard = { text in
             handleClipboard(text)
         }
@@ -574,32 +567,6 @@ struct SessionScreen: View {
         } else {
             // 同步开关关闭时不写入本机剪贴板，提示也如实说明未同步
             ops.toast("被控端复制了新内容（同步剪贴板已关闭）：" + preview)
-        }
-    }
-
-    private func handleFilePick(_ result: Result<[URL], Error>) {
-        switch result {
-        case .failure(let error):
-            ops.toast("无法打开文件选择器：\(error.localizedDescription)")
-        case .success(let urls):
-            guard let url = urls.first else { return }
-            let name = url.lastPathComponent
-            ops.toast("正在读取 \(name) …")
-            DispatchQueue.global(qos: .userInitiated).async { [self] in
-                let scoped = url.startAccessingSecurityScopedResource()
-                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                do {
-                    let data = try Data(contentsOf: url)
-                    DispatchQueue.main.async {
-                        self.ops.toast("发送完毕，等待被控端确认…")
-                    }
-                    self.engine.sendFile(name: name, data: data)
-                } catch {
-                    DispatchQueue.main.async {
-                        self.ops.toast("无法读取所选文件：\(error.localizedDescription)")
-                    }
-                }
-            }
         }
     }
 

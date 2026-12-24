@@ -60,6 +60,7 @@ enum MsgType: UInt8 {
     case desktopState = 43   // 0.29.1 对齐：host -> viewer [u8 state] 0=正常桌面 1=锁屏/登录界面 2=其他
     case filePause = 44      // viewer -> host [u32 id][u8 paused] 下载流控
     case dirOp = 45          // viewer -> host [u32 reqId][u8 op][str path][str newName]
+    case autoUnlock = 46     // viewer -> host (0.8.15): 手动解锁 [str password]；仅 Winlogon 安全桌面才注入，结果回 HostNotice
 }
 
 enum GvrcError: LocalizedError {
@@ -526,6 +527,11 @@ enum Msg {
     /// HostConfig：body = [u8 key][u8 value]
     static func hostConfig(key: UInt8, value: Bool) -> [UInt8] {
         BodyWriter().u8(key).u8(value ? 1 : 0).toBytes()
+    }
+
+    /// AutoUnlock：body = [str password]（由用户主动点击触发，不自动发送）
+    static func autoUnlock(_ password: String) -> [UInt8] {
+        BodyWriter().str(String(password.prefix(256))).toBytes()
     }
 
     /// ListDisplays：空 body。

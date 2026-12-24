@@ -229,6 +229,11 @@ final class SessionEngine: ObservableObject {
         client?.sendHostConfig(key: key, value: value)
     }
 
+    /// 手动解锁被控端安全桌面（密码仅本机保存，用户主动触发才发送）。
+    func sendAutoUnlock(_ password: String) {
+        client?.sendAutoUnlock(password)
+    }
+
     /// 请求被控端显示器列表。
     func requestDisplays() {
         client?.requestDisplays()
@@ -239,16 +244,6 @@ final class SessionEngine: ObservableObject {
         client?.setDisplay(index: index)
     }
 
-    /// 发送文件到被控端（后台线程分片发送，进度/结果通过回调抛到主线程）。
-    func sendFile(name: String, data: Data) {
-        guard let c = client else { return }
-        let id = UInt32.random(in: 1...0x7FFFFFFF)
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            c.sendFile(id: id, name: name, size: UInt64(data.count), data: data) { msg in
-                DispatchQueue.main.async { self?.onFileProgress?(msg) }
-            }
-        }
-    }
 
     // MARK: - 0.8.14：双向文件传输 / 目录 / 声音通道转发
 
