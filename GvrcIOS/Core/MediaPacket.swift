@@ -166,6 +166,7 @@ final class OrderedFrameReceiver {
         var got = 0
         var totalLen = 0
         var firstTicks: UInt64 = 0
+        var lastAddTicks: UInt64 = 0   // 0.8.19：最近一次收到新分片的时刻（区分「分片还在路上」与「真丢了」，对齐 Windows 0.25.0）
         var lastNackTicks: UInt64 = 0
         var nackCount = 0
         var complete = false
@@ -236,6 +237,7 @@ final class OrderedFrameReceiver {
         if slot == nil {
             let s = Slot(id: frameId, fragCount: fragCount, flags: flags)
             s.firstTicks = now
+            s.lastAddTicks = now
             slots[frameId] = s
             slot = s
             if nextId == 0 && (flags & MediaPacket.flagKeyframe) != 0 && waitSince == 0 { waitSince = now }
@@ -245,6 +247,7 @@ final class OrderedFrameReceiver {
         let frag = Array(data[MediaPacket.headerSize..<(MediaPacket.headerSize + payloadLen)])
         cur.frags[fragIndex] = frag
         cur.have[fragIndex] = true
+        cur.lastAddTicks = now
         cur.got += 1
         cur.totalLen += payloadLen
         if cur.got == cur.fragCount {
@@ -265,6 +268,9 @@ final class OrderedFrameReceiver {
                 if nextId == 0 && (s.flags & MediaPacket.flagKeyframe) == 0 { continue }
                 if s.nackCount >= maxNacksPerFrame { continue }
                 if now &- s.lastNackTicks < nackIntervalMs { continue }
+                // 0.8.19：对齐 Windows 0.25.0 在途宽限，杜绝每帧误发 NACK 触发宿主自适应误降档
+                if now &- s.firstTicks < 20 { continue }
+                if now &- s.lastAddTicks < 20 { continue }
                 ids.append(s.id)
             }
             ids.sort()
@@ -289,7 +295,8 @@ final class OrderedFrameReceiver {
             }
         }
         // 当前该出的那一帧整帧都没见到（全丢）：请主机整帧重发
-        if nextId != 0 && slots[nextId] == nil && waitSince != 0 && now &- waitSince >= 20 {
+        // 0.8.19：20ms → 80ms（帧间隔本身 16.7~41.7ms，20ms 时下一帧还没编码出来，会每帧误报整帧缺失）
+        if nextId != 0 && slots[nextId] == nil && waitSince != 0 && now &- waitSince >= 80 {
             if missingFrameId != nextId {
                 missingFrameId = nextId
                 missingNackTicks = 0

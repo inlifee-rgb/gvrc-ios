@@ -18,6 +18,7 @@ final class VideoDecoder {
     private var width = 0
     private var height = 0
     private var pts: Int64 = 0
+    private var lastPts: Int64 = 0
     private var released = false
     private var needsFlush = false
 
@@ -39,7 +40,9 @@ final class VideoDecoder {
         formatDesc = nil
         sps = nil
         pps = nil
-        pts = 0
+        // 0.8.19：pts 绝不归零——layer 的媒体时间轴不会随 flush 回退，
+        // 重连后从 0 重新计数会让新帧被判「迟到」而整段丢弃；只重置帧间隔基准
+        lastPts = 0
         needsFlush = false
     }
 
@@ -86,8 +89,16 @@ final class VideoDecoder {
             avcc.append(UInt8(len & 0xFF))
             avcc.append(contentsOf: nal.bytes)
         }
-        guard let sb = VideoDecoder.makeSampleBuffer(avcc: avcc, format: fd, pts: pts, isSync: parsed.hasIDR) else { return }
-        pts += 1
+        // 0.8.19：PTS 取 600 timescale 的绝对单调时钟、duration 取相邻帧真实间隔。
+        // 过去 pts 每帧 +1 且 duration 固定 1/600 秒（1.67ms），60fps 下 1 秒画面被压进 0.1 秒时间轴；
+        // 首帧或重连后无基准时用 20 ticks（33.3ms ≈ 30fps），间隔限幅到 1 秒防异常跳变。
+        let tick = Int64(DispatchTime.now().uptimeNanoseconds / 1_666_667)
+        pts = max(pts + 1, tick)
+        let durationTicks = lastPts > 0 ? max(1, min(pts - lastPts, 600)) : 20
+        lastPts = pts
+        guard let sb = VideoDecoder.makeSampleBuffer(avcc: avcc, format: fd, pts: pts,
+                                                     durationTicks: durationTicks,
+                                                     isSync: parsed.hasIDR) else { return }
 
         if layer.status == .failed {
             needsFlush = true
@@ -187,7 +198,8 @@ final class VideoDecoder {
         return status == noErr ? fd : nil
     }
 
-    private static func makeSampleBuffer(avcc: [UInt8], format: CMVideoFormatDescription, pts: Int64, isSync: Bool) -> CMSampleBuffer? {
+    private static func makeSampleBuffer(avcc: [UInt8], format: CMVideoFormatDescription,
+                                         pts: Int64, durationTicks: Int64, isSync: Bool) -> CMSampleBuffer? {
         let length = avcc.count
         if length == 0 { return nil }
         var blockBuffer: CMBlockBuffer?
@@ -210,7 +222,7 @@ final class VideoDecoder {
         guard copyStatus == kCMBlockBufferNoErr else { return nil }
 
         var timing = CMSampleTimingInfo(
-            duration: CMTime(value: 1, timescale: 600),
+            duration: CMTime(value: durationTicks, timescale: 600),
             presentationTimeStamp: CMTime(value: pts, timescale: 600),
             decodeTimeStamp: .invalid
         )
