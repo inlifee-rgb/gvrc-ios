@@ -50,6 +50,9 @@ final class RemoteCanvasUIView: UIView {
     private var videoH: CGFloat = 9
     private var scaleFill = false
     private var topPad: CGFloat = 0
+    /// 0.8.4：键盘/输入面板打开时为 true —— 允许单指拖动整块远端画面在可视区内移动
+    /// （1× 也能拖到键盘上方/任意可放位置），并允许画面在容器内自由停靠。
+    private var freeDrag = false
 
     private var contentSize: CGSize = CGSize(width: 16, height: 9)
     private var contentCenter: CGPoint = .zero
@@ -92,12 +95,14 @@ final class RemoteCanvasUIView: UIView {
     }
 
     func configure(videoW: CGFloat, videoH: CGFloat, scaleFill: Bool, topPad: CGFloat,
-                   viewOnly: Bool, virtualMouse: Bool, smartMouse: Bool,
+                   viewOnly: Bool, virtualMouse: Bool, smartMouse: Bool, freeDrag: Bool,
                    onCursor: ((Float, Float) -> Void)?, onActivity: (() -> Void)?) {
         self.videoW = max(videoW, 1)
         self.videoH = max(videoH, 1)
         self.scaleFill = scaleFill
         self.topPad = topPad
+        self.freeDrag = freeDrag
+        touchView.freeDrag = freeDrag
         touchView.viewOnly = viewOnly
         touchView.virtualMouse = virtualMouse
         touchView.smartMouse = smartMouse
@@ -131,9 +136,30 @@ final class RemoteCanvasUIView: UIView {
         return (mx, my)
     }
 
+    /// 把目标 pan 夹到合法范围：普通模式沿用原有限制；键盘打开（freeDrag）时按容器计算——
+    /// 画面比容器小时允许在容器内任意移动（可拖到键盘上方/贴边），比容器大时保证始终铺满容器不留黑边。
+    private func clampedPan(_ target: CGSize, for z: CGFloat) -> CGSize {
+        guard freeDrag else {
+            let (mx, my) = limits(for: z)
+            return CGSize(width: max(-mx, min(mx, target.width)),
+                          height: max(-my, min(my, target.height)))
+        }
+        let W = max(bounds.width, 1)
+        let H = max(bounds.height, 1)
+        let dispW = contentSize.width * z
+        let dispH = contentSize.height * z
+        let minCx = dispW <= W ? dispW / 2 : W - dispW / 2
+        let maxCx = dispW <= W ? W - dispW / 2 : dispW / 2
+        let minCy = dispH <= H ? dispH / 2 : H - dispH / 2
+        let maxCy = dispH <= H ? H - dispH / 2 : dispH / 2
+        let pMinX = minCx - contentCenter.x, pMaxX = maxCx - contentCenter.x
+        let pMinY = minCy - contentCenter.y, pMaxY = maxCy - contentCenter.y
+        return CGSize(width: max(pMinX, min(pMaxX, target.width)),
+                      height: max(pMinY, min(pMaxY, target.height)))
+    }
+
     private func clampPan() {
-        let (mx, my) = limits(for: zoom)
-        pan = CGSize(width: max(-mx, min(mx, pan.width)), height: max(-my, min(my, pan.height)))
+        pan = clampedPan(pan, for: zoom)
     }
 
     private func applyTransform() {
@@ -161,19 +187,16 @@ final class RemoteCanvasUIView: UIView {
         let z1 = max(1, min(4, target))
         if z1 <= 1.001 {
             zoom = 1
-            pan = .zero
+            pan = freeDrag ? clampedPan(pan, for: 1) : .zero
             applyTransform()
             return
         }
         let sx = (pinchStartMid.x - contentCenter.x - pinchStartPan.width) / max(pinchStartZoom, 0.01)
         let sy = (pinchStartMid.y - contentCenter.y - pinchStartPan.height) / max(pinchStartZoom, 0.01)
-        var nx = mid.x - contentCenter.x - sx * z1
-        var ny = mid.y - contentCenter.y - sy * z1
-        let (mx, my) = limits(for: z1)
-        nx = max(-mx, min(mx, nx))
-        ny = max(-my, min(my, ny))
+        let nx = mid.x - contentCenter.x - sx * z1
+        let ny = mid.y - contentCenter.y - sy * z1
         zoom = z1
-        pan = CGSize(width: nx, height: ny)
+        pan = clampedPan(CGSize(width: nx, height: ny), for: z1)
         applyTransform()
     }
 
@@ -186,10 +209,8 @@ final class RemoteCanvasUIView: UIView {
     // MARK: 单指平移（容器坐标增量直接加到 pan，1:1 跟手）
 
     private func panBy(_ delta: CGPoint) {
-        guard zoom > 1.01 else { return }
-        let (mx, my) = limits(for: zoom)
-        pan = CGSize(width: max(-mx, min(mx, pan.width + delta.x)),
-                     height: max(-my, min(my, pan.height + delta.y)))
+        guard zoom > 1.01 || freeDrag else { return }
+        pan = clampedPan(CGSize(width: pan.width + delta.x, height: pan.height + delta.y), for: zoom)
         applyTransform()
     }
 
@@ -212,6 +233,7 @@ struct RemoteCanvas: UIViewRepresentable {
     let viewOnly: Bool
     let virtualMouse: Bool
     let smartMouse: Bool
+    let freeDrag: Bool
     let controller: ZoomController
     let onCursor: (Float, Float) -> Void
     let onActivity: () -> Void
@@ -221,7 +243,7 @@ struct RemoteCanvas: UIViewRepresentable {
         v.zoomController = controller
         controller.canvas = v
         v.configure(videoW: videoW, videoH: videoH, scaleFill: scaleFill, topPad: topPad,
-                    viewOnly: viewOnly, virtualMouse: virtualMouse, smartMouse: smartMouse,
+                    viewOnly: viewOnly, virtualMouse: virtualMouse, smartMouse: smartMouse, freeDrag: freeDrag,
                     onCursor: onCursor, onActivity: onActivity)
         return v
     }
@@ -230,7 +252,7 @@ struct RemoteCanvas: UIViewRepresentable {
         uiView.zoomController = controller
         controller.canvas = uiView
         uiView.configure(videoW: videoW, videoH: videoH, scaleFill: scaleFill, topPad: topPad,
-                         viewOnly: viewOnly, virtualMouse: virtualMouse, smartMouse: smartMouse,
+                         viewOnly: viewOnly, virtualMouse: virtualMouse, smartMouse: smartMouse, freeDrag: freeDrag,
                          onCursor: onCursor, onActivity: onActivity)
     }
 }

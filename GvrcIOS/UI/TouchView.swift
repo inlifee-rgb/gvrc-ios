@@ -23,6 +23,8 @@ final class RemoteTouchUIView: UIView {
     var viewOnly = false
     var virtualMouse = false
     var smartMouse = true
+    /// 0.8.4：键盘/输入面板打开时为 true —— 单指滑动改为拖动整块远端画面（轻点仍是点击）。
+    var freeDrag = false
     var viewport = TouchViewport()
     var onCursor: ((Float, Float) -> Void)?
     var onActivity: (() -> Void)?
@@ -151,7 +153,7 @@ final class RemoteTouchUIView: UIView {
         lastPoint = p
         downAt = Date().timeIntervalSince1970
         scrollAcc = 0
-        if !smartMouse && viewport.zoom <= 1.01 {
+        if !smartMouse && viewport.zoom <= 1.01 && !freeDrag {
             // 游戏模式：按下立即按住左键
             mode = .drag
             sendMouse(p, buttons: 1)
@@ -232,8 +234,8 @@ final class RemoteTouchUIView: UIView {
             let dy = p.y - downPoint.y
             if dx * dx + dy * dy > slop * slop {
                 cancelLongPress()
-                if viewport.zoom > 1.01 {
-                    // 放大状态下单指拖动 = 平移画面，不向远端发送拖拽
+                if viewport.zoom > 1.01 || freeDrag {
+                    // 放大状态下 / 键盘打开时，单指拖动 = 平移画面（键盘模式下 1× 也能把画面拖到任意位置）
                     mode = .pan
                 } else {
                     mode = .drag
