@@ -147,7 +147,7 @@ final class AudioChannel: ObservableObject {
             guard let out = AVAudioPCMBuffer(pcmFormat: self.inFormat, frameCapacity: cap) else { return }
             var err: NSError?
             converter.convert(to: out, error: &err) { _, status in
-                status.pointee = AVAudioConverterOutputStatus.haveData
+                status.pointee = AVAudioConverterInputStatus.haveData
                 return buffer
             }
             if err != nil { return }
