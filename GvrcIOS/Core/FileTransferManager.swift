@@ -89,7 +89,7 @@ final class FileTransferManager: ObservableObject {
 
     // MARK: - 状态更新（一律主线程）
 
-    private func update(_ id: UInt32, _ block: (inout TransferRecord) -> Void) {
+    private func update(_ id: UInt32, _ block: @escaping (inout TransferRecord) -> Void) {
         DispatchQueue.main.async {
             guard let idx = self.records.firstIndex(where: { $0.id == id }) else { return }
             block(&self.records[idx])
