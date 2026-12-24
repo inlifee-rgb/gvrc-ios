@@ -275,12 +275,12 @@
 				D1A2B3C4D5E6F708192A3B4C /* KeyboardObserver.swift in Sources */,
 				E1A2B3C4D5E6F708192A3B4E /* RemoteCanvas.swift in Sources */,
 				48A7D433E3D980F8E4C8F002 /* UpdateOverlay.swift in Sources */,
-			);
-			runOnlyForDeploymentPostprocessing = 0;
-		};
 				FTM0000000000000000000001 /* FileTransferManager.swift in Sources */,
 				FTP0000000000000000000001 /* FileTransferPage.swift in Sources */,
 				AUC0000000000000000000001 /* AudioChannel.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin XCBuildConfiguration section */
