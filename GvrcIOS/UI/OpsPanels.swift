@@ -21,6 +21,11 @@ final class OpsState: ObservableObject {
     var onPip: () -> Void = {}
     var onPickFile: () -> Void = {}
 
+    // 0.8.1：高频更新的轻量状态（非 @Published，不触发 SwiftUI 重绘，避免手势/拖动时卡顿）
+    var lastNx: Float = 0.5
+    var lastNy: Float = 0.5
+    var lastActivityAt = Date()
+
     /// ""=无面板；ops/system/more/tools/security/periph/display/quality/guide/netstat/windows
     @Published var panel: String = ""
     @Published var scaleFill = false

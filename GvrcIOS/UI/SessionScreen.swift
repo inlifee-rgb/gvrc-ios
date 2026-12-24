@@ -16,11 +16,8 @@ struct SessionScreen: View {
     @State private var windows: [HostWindow]?
     @State private var desktopView = false
     @State private var toolbarVisible = true
-    @State private var lastActivity = Date()
-    @State private var lastNx: Float = 0.5
-    @State private var lastNy: Float = 0.5
-    @State private var zoom: CGFloat = 1
-    @State private var pan: CGSize = .zero
+    @StateObject private var zoomCtl = ZoomController()
+    @StateObject private var kb = KeyboardObserver()
     @State private var uiTimer: Timer?
     @StateObject private var pip = PipController()
 
@@ -36,82 +33,35 @@ struct SessionScreen: View {
         ZStack {
             Color.black.ignoresSafeArea()
 
-            GeometryReader { geo in
-                let topPad: CGFloat = ops.adaptiveSafe ? 52 : 0
-                let availH = max(geo.size.height - topPad, 1)
-                let aw = CGFloat(engine.videoW > 0 ? engine.videoW : (engine.stats.videoW > 0 ? engine.stats.videoW : 16))
-                let ah = CGFloat(engine.videoH > 0 ? engine.videoH : (engine.stats.videoH > 0 ? engine.stats.videoH : 9))
-                let ratio = max(aw / max(ah, 1), 0.01)
-                let screenRatio = geo.size.width / availH
-                let w: CGFloat = ops.scaleFill
-                    ? (screenRatio > ratio ? geo.size.width : availH * ratio)
-                    : (screenRatio < ratio ? geo.size.width : availH * ratio)
-                let h = w / ratio
-                ZStack {
-                    VideoSurface(layer: engine.decoder.layer)
-                        .frame(width: w, height: h)
-                        .clipped()
-                    TouchView(
-                        engine: engine,
-                        viewOnly: ops.viewOnly,
-                        virtualMouse: ops.virtualMouse,
-                        smartMouse: ops.smartMouse,
-                        zoomScale: zoom,
-                        onCursor: { nx, ny in
-                            lastNx = nx
-                            lastNy = ny
-                        },
-                        onActivity: { markActivity() },
-                        onZoom: { target, anchor in
-                            // 双指捏合缩放（1x~4x）：保持 anchor（未变换视图坐标）下的画面内容不动
-                            let z0 = zoom
-                            let z1 = max(1, min(4, target))
-                            if abs(z1 - z0) < 0.0005 { return }
-                            let cx = w / 2, cy = h / 2
-                            var nx = pan.width + (z0 - z1) * (anchor.x - cx)
-                            var ny = pan.height + (z0 - z1) * (anchor.y - cy)
-                            let mx = max(0, (w * z1 - w) / 2)
-                            let my = max(0, (h * z1 - h) / 2)
-                            nx = max(-mx, min(mx, nx))
-                            ny = max(-my, min(my, ny))
-                            if z1 <= 1.001 {
-                                zoom = 1
-                                pan = .zero
-                            } else {
-                                zoom = z1
-                                pan = CGSize(width: nx, height: ny)
-                            }
-                        },
-                        onPan: { delta in
-                            // 放大状态下单指拖动 = 平移画面（本地视图坐标增量 × 缩放倍率）
-                            let z = zoom
-                            let mx = max(0, (w * z - w) / 2)
-                            let my = max(0, (h * z - h) / 2)
-                            pan = CGSize(width: max(-mx, min(mx, pan.width + delta.x * z)),
-                                         height: max(-my, min(my, pan.height + delta.y * z)))
-                        }
-                    )
-                    .frame(width: w, height: h)
-                }
-                .frame(width: w, height: h)
-                .scaleEffect(zoom)
-                .offset(pan)
-                .frame(width: geo.size.width, height: geo.size.height)
-                .clipped()
-                .offset(y: topPad / 2)
+            GeometryReader { _ in
+                RemoteCanvas(
+                    engine: engine,
+                    videoW: CGFloat(engine.videoW > 0 ? engine.videoW : (engine.stats.videoW > 0 ? engine.stats.videoW : 16)),
+                    videoH: CGFloat(engine.videoH > 0 ? engine.videoH : (engine.stats.videoH > 0 ? engine.stats.videoH : 9)),
+                    scaleFill: ops.scaleFill,
+                    topPad: ops.adaptiveSafe ? 52 : 0,
+                    viewOnly: ops.viewOnly,
+                    virtualMouse: ops.virtualMouse,
+                    smartMouse: ops.smartMouse,
+                    controller: zoomCtl,
+                    onCursor: { nx, ny in
+                        ops.lastNx = nx
+                        ops.lastNy = ny
+                    },
+                    onActivity: { markActivity() }
+                )
             }
             .ignoresSafeArea()
 
             // 缩放倍率浮标 + 一键还原（仅放大时显示）
-            if zoom > 1.01 {
+            if zoomCtl.zoom > 1.01 {
                 VStack {
                     HStack {
                         Spacer(minLength: 0)
                         Button {
-                            zoom = 1
-                            pan = .zero
+                            zoomCtl.reset()
                         } label: {
-                            Text(String(format: "%.1f× · 还原", zoom))
+                            Text(String(format: "%.1f× · 还原", zoomCtl.zoom))
                                 .font(.system(size: 12, weight: .semibold))
                                 .foregroundColor(.white)
                                 .padding(.horizontal, 12)
@@ -133,16 +83,16 @@ struct SessionScreen: View {
                     Spacer(minLength: 0)
                     VStack(spacing: 8) {
                         MouseButton(label: "左键") {
-                            engine.sendMouse(lastNx, lastNy, buttons: 1)
-                            engine.sendMouse(lastNx, lastNy, buttons: 0)
+                            engine.sendMouse(ops.lastNx, ops.lastNy, buttons: 1)
+                            engine.sendMouse(ops.lastNx, ops.lastNy, buttons: 0)
                         }
                         MouseButton(label: "中键") {
-                            engine.sendMouse(lastNx, lastNy, buttons: 4)
-                            engine.sendMouse(lastNx, lastNy, buttons: 0)
+                            engine.sendMouse(ops.lastNx, ops.lastNy, buttons: 4)
+                            engine.sendMouse(ops.lastNx, ops.lastNy, buttons: 0)
                         }
                         MouseButton(label: "右键") {
-                            engine.sendMouse(lastNx, lastNy, buttons: 2)
-                            engine.sendMouse(lastNx, lastNy, buttons: 0)
+                            engine.sendMouse(ops.lastNx, ops.lastNy, buttons: 2)
+                            engine.sendMouse(ops.lastNx, ops.lastNy, buttons: 0)
                         }
                     }
                     .padding(.trailing, 10)
@@ -268,24 +218,24 @@ struct SessionScreen: View {
                     Spacer(minLength: 0)
                     HStack(spacing: 0) {
                         ToolItem(icon: "square.grid.2x2", label: "展开所有窗口", active: ops.panel == "windows") {
-                            lastActivity = Date()
+                            ops.lastActivityAt = Date()
                             windows = nil
                             ops.panel = "windows"
                             engine.requestWindows()
                         }
                         ToolItem(icon: "desktopcomputer", label: "显示桌面", active: desktopView) {
-                            lastActivity = Date()
+                            ops.lastActivityAt = Date()
                             Keys.winD(engine)
                             desktopView.toggle()
                             ops.toast(desktopView ? "已发送「显示桌面」：进入桌面全屏视图" : "已恢复控制视图")
                         }
                         ToolItem(icon: "keyboard", label: "键盘", active: showKbPanel) {
-                            lastActivity = Date()
+                            ops.lastActivityAt = Date()
                             showKbPanel.toggle()
                             ops.panel = ""
                         }
                         ToolItem(icon: "slider.horizontal.3", label: "操作", active: !ops.panel.isEmpty && ops.panel != "windows") {
-                            lastActivity = Date()
+                            ops.lastActivityAt = Date()
                             if !ops.panel.isEmpty && ops.panel != "windows" {
                                 ops.panel = ""
                             } else {
@@ -314,11 +264,13 @@ struct SessionScreen: View {
                             hideKeyboard()
                         })
                         .frame(maxWidth: .infinity)
-                        .frame(maxHeight: kg.size.height, alignment: .bottom)
+                        .frame(maxHeight: max(kg.size.height - kb.height, 120), alignment: .bottom)
+                        .padding(.bottom, kb.height)
                     }
                     .frame(width: kg.size.width, height: kg.size.height, alignment: .bottom)
                 }
                 .ignoresSafeArea(.container, edges: .bottom)
+                .ignoresSafeArea(.keyboard, edges: .bottom)
             }
 
             // 提示条（画质切换 / 剪贴板同步 / 文件进度）—— 最上层
@@ -339,6 +291,7 @@ struct SessionScreen: View {
             }
         }
         .statusBar(hidden: true)
+        .ignoresSafeArea(.keyboard, edges: .bottom)
         .onAppear { setup() }
         .onDisappear {
             uiTimer?.invalidate()
@@ -475,7 +428,7 @@ struct SessionScreen: View {
         uiTimer?.invalidate()
         uiTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { _ in
             guard engine.state == .connected, ops.autoHide > 0, toolbarVisible else { return }
-            if Date().timeIntervalSince(lastActivity) >= Double(ops.autoHide) {
+            if Date().timeIntervalSince(ops.lastActivityAt) >= Double(ops.autoHide) {
                 toolbarVisible = false
             }
         }
@@ -496,7 +449,7 @@ struct SessionScreen: View {
     }
 
     private func markActivity() {
-        lastActivity = Date()
+        ops.lastActivityAt = Date()
         if !toolbarVisible {
             toolbarVisible = true
         }

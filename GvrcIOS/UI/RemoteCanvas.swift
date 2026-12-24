@@ -1,0 +1,236 @@
+import SwiftUI
+import UIKit
+
+/// 稳定的触摸坐标 → 被控端归一化坐标映射（内容区在容器内的几何 + 当前缩放/平移）。
+/// 触摸层固定覆盖整个容器（不随缩放/平移变换），所有手势坐标都在稳定坐标系里计算，
+/// 避免「视图自己动了 → 下次触摸坐标被反变换 → 拖动/捏合互相追赶」的抖动。
+struct TouchViewport {
+    var contentSize: CGSize = CGSize(width: 16, height: 9)
+    var center: CGPoint = .zero
+    var zoom: CGFloat = 1
+    var pan: CGSize = .zero
+
+    func normalized(_ p: CGPoint) -> (Float, Float) {
+        let w = max(contentSize.width, 1)
+        let h = max(contentSize.height, 1)
+        let z = max(zoom, 0.01)
+        let cx = center.x + pan.width
+        let cy = center.y + pan.height
+        let lx = (p.x - cx) / z + w / 2
+        let ly = (p.y - cy) / z + h / 2
+        return (Float(max(0, min(1, lx / w))), Float(max(0, min(1, ly / h))))
+    }
+}
+
+/// 缩放状态控制器：只在手势结束 / 重置时更新 @Published zoom（供「1.5× · 还原」浮标显示）；
+/// 连续捏合与单指平移全部由 UIKit 直接改 CALayer transform，不触发 SwiftUI 视图树重算，保证跟手丝滑。
+final class ZoomController: ObservableObject {
+    @Published var zoom: CGFloat = 1
+    weak var canvas: RemoteCanvasUIView?
+
+    func reset() {
+        canvas?.resetZoom()
+        if zoom != 1 { zoom = 1 }
+    }
+
+    fileprivate func update(_ z: CGFloat) {
+        if abs(z - zoom) > 0.001 { zoom = z }
+    }
+}
+
+/// 视频 + 触摸画布（UIKit 直管）：内核 = contentView（视频层）按 zoom/pan 做仿射变换；
+/// 上面盖一层固定不动的 RemoteTouchUIView 接收全部触摸。捏合/拖动只改 transform，不经过 SwiftUI 状态刷新。
+final class RemoteCanvasUIView: UIView {
+    let contentView = VideoContainerView()
+    let touchView: RemoteTouchUIView
+    weak var zoomController: ZoomController?
+
+    private let videoLayer: CALayer
+    private var videoW: CGFloat = 16
+    private var videoH: CGFloat = 9
+    private var scaleFill = false
+    private var topPad: CGFloat = 0
+
+    private var contentSize: CGSize = CGSize(width: 16, height: 9)
+    private var contentCenter: CGPoint = .zero
+    private var zoom: CGFloat = 1
+    private var pan: CGSize = .zero
+
+    private var pinchStartZoom: CGFloat = 1
+    private var pinchStartPan: CGSize = .zero
+    private var pinchStartMid: CGPoint = .zero
+
+    init(engine: SessionEngine, videoLayer: CALayer) {
+        self.videoLayer = videoLayer
+        self.touchView = RemoteTouchUIView(engine: engine)
+        super.init(frame: .zero)
+        backgroundColor = .black
+        clipsToBounds = true
+        contentView.backgroundColor = .black
+        contentView.layer.masksToBounds = true
+        addSubview(contentView)
+        contentView.layer.addSublayer(videoLayer)
+        addSubview(touchView)
+        touchView.backgroundColor = .clear
+        touchView.isMultipleTouchEnabled = true
+
+        touchView.onZoomBegan = { [weak self] mid in self?.beginPinch(mid) }
+        touchView.onZoom = { [weak self] target, mid in self?.updatePinch(target, mid: mid) }
+        touchView.onZoomEnded = { [weak self] in self?.endPinch() }
+        touchView.onPan = { [weak self] delta in self?.panBy(delta) }
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        touchView.frame = bounds
+        recomputeGeometry()
+        applyTransform()
+    }
+
+    func configure(videoW: CGFloat, videoH: CGFloat, scaleFill: Bool, topPad: CGFloat,
+                   viewOnly: Bool, virtualMouse: Bool, smartMouse: Bool,
+                   onCursor: ((Float, Float) -> Void)?, onActivity: (() -> Void)?) {
+        self.videoW = max(videoW, 1)
+        self.videoH = max(videoH, 1)
+        self.scaleFill = scaleFill
+        self.topPad = topPad
+        touchView.viewOnly = viewOnly
+        touchView.virtualMouse = virtualMouse
+        touchView.smartMouse = smartMouse
+        touchView.onCursor = onCursor
+        touchView.onActivity = onActivity
+        recomputeGeometry()
+        applyTransform()
+    }
+
+    private func recomputeGeometry() {
+        let size = bounds.size
+        guard size.width > 1, size.height > 1 else { return }
+        let availH = max(size.height - topPad, 1)
+        let ratio = max(videoW / max(videoH, 1), 0.01)
+        let screenRatio = size.width / availH
+        let w = scaleFill ? (screenRatio > ratio ? size.width : availH * ratio)
+                          : (screenRatio < ratio ? size.width : availH * ratio)
+        let h = w / ratio
+        let ns = CGSize(width: max(w, 1), height: max(h, 1))
+        let nc = CGPoint(x: size.width / 2, y: size.height / 2 + topPad / 2)
+        if ns != contentSize || nc != contentCenter {
+            contentSize = ns
+            contentCenter = nc
+            clampPan()
+        }
+    }
+
+    private func limits(for z: CGFloat) -> (CGFloat, CGFloat) {
+        let mx = max(0, (contentSize.width * z - contentSize.width) / 2)
+        let my = max(0, (contentSize.height * z - contentSize.height) / 2)
+        return (mx, my)
+    }
+
+    private func clampPan() {
+        let (mx, my) = limits(for: zoom)
+        pan = CGSize(width: max(-mx, min(mx, pan.width)), height: max(-my, min(my, pan.height)))
+    }
+
+    private func applyTransform() {
+        guard contentSize.width > 1 else { return }
+        contentView.transform = .identity
+        contentView.bounds = CGRect(origin: .zero, size: contentSize)
+        contentView.center = CGPoint(x: contentCenter.x + pan.width, y: contentCenter.y + pan.height)
+        contentView.transform = CGAffineTransform(scaleX: zoom, y: zoom)
+        if videoLayer.superlayer !== contentView.layer {
+            contentView.layer.addSublayer(videoLayer)
+        }
+        videoLayer.frame = contentView.bounds
+        touchView.viewport = TouchViewport(contentSize: contentSize, center: contentCenter, zoom: zoom, pan: pan)
+    }
+
+    // MARK: 捏合缩放（确定性公式：以捏合开始时手指下的内容点为锚，不累积误差）
+
+    private func beginPinch(_ mid: CGPoint) {
+        pinchStartZoom = zoom
+        pinchStartPan = pan
+        pinchStartMid = mid
+    }
+
+    private func updatePinch(_ target: CGFloat, mid: CGPoint) {
+        let z1 = max(1, min(4, target))
+        if z1 <= 1.001 {
+            zoom = 1
+            pan = .zero
+            applyTransform()
+            return
+        }
+        let sx = (pinchStartMid.x - contentCenter.x - pinchStartPan.width) / max(pinchStartZoom, 0.01)
+        let sy = (pinchStartMid.y - contentCenter.y - pinchStartPan.height) / max(pinchStartZoom, 0.01)
+        var nx = mid.x - contentCenter.x - sx * z1
+        var ny = mid.y - contentCenter.y - sy * z1
+        let (mx, my) = limits(for: z1)
+        nx = max(-mx, min(mx, nx))
+        ny = max(-my, min(my, ny))
+        zoom = z1
+        pan = CGSize(width: nx, height: ny)
+        applyTransform()
+    }
+
+    private func endPinch() {
+        pinchStartZoom = zoom
+        pinchStartPan = pan
+        zoomController?.update(zoom)
+    }
+
+    // MARK: 单指平移（容器坐标增量直接加到 pan，1:1 跟手）
+
+    private func panBy(_ delta: CGPoint) {
+        guard zoom > 1.01 else { return }
+        let (mx, my) = limits(for: zoom)
+        pan = CGSize(width: max(-mx, min(mx, pan.width + delta.x)),
+                     height: max(-my, min(my, pan.height + delta.y)))
+        applyTransform()
+    }
+
+    func resetZoom() {
+        zoom = 1
+        pan = .zero
+        pinchStartZoom = 1
+        pinchStartPan = .zero
+        applyTransform()
+        zoomController?.update(1)
+    }
+}
+
+struct RemoteCanvas: UIViewRepresentable {
+    let engine: SessionEngine
+    let videoW: CGFloat
+    let videoH: CGFloat
+    let scaleFill: Bool
+    let topPad: CGFloat
+    let viewOnly: Bool
+    let virtualMouse: Bool
+    let smartMouse: Bool
+    let controller: ZoomController
+    let onCursor: (Float, Float) -> Void
+    let onActivity: () -> Void
+
+    func makeUIView(context: Context) -> RemoteCanvasUIView {
+        let v = RemoteCanvasUIView(engine: engine, videoLayer: engine.decoder.layer)
+        v.zoomController = controller
+        controller.canvas = v
+        v.configure(videoW: videoW, videoH: videoH, scaleFill: scaleFill, topPad: topPad,
+                    viewOnly: viewOnly, virtualMouse: virtualMouse, smartMouse: smartMouse,
+                    onCursor: onCursor, onActivity: onActivity)
+        return v
+    }
+
+    func updateUIView(_ uiView: RemoteCanvasUIView, context: Context) {
+        uiView.zoomController = controller
+        controller.canvas = uiView
+        uiView.configure(videoW: videoW, videoH: videoH, scaleFill: scaleFill, topPad: topPad,
+                         viewOnly: viewOnly, virtualMouse: virtualMouse, smartMouse: smartMouse,
+                         onCursor: onCursor, onActivity: onActivity)
+    }
+}

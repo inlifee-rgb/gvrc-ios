@@ -7,42 +7,9 @@ import UIKit
 ///  - 游戏模式（智能鼠标关闭）：按下立即左键按住，拖动即拖拽，无长按延迟（放大时同样先平移，轻点点击）。
 ///  - 虚拟鼠标：触控板式，单指滑动相对移动指针，轻点=左键，双指轻点=右键，双指滑动=滚轮 / 捏合缩放。
 ///  - 仅观看：不发送任何输入（仍会上报 onActivity 用于唤出工具栏）。
-struct TouchView: UIViewRepresentable {
-    let engine: SessionEngine
-    var viewOnly: Bool = false
-    var virtualMouse: Bool = false
-    var smartMouse: Bool = true
-    var zoomScale: CGFloat = 1
-    var onCursor: ((Float, Float) -> Void)? = nil
-    var onActivity: (() -> Void)? = nil
-    var onZoom: ((CGFloat, CGPoint) -> Void)? = nil
-    var onPan: ((CGPoint) -> Void)? = nil
-
-    func makeUIView(context: Context) -> RemoteTouchUIView {
-        let v = RemoteTouchUIView(engine: engine)
-        v.viewOnly = viewOnly
-        v.virtualMouse = virtualMouse
-        v.smartMouse = smartMouse
-        v.zoomScale = zoomScale
-        v.onCursor = onCursor
-        v.onActivity = onActivity
-        v.onZoom = onZoom
-        v.onPan = onPan
-        return v
-    }
-
-    func updateUIView(_ uiView: RemoteTouchUIView, context: Context) {
-        uiView.viewOnly = viewOnly
-        uiView.virtualMouse = virtualMouse
-        uiView.smartMouse = smartMouse
-        uiView.zoomScale = zoomScale
-        uiView.onCursor = onCursor
-        uiView.onActivity = onActivity
-        uiView.onZoom = onZoom
-        uiView.onPan = onPan
-    }
-}
-
+///
+/// 0.8.1：触摸层固定覆盖整个画布容器（不随内容缩放/平移），坐标始终是稳定的容器坐标；
+/// 缩放的锚点由外层 RemoteCanvasUIView 直接改 CALayer transform 处理，不再触发 SwiftUI 重绘。
 final class RemoteTouchUIView: UIView {
     private enum Mode {
         case none, pending, drag, scroll, done, pan
@@ -56,10 +23,12 @@ final class RemoteTouchUIView: UIView {
     var viewOnly = false
     var virtualMouse = false
     var smartMouse = true
-    var zoomScale: CGFloat = 1
+    var viewport = TouchViewport()
     var onCursor: ((Float, Float) -> Void)?
     var onActivity: (() -> Void)?
+    var onZoomBegan: ((CGPoint) -> Void)?
     var onZoom: ((CGFloat, CGPoint) -> Void)?
+    var onZoomEnded: (() -> Void)?
     var onPan: ((CGPoint) -> Void)?
 
     private let slop: CGFloat = 10
@@ -96,28 +65,10 @@ final class RemoteTouchUIView: UIView {
         fatalError("init(coder:) has not been implemented")
     }
 
-    private func nx(_ x: CGFloat) -> Float {
-        Float(max(0, min(1, x / max(bounds.width, 1))))
-    }
-
-    private func ny(_ y: CGFloat) -> Float {
-        Float(max(0, min(1, y / max(bounds.height, 1))))
-    }
-
     private func sendMouse(_ p: CGPoint, buttons: UInt8, wheel: Int16 = 0) {
-        let x = nx(p.x)
-        let y = ny(p.y)
+        let (x, y) = viewport.normalized(p)
         engine.sendMouse(x, y, buttons: buttons, wheel: wheel)
         onCursor?(x, y)
-    }
-
-    private func avgY(_ touches: [UITouch]) -> CGFloat {
-        if touches.isEmpty { return 0 }
-        var sum: CGFloat = 0
-        for t in touches {
-            sum += t.location(in: self).y
-        }
-        return sum / CGFloat(touches.count)
     }
 
     private func cancelLongPress() {
@@ -172,7 +123,7 @@ final class RemoteTouchUIView: UIView {
         let t0 = active[0]
         let t1 = active[1]
         startDist = fingerDistance(t0, t1)
-        startZoom = zoomScale
+        startZoom = viewport.zoom
         let m = fingerMid(t0, t1)
         startMid = m
         prevMid = m
@@ -200,7 +151,7 @@ final class RemoteTouchUIView: UIView {
         lastPoint = p
         downAt = Date().timeIntervalSince1970
         scrollAcc = 0
-        if !smartMouse && zoomScale <= 1.01 {
+        if !smartMouse && viewport.zoom <= 1.01 {
             // 游戏模式：按下立即按住左键
             mode = .drag
             sendMouse(p, buttons: 1)
@@ -226,6 +177,7 @@ final class RemoteTouchUIView: UIView {
                 if abs(scale - 1) > 0.08 {
                     twoMode = .pinch
                     twoMoved = true
+                    onZoomBegan?(startMid)
                 } else if sqrt((m.x - startMid.x) * (m.x - startMid.x) + (m.y - startMid.y) * (m.y - startMid.y)) > slop * 1.6 {
                     twoMode = .scroll
                     twoMoved = true
@@ -234,10 +186,8 @@ final class RemoteTouchUIView: UIView {
                 }
             }
             if twoMode == .pinch {
-                let delta = CGPoint(x: m.x - prevMid.x, y: m.y - prevMid.y)
-                if delta.x != 0 || delta.y != 0 {
-                    onPan?(delta)
-                }
+                // 只上报（绝对缩放目标 + 当前中点）：锚点和平移补偿由 RemoteCanvasUIView 按捏合起点统一计算，
+                // 不再同时叠加「中点增量平移」，避免两路补偿互相打架导致画面跳动/迟滞。
                 onZoom?(startZoom * scale, m)
             } else if twoMode == .scroll {
                 let dy = m.y - scrollLastY
@@ -282,7 +232,7 @@ final class RemoteTouchUIView: UIView {
             let dy = p.y - downPoint.y
             if dx * dx + dy * dy > slop * slop {
                 cancelLongPress()
-                if zoomScale > 1.01 {
+                if viewport.zoom > 1.01 {
                     // 放大状态下单指拖动 = 平移画面，不向远端发送拖拽
                     mode = .pan
                 } else {
@@ -306,7 +256,9 @@ final class RemoteTouchUIView: UIView {
                 return
             }
             let now = Date().timeIntervalSince1970
-            if virtualMouse && twoMode == .undecided && !twoMoved && now - twoDownAt < 0.48 {
+            if twoMode == .pinch {
+                onZoomEnded?()
+            } else if virtualMouse && twoMode == .undecided && !twoMoved && now - twoDownAt < 0.48 {
                 // 虚拟鼠标：双指轻点 = 右键
                 engine.sendMouse(curNx, curNy, buttons: 2)
                 engine.sendMouse(curNx, curNy, buttons: 0)
@@ -342,6 +294,7 @@ final class RemoteTouchUIView: UIView {
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
         cancelLongPress()
+        if twoMode == .pinch { onZoomEnded?() }
         if mode == .drag {
             sendMouse(lastPoint, buttons: 0)
         }
