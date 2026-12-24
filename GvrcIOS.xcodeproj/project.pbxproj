@@ -32,6 +32,8 @@
 		E3FBFC6AD1389D148CAE5377 /* SettingsPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 81F9B1E02BA3628A01D68802 /* SettingsPage.swift */; };
 		23BC070E94C08AE3DF5CC7B8 /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 19ABD83BB7D8C4D12BE4479A /* Theme.swift */; };
 		C24A5E64CED3DAB520EDF816 /* TouchView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7EA4BCE485052D536124D7F /* TouchView.swift */; };
+		D1A2B3C4D5E6F708192A3B4C /* KeyboardObserver.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1A2B3C4D5E6F708192A3B4D /* KeyboardObserver.swift */; };
+		E1A2B3C4D5E6F708192A3B4E /* RemoteCanvas.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1A2B3C4D5E6F708192A3B4F /* RemoteCanvas.swift */; };
 		48A7D433E3D980F8E4C8F002 /* UpdateOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = 10926533503ACE95D828902F /* UpdateOverlay.swift */; };
 		5522EF1A8361B97F0F19E172 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = AC3D66E8C44BBD1AF5F56639 /* Assets.xcassets */; };
 /* End PBXBuildFile section */
@@ -63,6 +65,8 @@
 		81F9B1E02BA3628A01D68802 /* SettingsPage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsPage.swift; sourceTree = "<group>"; };
 		19ABD83BB7D8C4D12BE4479A /* Theme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Theme.swift; sourceTree = "<group>"; };
 		A7EA4BCE485052D536124D7F /* TouchView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TouchView.swift; sourceTree = "<group>"; };
+		D1A2B3C4D5E6F708192A3B4D /* KeyboardObserver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyboardObserver.swift; sourceTree = "<group>"; };
+		E1A2B3C4D5E6F708192A3B4F /* RemoteCanvas.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteCanvas.swift; sourceTree = "<group>"; };
 		10926533503ACE95D828902F /* UpdateOverlay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UpdateOverlay.swift; sourceTree = "<group>"; };
 		AC3D66E8C44BBD1AF5F56639 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		9C8292FC2E6B2C0A35BE1AAF /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
@@ -141,6 +145,8 @@
 				81F9B1E02BA3628A01D68802 /* SettingsPage.swift */,
 				19ABD83BB7D8C4D12BE4479A /* Theme.swift */,
 				A7EA4BCE485052D536124D7F /* TouchView.swift */,
+				D1A2B3C4D5E6F708192A3B4D /* KeyboardObserver.swift */,
+				E1A2B3C4D5E6F708192A3B4F /* RemoteCanvas.swift */,
 				10926533503ACE95D828902F /* UpdateOverlay.swift */,
 			);
 			path = UI;
@@ -241,6 +247,8 @@
 				E3FBFC6AD1389D148CAE5377 /* SettingsPage.swift in Sources */,
 				23BC070E94C08AE3DF5CC7B8 /* Theme.swift in Sources */,
 				C24A5E64CED3DAB520EDF816 /* TouchView.swift in Sources */,
+				D1A2B3C4D5E6F708192A3B4C /* KeyboardObserver.swift in Sources */,
+				E1A2B3C4D5E6F708192A3B4E /* RemoteCanvas.swift in Sources */,
 				48A7D433E3D980F8E4C8F002 /* UpdateOverlay.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
