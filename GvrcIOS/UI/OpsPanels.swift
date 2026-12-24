@@ -13,10 +13,11 @@ let opsOrangeSoft = Color(hex: 0xFF8A00, alpha: 0.18)
 let vipGold = Color(hex: 0xEAB45A)
 let vipSoft = Color(hex: 0xE8A33D, alpha: 0.22)
 
-/// 0.8.12：操作面板深色半透明玻璃配色（对齐 UU 半屏操作面板，透出后面的远端画面）。
+/// 0.8.13：操作面板深色半透明玻璃配色（对齐 UU 半屏操作面板）；
+/// 不透明度提高到 0.90/0.84，仍能透出远端画面轮廓，但背后文字不会再穿透与面板文字重合。
 enum Glass {
-    static let bg = Color(hex: 0x141416, alpha: 0.68)
-    static let card = Color(hex: 0x2C2C30, alpha: 0.58)
+    static let bg = Color(hex: 0x141416, alpha: 0.90)
+    static let card = Color(hex: 0x2C2C30, alpha: 0.84)
     static let field = Color.white.opacity(0.10)
     static let border = Color.white.opacity(0.14)
     static let ink = Color.white
@@ -404,7 +405,7 @@ private struct ChoiceSheet: View {
 
     var body: some View {
         ZStack {
-            Color(hex: 0x000000, alpha: 0.45).ignoresSafeArea().onTapGesture { onDismiss() }
+            Color(hex: 0x000000, alpha: 0.62).ignoresSafeArea().onTapGesture { onDismiss() }
             VStack(alignment: .leading, spacing: 0) {
                 Text(title)
                     .font(.system(size: 17, weight: .bold))
@@ -450,7 +451,7 @@ private struct ChoiceSheet: View {
             }
             .padding(.horizontal, 16)
             .padding(.bottom, 10)
-            .background(Glass.card)
+            .background(Color(hex: 0x1C1C1E, alpha: 0.98))
             .cornerRadius(18)
             .padding(.horizontal, 28)
         }
@@ -467,7 +468,9 @@ private struct ConfirmSheet: View {
 
     var body: some View {
         ZStack {
-            Color(hex: 0x000000, alpha: 0.45).ignoresSafeArea().onTapGesture { onDismiss() }
+            // 0.8.13：模态确认框必须独立实底 + 加深遮罩，绝不吃 Glass 半透明，
+            // 否则背后的操作面板文案会透出来与弹窗文字重合（见东爷 12-24 截图）。
+            Color(hex: 0x000000, alpha: 0.62).ignoresSafeArea().onTapGesture { onDismiss() }
             VStack(alignment: .leading, spacing: 10) {
                 Text(title)
                     .font(.system(size: 17, weight: .bold))
@@ -483,7 +486,7 @@ private struct ConfirmSheet: View {
                             .foregroundColor(Glass.muted)
                             .frame(maxWidth: .infinity)
                             .frame(height: 44)
-                            .background(Glass.field)
+                            .background(Color.white.opacity(0.12))
                             .cornerRadius(10)
                     }
                     .buttonStyle(PlainButtonStyle())
@@ -501,8 +504,9 @@ private struct ConfirmSheet: View {
                 .padding(.top, 6)
             }
             .padding(18)
-            .background(Glass.card)
+            .background(Color(hex: 0x1C1C1E, alpha: 0.98))
             .cornerRadius(18)
+            .shadow(color: Color.black.opacity(0.45), radius: 24, y: 8)
             .padding(.horizontal, 28)
         }
     }
@@ -907,7 +911,7 @@ struct SecurityPage: View {
             }
             if showPassEditor {
                 ZStack {
-                    Color(hex: 0x000000, alpha: 0.45).ignoresSafeArea().onTapGesture { showPassEditor = false }
+                    Color(hex: 0x000000, alpha: 0.62).ignoresSafeArea().onTapGesture { showPassEditor = false }
                     VStack(alignment: .leading, spacing: 10) {
                         Text("录入被控端开机密码")
                             .font(.system(size: 17, weight: .bold))
@@ -943,7 +947,7 @@ struct SecurityPage: View {
                         }
                     }
                     .padding(18)
-                    .background(Glass.card)
+                    .background(Color(hex: 0x1C1C1E, alpha: 0.98))
                     .cornerRadius(18)
                     .padding(.horizontal, 28)
                 }
