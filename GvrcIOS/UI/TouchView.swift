@@ -12,7 +12,7 @@ import UIKit
 /// 缩放的锚点由外层 RemoteCanvasUIView 直接改 CALayer transform 处理，不再触发 SwiftUI 重绘。
 final class RemoteTouchUIView: UIView {
     private enum Mode {
-        case none, pending, drag, scroll, done, pan
+        case none, pending, drag, scroll, done, pan, rightHold
     }
 
     private enum TwoMode {
@@ -88,10 +88,11 @@ final class RemoteTouchUIView: UIView {
         cancelLongPress()
         let work = DispatchWorkItem { [weak self] in
             guard let self = self, self.mode == .pending, !self.virtualMouse, self.smartMouse else { return }
+            // 0.8.11：长按 = 鼠标右键「按下并保持」（而不是 down+up 立即点击）。
+            // 手指抬起时才发 up —— 系统右键菜单在 up 时弹出，之后可正常点「复制」等菜单项。
             let p = self.lastPoint
+            self.mode = .rightHold
             self.sendMouse(p, buttons: 2)
-            self.sendMouse(p, buttons: 0)
-            self.mode = .done
         }
         longPressWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.52, execute: work)
@@ -122,14 +123,14 @@ final class RemoteTouchUIView: UIView {
     }
 
     private func showDotIfNeeded(_ p: CGPoint) {
-        // 0.8.8：放大状态下不再画触点小圆点（只做缩放/平移，避免手指下灰点跟着缩放锚点干扰）
-        if viewport.zoom <= 1.01 { onDot?(p) } else { onDot?(nil) }
+        // 0.8.11：单指触摸（含放大/键盘拖动）始终显示触点灰点；只有双指手势开始时隐藏（见 beginTwo）
+        onDot?(p)
     }
 
     private func beginTwo(_ active: [UITouch]) {
         guard active.count >= 2 else { return }
         cancelLongPress()
-        if mode == .drag {
+        if mode == .drag || mode == .rightHold {
             sendMouse(lastPoint, buttons: 0)
         } else if mode == .pan && (abs(panAccum.width) > 0.5 || abs(panAccum.height) > 0.5) {
             // 第二根手指落下前单指已拖动的那一点先回滚，捏合起点从双指同时位置算
@@ -177,7 +178,11 @@ final class RemoteTouchUIView: UIView {
             sendMouse(p, buttons: 1)
         } else {
             mode = .pending
-            sendMouse(p, buttons: 0)
+            // 0.8.11：放大状态 / 键盘打开（freeDrag）下按下只是准备平移画面，不向远端发鼠标移动，
+            // 避免拖动画面时远端鼠标跟着乱动（轻点仍在 touchesEnded 时按坐标点击）。
+            if viewport.zoom <= 1.01 && !freeDrag {
+                sendMouse(p, buttons: 0)
+            }
             scheduleLongPress()
         }
     }
@@ -256,6 +261,11 @@ final class RemoteTouchUIView: UIView {
             return
         }
         lastPoint = p
+        if mode == .rightHold {
+            // 右键按住期间移动 = 保持右键按下的拖拽（末端抬起时释放）
+            if active.count == 1 { sendMouse(p, buttons: 2) }
+            return
+        }
         if mode == .pending {
             let dx = p.x - downPoint.x
             let dy = p.y - downPoint.y
@@ -318,6 +328,8 @@ final class RemoteTouchUIView: UIView {
         switch mode {
         case .drag:
             sendMouse(p, buttons: 0)
+        case .rightHold:
+            sendMouse(p, buttons: 0)
         case .pending:
             sendMouse(p, buttons: 1)
             sendMouse(p, buttons: 0)
@@ -330,7 +342,7 @@ final class RemoteTouchUIView: UIView {
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
         cancelLongPress()
         if twoMode == .pinch { onZoomEnded?() }
-        if mode == .drag {
+        if mode == .drag || mode == .rightHold {
             sendMouse(lastPoint, buttons: 0)
         }
         mode = .none
