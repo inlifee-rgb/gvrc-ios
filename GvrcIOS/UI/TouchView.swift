@@ -133,7 +133,7 @@ final class RemoteTouchUIView: UIView {
             sendMouse(lastPoint, buttons: 0)
         } else if mode == .pan && (abs(panAccum.width) > 0.5 || abs(panAccum.height) > 0.5) {
             // 第二根手指落下前单指已拖动的那一点先回滚，捏合起点从双指同时位置算
-            onPan?(CGSize(width: -panAccum.width, height: -panAccum.height))
+            onPan?(CGPoint(x: -panAccum.width, y: -panAccum.height))
         }
         panAccum = .zero
         onDot?(nil)
