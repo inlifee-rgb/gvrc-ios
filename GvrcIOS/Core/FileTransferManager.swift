@@ -65,12 +65,23 @@ final class FileTransferManager: ObservableObject {
     private var targetSizes: [UInt32: UInt64] = [:]
     private var downloadIds = Set<UInt32>()
     private var nextReqId: UInt32 = 1
-    private var lastUiAt: UInt64 = 0
+    /// 0.8.17：进度节流按传输 id 独立计时，避免多文件并发时共享时间戳导致部分记录进度饥饿。
+    private var lastUiAt: [UInt32: UInt64] = [:]
+    /// 0.8.17：下载写盘单队列（FIFO 保序）；上传改独立并发队列，杜绝长等待/暂停堵死下载落盘。
     private let ioQueue = DispatchQueue(label: "gvrc.fileio", qos: .utility)
+    private let uploadQueue = DispatchQueue(label: "gvrc.fileupload", qos: .utility, attributes: .concurrent)
+    private let uploadGate = DispatchSemaphore(value: 3)
+    private let recordsLock = NSLock()
 
     private func withState<T>(_ block: () -> T) -> T {
         stateLock.lock(); defer { stateLock.unlock() }
         return block()
+    }
+
+    /// 0.8.17：records 供非主线程控制方法读取时的安全快照。
+    private func snapshotRecords() -> [TransferRecord] {
+        recordsLock.lock(); defer { recordsLock.unlock() }
+        return records
     }
 
     /// 本机下载落盘目录（Documents/GVRC 接收），可通过系统「文件」App 查看并分享。
@@ -104,23 +115,31 @@ final class FileTransferManager: ObservableObject {
     }
 
     deinit {
-        handles.values.forEach { try? $0.close() }
+        withState {
+            handles.values.forEach { try? $0.close() }
+            handles.removeAll()
+        }
     }
 
-    // MARK: - 状态更新（一律主线程）
+    // MARK: - 状态更新（一律主线程，recordsLock 保护跨线程快照）
 
     private func update(_ id: UInt32, _ block: @escaping (inout TransferRecord) -> Void) {
         DispatchQueue.main.async {
+            self.recordsLock.lock(); defer { self.recordsLock.unlock() }
             guard let idx = self.records.firstIndex(where: { $0.id == id }) else { return }
             block(&self.records[idx])
         }
     }
 
+    /// 同步插入记录：保证上传/下载任务派发前记录已存在，避免首条 update 丢失。
     private func addRecord(_ r: TransferRecord) {
-        DispatchQueue.main.async {
-            self.records.insert(r, at: 0)
-            if self.records.count > 120 { self.records.removeLast(self.records.count - 120) }
+        if !Thread.isMainThread {
+            DispatchQueue.main.sync { self.addRecord(r) }
+            return
         }
+        recordsLock.lock(); defer { recordsLock.unlock() }
+        records.insert(r, at: 0)
+        if records.count > 120 { records.removeLast(records.count - 120) }
     }
 
     private func isPaused(_ id: UInt32) -> Bool {
@@ -142,18 +161,22 @@ final class FileTransferManager: ObservableObject {
         }
         for (idx, f) in sources.enumerated() {
             let size = (try? FileManager.default.attributesOfItem(atPath: f.url.path)[.size] as? NSNumber)?.uint64Value ?? 0
-            let id = UInt32.random(in: 1...0x7FFFFFFF)
+            // 0.8.17：上传 id 用 [1, 0x3FFFFFFF]，下载用 [0x40000000, 0x7FFFFFFF]，方向空间永不重叠
+            let id = UInt32.random(in: 1...0x3FFFFFFF)
             let rec = TransferRecord(id: id, name: f.name, size: size,
                                      dir: .send, state: .waiting, message: "等待被控端确认…",
                                      remotePath: "下载\\GVRC 接收")
             addRecord(rec)
             withState { self.targetNames[id] = f.name }
             let delay = Double(idx) * 0.15
-            ioQueue.async { [weak self] in
+            // 0.8.17：上传跑独立并发队列（最多 3 个在途），下载 ioQueue 永不被等待/暂停轮询阻塞
+            uploadQueue.async { [weak self] in
                 guard let self = self else {
                     if f.temp { try? FileManager.default.removeItem(at: f.url) }
                     return
                 }
+                self.uploadGate.wait()
+                defer { self.uploadGate.signal() }
                 if delay > 0 { Thread.sleep(forTimeInterval: delay) }
                 self.sendOne(id: id, name: f.name, size: size, url: f.url, temp: f.temp, engine: eng)
             }
@@ -304,7 +327,8 @@ final class FileTransferManager: ObservableObject {
 
     func download(_ entry: RemoteEntry) {
         guard !entry.isDir, let eng = engine else { return }
-        let id = UInt32.random(in: 1...0x7FFFFFFF)
+        // 0.8.17：下载 id 用 [0x40000000, 0x7FFFFFFF]，与上传方向互斥
+        let id = 0x40000000 | UInt32.random(in: 1...0x3FFFFFFF)
         let safeName = entry.name.isEmpty ? "file.bin" : entry.name
         let dir = FileTransferManager.receiveDirectory
         let part = dir.appendingPathComponent(safeName + ".gvrcpart")
@@ -328,7 +352,8 @@ final class FileTransferManager: ObservableObject {
     }
 
     private func handleAccept(id: UInt32, value: UInt64) {
-        if withState({ self.downloadIds.contains(id) }) {
+        // 0.8.17：id 高位标志 + downloadIds 双重判定方向，杜绝上传/下载确认串台
+        if (id & 0x40000000) != 0 || withState({ self.downloadIds.contains(id) }) {
             // 下载方向：FileAccept 的 value 是「文件总大小」；打开句柄入 ioQueue，和后续 chunk 严格保序
             withState { self.targetSizes[id] = value }
             let part = withState { () -> URL in
@@ -351,10 +376,10 @@ final class FileTransferManager: ObservableObject {
                 }
             }
         } else {
-            // 上传方向：通知 sendOne 的等待条件
+            // 上传方向：广播唤醒等待中的 sendOne，避免单播唤醒错 id 后其余等待者白等超时
             cond.lock()
             accepts[id] = value
-            cond.signal()
+            cond.broadcast()
             cond.unlock()
         }
     }
@@ -363,12 +388,22 @@ final class FileTransferManager: ObservableObject {
         // 单队列异步写，不阻塞控制循环；与 handleAccept/handleFinish/cancel 严格 FIFO
         ioQueue.async {
             guard let fh = self.withState({ self.handles[id] }) else { return }
-            fh.write(Data(data))
+            do {
+                try fh.write(contentsOf: Data(data))
+            } catch {
+                // 0.8.17：写盘失败显式取消并回报，不再静默丢分片后误判「大小不一致」
+                _ = self.withState { self.handles.removeValue(forKey: id) }
+                try? fh.close()
+                self.engine?.sendFileCancel(id: id)
+                self.update(id) { $0.state = .failed; $0.message = "写盘失败：\(error.localizedDescription)" }
+                return
+            }
             let got = (try? fh.offset()) ?? 0
             let total = self.withState({ self.targetSizes[id] ?? 0 })
             let now = SessionEngine.nowMs()
-            if now &- self.lastUiAt >= 120 {
-                self.lastUiAt = now
+            let prev = self.withState { self.lastUiAt[id] ?? 0 }
+            if now &- prev >= 120 {
+                self.withState { self.lastUiAt[id] = now }
                 self.update(id) {
                     $0.got = UInt64(got)
                     if total > 0 { $0.message = "正在接收… \(min(100, Int(Double(got) * 100 / Double(total))))%" }
@@ -377,8 +412,22 @@ final class FileTransferManager: ObservableObject {
         }
     }
 
+    /// 0.8.17：下载收尾后清理按 id 累积的字典条目，避免长会话内存持续增长。
+    private func cleanupDownload(_ id: UInt32) {
+        withState {
+            self.partUrls.removeValue(forKey: id)
+            self.targetNames.removeValue(forKey: id)
+            self.targetPaths.removeValue(forKey: id)
+            self.targetSizes.removeValue(forKey: id)
+            self.lastUiAt.removeValue(forKey: id)
+            self.downloadIds.remove(id)
+        }
+        lock.lock(); cancelled.remove(id); paused.remove(id); lock.unlock()
+    }
+
     private func handleFinish(id: UInt32) {
         ioQueue.async {
+            defer { self.cleanupDownload(id) }
             let fh = self.withState { self.handles.removeValue(forKey: id) }
             try? fh?.close()
             guard let part = self.withState({ self.partUrls[id] }),
@@ -409,7 +458,7 @@ final class FileTransferManager: ObservableObject {
     // MARK: - 传输控制
 
     func pause(_ id: UInt32) {
-        guard let r = records.first(where: { $0.id == id }) else { return }
+        guard let r = snapshotRecords().first(where: { $0.id == id }) else { return }
         lock.lock()
         if r.dir == .send { paused.insert(id) }
         lock.unlock()
@@ -418,17 +467,17 @@ final class FileTransferManager: ObservableObject {
     }
 
     func resume(_ id: UInt32) {
-        guard let r = records.first(where: { $0.id == id }) else { return }
+        guard let r = snapshotRecords().first(where: { $0.id == id }) else { return }
         lock.lock(); paused.remove(id); lock.unlock()
         if r.dir == .receive { engine?.sendFilePause(id: id, paused: false) }
         update(id) { $0.state = .running; $0.message = "继续传输…" }
     }
 
     func cancel(_ id: UInt32) {
-        guard let r = records.first(where: { $0.id == id }) else { return }
+        guard snapshotRecords().contains(where: { $0.id == id }) else { return }
         lock.lock(); cancelled.insert(id); paused.remove(id); lock.unlock()
         engine?.sendFileCancel(id: id)
-        cond.lock(); cond.signal(); cond.unlock()
+        cond.lock(); cond.broadcast(); cond.unlock()
         ioQueue.async {
             if let fh = self.withState({ self.handles.removeValue(forKey: id) }) { try? fh.close() }
             if let part = self.withState({ self.partUrls[id] }) { try? FileManager.default.removeItem(at: part) }
@@ -436,17 +485,17 @@ final class FileTransferManager: ObservableObject {
         update(id) { $0.state = .cancelled; $0.message = "已取消" }
     }
 
-    /// 会话结束时的清理：关掉所有未完成的文件句柄。
+    /// 会话结束时的清理：关掉所有未完成的文件句柄，唤醒上传等待并标记取消。
     func close() {
         ioQueue.async {
             self.withState {
                 self.handles.values.forEach { try? $0.close() }
                 self.handles.removeAll()
+                self.lastUiAt.removeAll()
             }
         }
-        lock.lock()
-        cancelled.formUnion(records.filter { $0.state == .running || $0.state == .waiting }.map { $0.id })
-        lock.unlock()
+        let active = snapshotRecords().filter { $0.state == .running || $0.state == .waiting }.map { $0.id }
+        lock.lock(); cancelled.formUnion(active); lock.unlock()
         cond.lock(); cond.broadcast(); cond.unlock()
     }
 }
