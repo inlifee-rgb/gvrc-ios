@@ -16,7 +16,7 @@ enum TransferState: String {
 struct TransferRecord: Identifiable {
     let id: UInt32
     let name: String
-    let size: UInt64
+    var size: UInt64
     var got: UInt64 = 0
     var dir: TransferDir
     var state: TransferState = .waiting

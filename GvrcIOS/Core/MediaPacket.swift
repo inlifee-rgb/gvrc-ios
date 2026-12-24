@@ -27,8 +27,9 @@ enum MediaPacket {
         b[8] = UInt8(seq & 0xFF); b[9] = UInt8((seq >> 8) & 0xFF)
         let n = UInt16(min(pcm.count, 0xFFFF))
         b[10] = UInt8(n & 0xFF); b[11] = UInt8((n >> 8) & 0xFF)
-        if pcm.count >= n.intValue {
-            b.replaceSubrange(audioHeaderSize..<(audioHeaderSize + n.intValue), with: pcm[0..<n.intValue])
+        let len = Int(n)
+        if pcm.count >= len {
+            b.replaceSubrange(audioHeaderSize..<(audioHeaderSize + len), with: pcm[0..<len])
         }
         return b
     }

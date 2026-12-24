@@ -135,7 +135,7 @@ final class AudioChannel: ObservableObject {
     private func installMicTap() {
         guard !micInstalled else { return }
         let input = audioEngine.inputNode
-        let tapFormat = input.outputBusFormat
+        let tapFormat = input.inputFormat(forBus: 0)
         guard let converter = AVAudioConverter(from: tapFormat, to: inFormat) else {
             message = "麦克风格式转换不可用"
             micOn = false; engine?.setMic(false)
@@ -147,7 +147,7 @@ final class AudioChannel: ObservableObject {
             guard let out = AVAudioPCMBuffer(pcmFormat: self.inFormat, frameCapacity: cap) else { return }
             var err: NSError?
             converter.convert(to: out, error: &err) { _, status in
-                status.pointee = .haveData
+                status.pointee = AVAudioConverterOutputStatus.haveData
                 return buffer
             }
             if err != nil { return }

@@ -397,7 +397,8 @@ enum Msg {
     }
 
     static func parseFileFinish(_ body: [UInt8]) throws -> UInt32 {
-        try BodyReader(body).u32()
+        var r = BodyReader(body)
+        return try r.u32()
     }
 
     /// FileDone：body = [u32 id][u8 ok][str message]
@@ -422,7 +423,10 @@ enum Msg {
     }
 
     static func fileCancel(id: UInt32) -> [UInt8] { BodyWriter().u32(id).toBytes() }
-    static func parseFileCancel(_ body: [UInt8]) throws -> UInt32 { try BodyReader(body).u32() }
+    static func parseFileCancel(_ body: [UInt8]) throws -> UInt32 {
+        var r = BodyReader(body)
+        return try r.u32()
+    }
     static func filePause(id: UInt32, paused: Bool) -> [UInt8] {
         BodyWriter().u32(id).u8(paused ? 1 : 0).toBytes()
     }

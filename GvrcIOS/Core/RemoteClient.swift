@@ -229,7 +229,8 @@ final class RemoteClient {
                     listener.onDirList(r.0, r.1, r.2, r.3, r.4)
                 }
             case MsgType.hostNotice.rawValue:
-                if let s = try? BodyReader(f.body).str(), !s.isEmpty {
+                var nr = BodyReader(f.body)
+                if let s = try? nr.str(), !s.isEmpty {
                     listener.onHostNotice(s)
                 }
             case MsgType.windowList.rawValue:
