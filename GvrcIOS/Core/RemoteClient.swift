@@ -5,7 +5,7 @@ struct RemoteConfig {
     let host: String
     var port: UInt16 = Limits.defaultControlPort
     var mediaPort: UInt16 = Limits.defaultMediaPort
-    let password: String
+    var password: String
     var clientName: String = "GVRC-iOS"
     var fps: Int = 30
     var kbps: Int = 4000
