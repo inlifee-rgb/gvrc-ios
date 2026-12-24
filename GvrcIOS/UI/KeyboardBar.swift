@@ -1,8 +1,9 @@
 import SwiftUI
 import UIKit
 
-/// 软键盘输入条：把输入框内容变化按「公共前缀 + 公共后缀」求真实编辑区间，
-/// 转为 GVRC 的 Unicode / 退格 / 回车按键事件。
+/// 软键盘输入捕获（0.8.2）：不再画任何可视输入框——1×1 透明 UITextField 只负责承接系统键盘/中文候选栏，
+/// 内容变化按「公共前缀 + 公共后缀」求真实编辑区间，转为 GVRC 的 Unicode / 退格 / 回车按键事件。
+/// 界面上只保留「输入法 / 快捷键 / 电脑键盘」页签条贴在系统键盘上方，打字体验与手机原生输入一致。
 struct KeyboardBar: UIViewRepresentable {
     let engine: SessionEngine
 
@@ -12,20 +13,20 @@ struct KeyboardBar: UIViewRepresentable {
 
     func makeUIView(context: Context) -> UITextField {
         let tf = UITextField()
-        tf.placeholder = "在此打字，逐字实时输入到电脑焦点输入框"
-        tf.font = UIFont.systemFont(ofSize: 15)
-        tf.textColor = UIColor(hex: 0x1D2129)
-        tf.backgroundColor = .white
-        tf.layer.cornerRadius = 10
+        tf.backgroundColor = .clear
+        tf.textColor = .clear
+        tf.tintColor = .clear
+        tf.alpha = 0.01
+        tf.borderStyle = .none
         tf.autocorrectionType = .no
         tf.autocapitalizationType = .none
         tf.spellCheckingType = .no
+        tf.smartQuotesType = .no
+        tf.smartDashesType = .no
+        tf.smartInsertDeleteType = .no
         tf.returnKeyType = .send
         tf.delegate = context.coordinator
         tf.addTarget(context.coordinator, action: #selector(Coordinator.editingChanged(_:)), for: .editingChanged)
-        let pad = UIView(frame: CGRect(x: 0, y: 0, width: 10, height: 1))
-        tf.leftView = pad
-        tf.leftViewMode = .always
         return tf
     }
 

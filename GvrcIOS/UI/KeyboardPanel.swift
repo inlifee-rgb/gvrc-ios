@@ -256,7 +256,7 @@ struct KeyboardPanel: View {
     let engine: SessionEngine
     let onClose: () -> Void
 
-    @State private var tab = 2
+    @State private var tab = 0   // 0.8.2：打开键盘默认进「输入法」（系统键盘直接弹出，只显示页签条）
     @State private var mods = 0
     @State private var page = 0
     @State private var notice: String?
@@ -288,7 +288,7 @@ struct KeyboardPanel: View {
                     .padding(.horizontal, 14)
                     .padding(.bottom, 4)
             }
-            Spacer(minLength: 0).frame(height: compact ? 4 : 8)
+            if tab != 0 { Spacer(minLength: 0).frame(height: compact ? 4 : 8) }
         }
         .background(kbBg)
         .clipShape(RoundedRectangle(cornerRadius: 16))
@@ -335,10 +335,13 @@ struct KeyboardPanel: View {
     }
 
     private var imeTab: some View {
+        // 0.8.2：输入法页不再显示独立输入框，只留一枚 1×1 透明捕获框；
+        // 面板高度≈页签条本身，紧贴系统键盘上方，不遮挡远端画面。
         KeyboardBar(engine: engine)
-            .frame(height: 44)
-            .padding(.horizontal, 12)
-            .padding(.vertical, compact ? 6 : 10)
+            .frame(width: 1, height: 1)
+            .opacity(0.01)
+            .frame(maxWidth: .infinity)
+            .frame(height: 1)
     }
 
     private var pcTab: some View {
