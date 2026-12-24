@@ -43,6 +43,7 @@ enum MsgType: UInt8 {
     case listDisplays = 26
     case displayList = 27
     case setDisplay = 28
+    case desktopState = 43   // 0.29.1 对齐：host -> viewer [u8 state] 0=正常桌面 1=锁屏/登录界面 2=其他
 }
 
 enum GvrcError: LocalizedError {

@@ -438,6 +438,8 @@ struct SessionScreen: View {
             out += " · RTT \(s.rttMs) ms"
             if s.hostFps > 0 { out += " · 主机 \(s.hostFps) fps" }
             if s.lost > 0 { out += " · 丢帧 \(s.lost)" }
+            if s.desktopState == 1 { out += " · 锁屏/登录界面" }
+            else if s.desktopState == 2 { out += " · 其他桌面" }
             return out
         }
     }

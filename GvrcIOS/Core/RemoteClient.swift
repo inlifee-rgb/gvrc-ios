@@ -40,6 +40,7 @@ final class RemoteClient {
         var keyframeCount: UInt64 = 0
         var mediaPathOk = false
         var connected = false
+        var desktopState = 0
     }
 
     private let cfg: RemoteConfig
@@ -58,6 +59,7 @@ final class RemoteClient {
     private var _keyframeCount: UInt64 = 0
     private var _mediaPathOk = false
     private var _connected = false
+    private var _desktopState = 0
     private var _nacksSent: UInt64 = 0
     private var _nackRounds: UInt64 = 0
     private var rxBytesTotal: UInt64 = 0
@@ -106,7 +108,8 @@ final class RemoteClient {
             auLost: _auLost,
             keyframeCount: _keyframeCount,
             mediaPathOk: _mediaPathOk,
-            connected: _connected
+            connected: _connected,
+            desktopState: _desktopState
         )
     }
 
@@ -210,6 +213,12 @@ final class RemoteClient {
             case MsgType.displayList.rawValue:
                 if let ds = try? Msg.parseDisplayList(f.body) {
                     listener.onDisplays(ds)
+                }
+            case MsgType.desktopState.rawValue:
+                if let b = f.body.first {
+                    statsLock.lock()
+                    _desktopState = Int(b)
+                    statsLock.unlock()
                 }
             case MsgType.disconnect.rawValue:
                 notifyDisconnected()

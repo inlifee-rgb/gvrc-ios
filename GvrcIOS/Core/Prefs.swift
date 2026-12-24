@@ -32,7 +32,9 @@ enum QualityPresets {
         QualityPreset(key: "smooth", title: "流畅", desc: "30 fps · 4 Mbps · 省流量，适合手机流量/弱网", fps: 30, kbps: 4000),
         QualityPreset(key: "balanced", title: "均衡", desc: "30 fps · 8 Mbps · 清晰度与流畅度平衡", fps: 30, kbps: 8000),
         QualityPreset(key: "hd", title: "高清（默认）", desc: "60 fps · 12 Mbps · 高帧率高码率，局域网清晰流畅", fps: 60, kbps: 12000),
-        QualityPreset(key: "uhd", title: "超清 2K", desc: "60 fps · 20 Mbps · 2K/高分屏满血清晰度，局域网首选", fps: 60, kbps: 20000)
+        QualityPreset(key: "uhd", title: "超清 2K", desc: "60 fps · 20 Mbps · 2K/高分屏满血清晰度，局域网首选", fps: 60, kbps: 20000),
+        QualityPreset(key: "esports", title: "电竞 90", desc: "90 fps · 12 Mbps · 高帧率低延迟（对齐 Windows 0.29）", fps: 90, kbps: 12000),
+        QualityPreset(key: "pro", title: "极速 144", desc: "144 fps · 16 Mbps · 极致响应（源桌面需高刷）", fps: 144, kbps: 16000)
     ]
 
     static func byKey(_ key: String?) -> QualityPreset {

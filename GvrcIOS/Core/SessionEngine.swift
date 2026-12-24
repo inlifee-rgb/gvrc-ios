@@ -13,6 +13,7 @@ struct SessionStats {
     var videoW = 0
     var videoH = 0
     var hostName = ""
+    var desktopState = 0
 }
 
 /// 会话引擎：RemoteClient（网络）+ VideoDecoder（VideoToolbox）+ AU 队列 + 看门狗。
@@ -272,6 +273,7 @@ final class SessionEngine: ObservableObject {
         s.hostKbps = snap.hostKbps
         s.lost = snap.auLost
         s.mediaOk = snap.mediaPathOk
+        s.desktopState = snap.desktopState
         if let inf = snap.info {
             s.videoW = Int(inf.videoW)
             s.videoH = Int(inf.videoH)

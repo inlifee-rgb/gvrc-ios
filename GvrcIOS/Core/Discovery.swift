@@ -73,14 +73,19 @@ enum DeviceIds {
 /// Host 单播回 "GVRC-DISCOV-ANN1" + [str DeviceId][str Name][u16 ControlPort][u16 MediaPort][u8 Busy][str Version]。
 enum Discovery {
     static let port: UInt16 = 21118
-    private static let probe: [UInt8] = Array("GVRC-DISCOV-PRB1".utf8)
-    private static let announceMagic: [UInt8] = Array("GVRC-DISCOV-ANN1".utf8)
+    private static let probe: [UInt8] = Array("INFCAT-DISCOV-P1".utf8)
+    private static let probeLegacy: [UInt8] = Array("GVRC-DISCOV-PRB1".utf8)
+    private static let announceMagic: [UInt8] = Array("INFCAT-DISCOV-A1".utf8)
+    private static let announceLegacy: [UInt8] = Array("GVRC-DISCOV-ANN1".utf8)
 
+    /// 0.28+ 新魔数 + 旧宿主兼容：探测同时发新/旧两个包（新主机回新 ANN，旧主机只认旧探测回旧 ANN）。
+    static func encodeProbes() -> [[UInt8]] { [probe, probeLegacy] }
     static func encodeProbe() -> [UInt8] { probe }
 
     static func tryParseAnnounce(_ d: [UInt8]) -> DeviceAnnounce? {
         if d.count < announceMagic.count + 2 { return nil }
-        for i in 0..<announceMagic.count where d[i] != announceMagic[i] { return nil }
+        let head = Array(d[0..<announceMagic.count])
+        guard head == announceMagic || head == announceLegacy else { return nil }
         do {
             var r = BodyReader(Array(d[announceMagic.count...]))
             var a = DeviceAnnounce()
@@ -238,12 +243,12 @@ enum Discovery {
             let now = Date()
             if now >= nextProbe {
                 for t in targets {
-                    sock.send(probe, to: t, port: port)
+                    for p in encodeProbes() { sock.send(p, to: t, port: port) }
                 }
                 // 单播候选：首轮全发 + 第二轮补一次（NAT 下广播到不了真实局域网，单播是唯一通路）
                 if round < 2 {
                     for t in unicast {
-                        sock.send(probe, to: t, port: port)
+                        for p in encodeProbes() { sock.send(p, to: t, port: port) }
                     }
                 }
                 round += 1
