@@ -8,10 +8,27 @@ import GameController
 //   系统快捷操作 / 更多 / 工具 / 安全 / 外设 / 屏幕 / 画质 / 操控指南 / 网络状态 / 展开所有窗口
 // =====================================================================
 
-let opsOrange = Color(hex: 0xFF8A00)
-let opsOrangeSoft = Color(hex: 0xFFF3E3)
-let vipGold = Color(hex: 0xE8A33D)
-let vipSoft = Color(hex: 0xFDF3E2)
+let opsOrange = Color(hex: 0xFFA033)
+let opsOrangeSoft = Color(hex: 0xFF8A00, alpha: 0.18)
+let vipGold = Color(hex: 0xEAB45A)
+let vipSoft = Color(hex: 0xE8A33D, alpha: 0.22)
+
+/// 0.8.12：操作面板深色半透明玻璃配色（对齐 UU 半屏操作面板，透出后面的远端画面）。
+enum Glass {
+    static let bg = Color(hex: 0x141416, alpha: 0.68)
+    static let card = Color(hex: 0x2C2C30, alpha: 0.58)
+    static let field = Color.white.opacity(0.10)
+    static let border = Color.white.opacity(0.14)
+    static let ink = Color.white
+    static let muted = Color(hex: 0xB2B7C2)
+    static let chevron = Color(hex: 0x9AA1B0)
+    static let accent = Color(hex: 0x9C82FF)
+    static let accentSoft = Color(hex: 0x8B6CFF, alpha: 0.24)
+    static let green = Color(hex: 0x4ADE80)
+    static let greenSoft = Color(hex: 0x22C55E, alpha: 0.20)
+    static let red = Color(hex: 0xFF6B6B)
+    static let redSoft = Color(hex: 0xF04438, alpha: 0.20)
+}
 
 /// 会话内面板与设置状态（由 SessionScreen 持有并传入各面板）。
 final class OpsState: ObservableObject {
@@ -109,7 +126,7 @@ private struct OpsCard<Content: View>: View {
         }
         .padding(.horizontal, 4)
         .padding(.vertical, 2)
-        .background(Theme.card)
+        .background(Glass.card)
         .cornerRadius(14)
         .padding(.horizontal, 14)
     }
@@ -121,7 +138,7 @@ private struct OpsGroupLabel: View {
     var body: some View {
         Text(text)
             .font(.system(size: 12))
-            .foregroundColor(Theme.muted)
+            .foregroundColor(Glass.muted)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.leading, 20)
             .padding(.top, 14)
@@ -131,7 +148,7 @@ private struct OpsGroupLabel: View {
 
 private struct OpsDivider: View {
     var body: some View {
-        Rectangle().fill(Theme.border).frame(height: 0.6).padding(.leading, 16)
+        Rectangle().fill(Glass.border).frame(height: 0.6).padding(.leading, 16)
     }
 }
 
@@ -163,24 +180,24 @@ private struct OpsRow: View {
                 if let icon = icon {
                     ZStack {
                         RoundedRectangle(cornerRadius: 9)
-                            .fill(danger ? Theme.redSoft : Theme.accentSoft)
+                            .fill(danger ? Glass.redSoft : Glass.accentSoft)
                             .frame(width: 32, height: 32)
                         Image(systemName: icon)
                             .font(.system(size: 15, weight: .medium))
-                            .foregroundColor(danger ? Theme.red : Theme.accent)
+                            .foregroundColor(danger ? Glass.red : Glass.accent)
                     }
                 }
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
                         Text(title)
                             .font(.system(size: 15, weight: .medium))
-                            .foregroundColor(danger ? Theme.red : Theme.ink)
+                            .foregroundColor(danger ? Glass.red : Glass.ink)
                         if let badge = badge { VipBadge(text: badge) }
                     }
                     if let sub = sub, !sub.isEmpty {
                         Text(sub)
                             .font(.system(size: 12))
-                            .foregroundColor(Theme.muted)
+                            .foregroundColor(Glass.muted)
                             .lineSpacing(3)
                             .multilineTextAlignment(.leading)
                     }
@@ -189,13 +206,13 @@ private struct OpsRow: View {
                 if let value = value {
                     Text(value)
                         .font(.system(size: 13))
-                        .foregroundColor(Theme.muted)
+                        .foregroundColor(Glass.muted)
                         .lineLimit(1)
                 }
                 if action != nil {
                     Image(systemName: "chevron.right")
                         .font(.system(size: 12, weight: .semibold))
-                        .foregroundColor(Theme.chevron)
+                        .foregroundColor(Glass.chevron)
                 }
             }
             .padding(.horizontal, 12)
@@ -220,13 +237,13 @@ private struct OpsSwitchRow: View {
                 HStack(spacing: 6) {
                     Text(title)
                         .font(.system(size: 15, weight: .medium))
-                        .foregroundColor(Theme.ink)
+                        .foregroundColor(Glass.ink)
                     if let badge = badge { VipBadge(text: badge) }
                 }
                 if let sub = sub, !sub.isEmpty {
                     Text(sub)
                         .font(.system(size: 12))
-                        .foregroundColor(Theme.muted)
+                        .foregroundColor(Glass.muted)
                         .lineSpacing(3)
                         .multilineTextAlignment(.leading)
                 }
@@ -240,7 +257,7 @@ private struct OpsSwitchRow: View {
                 }
             ))
             .labelsHidden()
-            .toggleStyle(SwitchToggleStyle(tint: Theme.accent))
+            .toggleStyle(SwitchToggleStyle(tint: Glass.accent))
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 11)
@@ -256,19 +273,19 @@ private struct OpsPageHeader: View {
             Button(action: onBack) {
                 Image(systemName: "chevron.left")
                     .font(.system(size: 17, weight: .semibold))
-                    .foregroundColor(Theme.ink)
+                    .foregroundColor(Glass.ink)
                     .frame(width: 38, height: 38)
                     .contentShape(Rectangle())
             }
             .buttonStyle(PlainButtonStyle())
             Text(title)
                 .font(.system(size: 17, weight: .semibold))
-                .foregroundColor(Theme.ink)
+                .foregroundColor(Glass.ink)
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 8)
-        .background(Theme.card)
+        .background(Glass.card)
     }
 }
 
@@ -285,17 +302,17 @@ private struct SegTabs: View {
                 Button(action: { onSelect(i) }) {
                     Text(options[i])
                         .font(.system(size: 14, weight: sel ? .semibold : .regular))
-                        .foregroundColor(sel ? Theme.accent : Theme.muted)
+                        .foregroundColor(sel ? Glass.accent : Glass.muted)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 8)
-                        .background(sel ? Theme.card : Color.clear)
+                        .background(sel ? Glass.card : Color.clear)
                         .cornerRadius(8)
                 }
                 .buttonStyle(PlainButtonStyle())
             }
         }
         .padding(3)
-        .background(Theme.field)
+        .background(Glass.field)
         .cornerRadius(10)
     }
 }
@@ -320,7 +337,7 @@ private struct ChipRow: View {
                         HStack(spacing: 4) {
                             Text(item.label)
                                 .font(.system(size: 13, weight: sel ? .semibold : .regular))
-                                .foregroundColor(sel ? .white : (item.enabled ? Theme.ink : Theme.muted))
+                                .foregroundColor(sel ? .white : (item.enabled ? Glass.ink : Glass.muted))
                             if let b = item.badge {
                                 Text(b)
                                     .font(.system(size: 8, weight: .bold))
@@ -333,7 +350,7 @@ private struct ChipRow: View {
                         }
                         .padding(.horizontal, 13)
                         .padding(.vertical, 9)
-                        .background(sel ? Theme.accent : Theme.field)
+                        .background(sel ? Glass.accent : Glass.field)
                         .cornerRadius(10)
                     }
                     .buttonStyle(PlainButtonStyle())
@@ -352,8 +369,8 @@ private struct QuickChip: View {
     let action: () -> Void
 
     var body: some View {
-        let bg: Color = active ? Theme.accent : (danger ? Theme.redSoft : Theme.field)
-        let fg: Color = active ? .white : (danger ? Theme.red : Theme.ink)
+        let bg: Color = active ? Glass.accent : (danger ? Glass.redSoft : Glass.field)
+        let fg: Color = active ? .white : (danger ? Glass.red : Glass.ink)
         Button(action: action) {
             HStack(spacing: 5) {
                 Image(systemName: icon).font(.system(size: 12, weight: .medium)).foregroundColor(fg)
@@ -391,7 +408,7 @@ private struct ChoiceSheet: View {
             VStack(alignment: .leading, spacing: 0) {
                 Text(title)
                     .font(.system(size: 17, weight: .bold))
-                    .foregroundColor(Theme.ink)
+                    .foregroundColor(Glass.ink)
                     .padding(.top, 18)
                     .padding(.bottom, 8)
                 ForEach(options.indices, id: \.self) { i in
@@ -400,22 +417,22 @@ private struct ChoiceSheet: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(options[i].0)
                                     .font(.system(size: 15, weight: i == selected ? .semibold : .regular))
-                                    .foregroundColor(i == selected ? Theme.accent : Theme.ink)
+                                    .foregroundColor(i == selected ? Glass.accent : Glass.ink)
                                 if !options[i].1.isEmpty {
                                     Text(options[i].1)
                                         .font(.system(size: 12))
-                                        .foregroundColor(Theme.muted)
+                                        .foregroundColor(Glass.muted)
                                         .multilineTextAlignment(.leading)
                                 }
                             }
                             Spacer(minLength: 4)
                             if i == selected {
-                                Text("✓").font(.system(size: 15, weight: .bold)).foregroundColor(Theme.accent)
+                                Text("✓").font(.system(size: 15, weight: .bold)).foregroundColor(Glass.accent)
                             }
                         }
                         .padding(.horizontal, 10)
                         .padding(.vertical, 10)
-                        .background(i == selected ? Theme.accentSoft : Color.clear)
+                        .background(i == selected ? Glass.accentSoft : Color.clear)
                         .cornerRadius(10)
                         .contentShape(Rectangle())
                     }
@@ -425,7 +442,7 @@ private struct ChoiceSheet: View {
                 Button(action: onDismiss) {
                     Text("取消")
                         .font(.system(size: 15))
-                        .foregroundColor(Theme.muted)
+                        .foregroundColor(Glass.muted)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 12)
                 }
@@ -433,7 +450,7 @@ private struct ChoiceSheet: View {
             }
             .padding(.horizontal, 16)
             .padding(.bottom, 10)
-            .background(Theme.card)
+            .background(Glass.card)
             .cornerRadius(18)
             .padding(.horizontal, 28)
         }
@@ -454,19 +471,19 @@ private struct ConfirmSheet: View {
             VStack(alignment: .leading, spacing: 10) {
                 Text(title)
                     .font(.system(size: 17, weight: .bold))
-                    .foregroundColor(Theme.ink)
+                    .foregroundColor(Glass.ink)
                 Text(message)
                     .font(.system(size: 14))
-                    .foregroundColor(Theme.muted)
+                    .foregroundColor(Glass.muted)
                     .lineSpacing(4)
                 HStack(spacing: 10) {
                     Button(action: onDismiss) {
                         Text("取消")
                             .font(.system(size: 15, weight: .medium))
-                            .foregroundColor(Theme.muted)
+                            .foregroundColor(Glass.muted)
                             .frame(maxWidth: .infinity)
                             .frame(height: 44)
-                            .background(Theme.field)
+                            .background(Glass.field)
                             .cornerRadius(10)
                     }
                     .buttonStyle(PlainButtonStyle())
@@ -476,7 +493,7 @@ private struct ConfirmSheet: View {
                             .foregroundColor(.white)
                             .frame(maxWidth: .infinity)
                             .frame(height: 44)
-                            .background(danger ? Theme.red : Theme.accent)
+                            .background(danger ? Glass.red : Glass.accent)
                             .cornerRadius(10)
                     }
                     .buttonStyle(PlainButtonStyle())
@@ -484,7 +501,7 @@ private struct ConfirmSheet: View {
                 .padding(.top, 6)
             }
             .padding(18)
-            .background(Theme.card)
+            .background(Glass.card)
             .cornerRadius(18)
             .padding(.horizontal, 28)
         }
@@ -503,21 +520,21 @@ struct OpsMainPage: View {
             HStack {
                 Text("操作")
                     .font(.system(size: 17, weight: .bold))
-                    .foregroundColor(Theme.ink)
+                    .foregroundColor(Glass.ink)
                 Spacer()
                 Button(action: { ops.panel = "" }) {
                     Image(systemName: "xmark")
                         .font(.system(size: 13, weight: .semibold))
-                        .foregroundColor(Theme.ink)
+                        .foregroundColor(Glass.ink)
                         .frame(width: 32, height: 32)
-                        .background(Theme.field)
+                        .background(Glass.field)
                         .clipShape(Circle())
                 }
                 .buttonStyle(PlainButtonStyle())
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
-            .background(Theme.card)
+            .background(Glass.card)
 
             ScrollView {
                 VStack(spacing: 0) {
@@ -527,18 +544,18 @@ struct OpsMainPage: View {
                         HStack(spacing: 6) {
                             Image(systemName: "shield.fill")
                                 .font(.system(size: 13))
-                                .foregroundColor(issues > 0 ? opsOrange : Theme.green)
+                                .foregroundColor(issues > 0 ? opsOrange : Glass.green)
                             Text(issues > 0 ? "隐私安全状态需关注（\(issues) 项建议）" : "隐私安全状态良好")
                                 .font(.system(size: 13, weight: .medium))
-                                .foregroundColor(issues > 0 ? opsOrange : Theme.green)
+                                .foregroundColor(issues > 0 ? opsOrange : Glass.green)
                             Spacer()
                             Image(systemName: "chevron.right")
                                 .font(.system(size: 12, weight: .semibold))
-                                .foregroundColor(issues > 0 ? opsOrange : Theme.green)
+                                .foregroundColor(issues > 0 ? opsOrange : Glass.green)
                         }
                         .padding(.horizontal, 16)
                         .padding(.vertical, 10)
-                        .background(issues > 0 ? opsOrangeSoft : Theme.greenSoft)
+                        .background(issues > 0 ? opsOrangeSoft : Glass.greenSoft)
                     }
                     .buttonStyle(PlainButtonStyle())
 
@@ -582,7 +599,7 @@ struct OpsMainPage: View {
                         .padding(.horizontal, 12)
                         .padding(.vertical, 10)
                     }
-                    .background(Theme.card)
+                    .background(Glass.card)
 
                     OpsGroupLabel("操作")
                     OpsCard {
@@ -641,7 +658,7 @@ struct OpsMainPage: View {
                 }
             }
         }
-        .background(Theme.bg)
+        .background(Glass.bg)
         .overlay {
             if confirmExit {
                 ConfirmSheet(title: "退出远程控制？", message: "退出后将断开与被控端的连接，返回设备列表。", confirmText: "退出远控", danger: true,
@@ -683,7 +700,7 @@ struct SystemActionsPage: View {
                     }
                     Text("说明：重启 / 关机由被控端直接执行系统命令，操作前需二次确认；锁定桌面与任务管理器为即时操作。")
                         .font(.system(size: 12))
-                        .foregroundColor(Theme.muted)
+                        .foregroundColor(Glass.muted)
                         .lineSpacing(4)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 20)
@@ -692,7 +709,7 @@ struct SystemActionsPage: View {
                 }
             }
         }
-        .background(Theme.bg)
+        .background(Glass.bg)
         .overlay {
             if confirmAction != 0 {
                 let isReboot = confirmAction == 1
@@ -746,7 +763,7 @@ struct MorePage: View {
                 }
             }
         }
-        .background(Theme.bg)
+        .background(Glass.bg)
         .overlay {
             if showAutoHide {
                 ChoiceSheet(
@@ -800,7 +817,7 @@ struct ToolsPage: View {
                 }
             }
         }
-        .background(Theme.bg)
+        .background(Glass.bg)
     }
 }
 
@@ -846,7 +863,7 @@ struct SecurityPage: View {
                     }
                     Text("将仅在本地保存密码，不会上传你的密码信息；主机端开机锁屏后的自动登录需主机端登录界面支持（当前仅保存凭据）。")
                         .font(.system(size: 11))
-                        .foregroundColor(Theme.muted)
+                        .foregroundColor(Glass.muted)
                         .lineSpacing(3)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 20)
@@ -871,7 +888,7 @@ struct SecurityPage: View {
                 }
             }
         }
-        .background(Theme.bg)
+        .background(Glass.bg)
         .overlay {
             if showPrivacy {
                 ChoiceSheet(
@@ -894,20 +911,20 @@ struct SecurityPage: View {
                     VStack(alignment: .leading, spacing: 10) {
                         Text("录入被控端开机密码")
                             .font(.system(size: 17, weight: .bold))
-                            .foregroundColor(Theme.ink)
+                            .foregroundColor(Glass.ink)
                         Text("密码仅保存在本机，不会上传；用于后续主机端自动解锁")
                             .font(.system(size: 12))
-                            .foregroundColor(Theme.muted)
+                            .foregroundColor(Glass.muted)
                         SecureField("请输入开机密码", text: $passDraft)
                             .textFieldStyle(RoundedBorderTextFieldStyle())
                             .autocapitalization(.none)
                         if let err = passError {
-                            Text(err).font(.system(size: 12)).foregroundColor(Theme.red)
+                            Text(err).font(.system(size: 12)).foregroundColor(Glass.red)
                         }
                         HStack(spacing: 10) {
                             Button(action: { showPassEditor = false }) {
-                                Text("取消").font(.system(size: 15)).foregroundColor(Theme.muted)
-                                    .frame(maxWidth: .infinity).frame(height: 42).background(Theme.field).cornerRadius(10)
+                                Text("取消").font(.system(size: 15)).foregroundColor(Glass.muted)
+                                    .frame(maxWidth: .infinity).frame(height: 42).background(Glass.field).cornerRadius(10)
                             }.buttonStyle(PlainButtonStyle())
                             Button(action: {
                                 if passDraft.isEmpty { passError = "密码不能为空"; return }
@@ -921,12 +938,12 @@ struct SecurityPage: View {
                                 showPassEditor = false
                             }) {
                                 Text("确定").font(.system(size: 15, weight: .semibold)).foregroundColor(.white)
-                                    .frame(maxWidth: .infinity).frame(height: 42).background(Theme.accent).cornerRadius(10)
+                                    .frame(maxWidth: .infinity).frame(height: 42).background(Glass.accent).cornerRadius(10)
                             }.buttonStyle(PlainButtonStyle())
                         }
                     }
                     .padding(18)
-                    .background(Theme.card)
+                    .background(Glass.card)
                     .cornerRadius(18)
                     .padding(.horizontal, 28)
                 }
@@ -972,7 +989,7 @@ struct PeripheralsPage: View {
                 }
             }
         }
-        .background(Theme.bg)
+        .background(Glass.bg)
         .overlay {
             if pick != 0 {
                 let kind = pick
@@ -1045,18 +1062,18 @@ struct DisplayPage: View {
                                 }) {
                                     HStack(spacing: 10) {
                                         ZStack {
-                                            Circle().stroke(d.index == ops.displayIndex ? Theme.accent : Theme.chevron, lineWidth: 2).frame(width: 18, height: 18)
+                                            Circle().stroke(d.index == ops.displayIndex ? Glass.accent : Glass.chevron, lineWidth: 2).frame(width: 18, height: 18)
                                             if d.index == ops.displayIndex {
-                                                Circle().fill(Theme.accent).frame(width: 9, height: 9)
+                                                Circle().fill(Glass.accent).frame(width: 9, height: 9)
                                             }
                                         }
                                         VStack(alignment: .leading, spacing: 2) {
                                             Text("显示屏 \(d.index + 1) (\(d.name))")
                                                 .font(.system(size: 15, weight: .medium))
-                                                .foregroundColor(Theme.ink)
+                                                .foregroundColor(Glass.ink)
                                             Text("\(d.w) × \(d.h)" + (d.primary ? " · 主屏" : "") + (d.active ? " · 当前采集" : ""))
                                                 .font(.system(size: 12))
-                                                .foregroundColor(Theme.muted)
+                                                .foregroundColor(Glass.muted)
                                         }
                                         Spacer(minLength: 0)
                                     }
@@ -1104,7 +1121,7 @@ struct DisplayPage: View {
                 }
             }
         }
-        .background(Theme.bg)
+        .background(Glass.bg)
         .overlay {
             if let t = infoTitle {
                 ConfirmSheet(title: t, message: infoText, confirmText: "知道了", danger: false, onConfirm: { infoTitle = nil }, onDismiss: { infoTitle = nil })
@@ -1151,7 +1168,7 @@ struct QualityPage: View {
                     OpsGroupLabel("帧率与画面")
                     OpsCard {
                         VStack(alignment: .leading, spacing: 10) {
-                            Text("帧率").font(.system(size: 13)).foregroundColor(Theme.muted)
+                            Text("帧率").font(.system(size: 13)).foregroundColor(Glass.muted)
                             ChipRow(items: [
                                 ChipRow.Item(label: "30 帧"), ChipRow.Item(label: "60 帧"),
                                 ChipRow.Item(label: "90 帧", badge: "VIP"), ChipRow.Item(label: "144 帧", badge: "VIP")
@@ -1187,7 +1204,7 @@ struct QualityPage: View {
                                 })
                             } else {
                                 HStack(spacing: 8) {
-                                    Text("码率").font(.system(size: 13)).foregroundColor(Theme.ink)
+                                    Text("码率").font(.system(size: 13)).foregroundColor(Glass.ink)
                                     Slider(value: Binding(
                                         get: { Double(ops.kbps) / 1000.0 },
                                         set: { v in
@@ -1195,12 +1212,12 @@ struct QualityPage: View {
                                             if kbps != ops.kbps { apply(fps: ops.fps, kbps: kbps) }
                                         }
                                     ), in: 1...30, step: 0.5)
-                                    .accentColor(Theme.accent)
-                                    Text("\(ops.kbps / 1000) Mbps").font(.system(size: 13, weight: .semibold)).foregroundColor(Theme.ink).frame(width: 78, alignment: .trailing)
+                                    .accentColor(Glass.accent)
+                                    Text("\(ops.kbps / 1000) Mbps").font(.system(size: 13, weight: .semibold)).foregroundColor(Glass.ink).frame(width: 78, alignment: .trailing)
                                 }
                             }
                             let mb = Int((Double(ops.kbps) * 60.0 / 8.0 / 1024.0).rounded())
-                            Text("使用流量时，预估消耗：\(mb) MB/分钟").font(.system(size: 12)).foregroundColor(Theme.muted)
+                            Text("使用流量时，预估消耗：\(mb) MB/分钟").font(.system(size: 12)).foregroundColor(Glass.muted)
                         }
                         .padding(.horizontal, 12)
                         .padding(.vertical, 12)
@@ -1222,7 +1239,7 @@ struct QualityPage: View {
                             })
                             Text("常规：标准 4:2:0 编码；真彩（4:4:4）需主机端编码与设备硬解支持，当前未实现。")
                                 .font(.system(size: 12))
-                                .foregroundColor(Theme.muted)
+                                .foregroundColor(Glass.muted)
                                 .lineSpacing(3)
                         }
                         .padding(.horizontal, 12)
@@ -1232,7 +1249,7 @@ struct QualityPage: View {
                 }
             }
         }
-        .background(Theme.bg)
+        .background(Glass.bg)
     }
 }
 
@@ -1278,7 +1295,7 @@ struct GuidePage: View {
                 }
             }
         }
-        .background(Theme.bg)
+        .background(Glass.bg)
     }
 }
 
@@ -1309,7 +1326,7 @@ struct NetStatusPage: View {
                     }
                     Text("延迟为控制通道 Ping/Pong 往返时间；丢帧为 UDP 分片缺失后等待关键帧恢复的次数，弱网下主机端会自动降档码率。")
                         .font(.system(size: 12))
-                        .foregroundColor(Theme.muted)
+                        .foregroundColor(Glass.muted)
                         .lineSpacing(4)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 20)
@@ -1318,7 +1335,7 @@ struct NetStatusPage: View {
                 }
             }
         }
-        .background(Theme.bg)
+        .background(Glass.bg)
     }
 }
 
@@ -1340,7 +1357,7 @@ struct WindowsPage: View {
                 Button(action: onBack) {
                     Image(systemName: "chevron.left")
                         .font(.system(size: 17, weight: .semibold))
-                        .foregroundColor(Theme.ink)
+                        .foregroundColor(Glass.ink)
                         .frame(width: 34, height: 34)
                         .contentShape(Rectangle())
                 }
@@ -1361,10 +1378,10 @@ struct WindowsPage: View {
                             }) {
                                 Text("桌面 \(i + 1)")
                                     .font(.system(size: 13, weight: sel ? .semibold : .regular))
-                                    .foregroundColor(sel ? .white : Theme.ink)
+                                    .foregroundColor(sel ? .white : Glass.ink)
                                     .padding(.horizontal, 14)
                                     .padding(.vertical, 8)
-                                    .background(sel ? Theme.accent : Theme.field)
+                                    .background(sel ? Glass.accent : Glass.field)
                                     .cornerRadius(9)
                             }
                             .buttonStyle(PlainButtonStyle())
@@ -1374,12 +1391,12 @@ struct WindowsPage: View {
                             ops.toast("已发送 Win+Ctrl+D：被控端新建虚拟桌面")
                         }) {
                             HStack(spacing: 3) {
-                                Image(systemName: "plus").font(.system(size: 11, weight: .semibold)).foregroundColor(Theme.ink)
-                                Text("新建桌面").font(.system(size: 13)).foregroundColor(Theme.ink)
+                                Image(systemName: "plus").font(.system(size: 11, weight: .semibold)).foregroundColor(Glass.ink)
+                                Text("新建桌面").font(.system(size: 13)).foregroundColor(Glass.ink)
                             }
                             .padding(.horizontal, 12)
                             .padding(.vertical, 8)
-                            .background(Theme.field)
+                            .background(Glass.field)
                             .cornerRadius(9)
                         }
                         .buttonStyle(PlainButtonStyle())
@@ -1388,22 +1405,22 @@ struct WindowsPage: View {
                 Button(action: onRefresh) {
                     Image(systemName: "arrow.clockwise")
                         .font(.system(size: 13, weight: .medium))
-                        .foregroundColor(Theme.ink)
+                        .foregroundColor(Glass.ink)
                         .frame(width: 34, height: 34)
-                        .background(Theme.field)
+                        .background(Glass.field)
                         .clipShape(Circle())
                 }
                 .buttonStyle(PlainButtonStyle())
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
-            .background(Theme.card)
+            .background(Glass.card)
 
             if let list = windows {
                 if list.isEmpty {
                     Text("被控端当前没有可切换的窗口")
                         .font(.system(size: 13))
-                        .foregroundColor(Theme.muted)
+                        .foregroundColor(Glass.muted)
                         .padding(.vertical, 40)
                 } else {
                     ScrollView {
@@ -1413,21 +1430,21 @@ struct WindowsPage: View {
                                     Button(action: { onSwitch(w) }) {
                                         VStack(alignment: .leading, spacing: 6) {
                                             ZStack {
-                                                RoundedRectangle(cornerRadius: 8).fill(Theme.accentSoft).frame(height: 52)
+                                                RoundedRectangle(cornerRadius: 8).fill(Glass.accentSoft).frame(height: 52)
                                                 Image(systemName: "desktopcomputer")
                                                     .font(.system(size: 20))
-                                                    .foregroundColor(Theme.accent)
+                                                    .foregroundColor(Glass.accent)
                                             }
                                             Text(w.title.isEmpty ? "未命名窗口" : w.title)
                                                 .font(.system(size: 12))
-                                                .foregroundColor(Theme.ink)
+                                                .foregroundColor(Glass.ink)
                                                 .lineLimit(2)
                                                 .multilineTextAlignment(.leading)
                                                 .frame(maxWidth: .infinity, alignment: .leading)
                                         }
                                         .padding(10)
                                         .frame(minHeight: 104, alignment: .top)
-                                        .background(Theme.card)
+                                        .background(Glass.card)
                                         .cornerRadius(12)
                                     }
                                     .buttonStyle(PlainButtonStyle())
@@ -1435,7 +1452,7 @@ struct WindowsPage: View {
                             }
                             Text("点击窗口缩略图：把对应窗口切到被控端前台；桌面 1/2/3 通过 Win+Ctrl+←/→ 切换虚拟桌面。")
                                 .font(.system(size: 11))
-                                .foregroundColor(Theme.muted)
+                                .foregroundColor(Glass.muted)
                                 .lineSpacing(3)
                                 .padding(.horizontal, 6)
                                 .padding(.top, 4)
@@ -1447,12 +1464,12 @@ struct WindowsPage: View {
             } else {
                 HStack(spacing: 8) {
                     ProgressView().scaleEffect(0.8)
-                    Text("正在读取被控端窗口…").font(.system(size: 13)).foregroundColor(Theme.muted)
+                    Text("正在读取被控端窗口…").font(.system(size: 13)).foregroundColor(Glass.muted)
                 }
                 .padding(.vertical, 40)
             }
             Spacer(minLength: 0)
         }
-        .background(Theme.bg)
+        .background(Glass.bg)
     }
 }

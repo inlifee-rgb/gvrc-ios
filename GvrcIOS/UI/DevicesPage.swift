@@ -386,7 +386,7 @@ struct DeviceDetailPage: View {
                                     )
                                     .clipped()
                             } else {
-                                WallpaperPreview()
+                                WallpaperPreview(deviceId: target.deviceId)
                                     .aspectRatio(16.0 / 9.0, contentMode: .fit)
                             }
                             if !target.online {

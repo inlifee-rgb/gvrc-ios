@@ -240,10 +240,23 @@ struct SessionScreen: View {
             }
 
             // 二级面板（操作 / 系统快捷操作 / 更多 / 工具 / 安全 / 外设 / 屏幕 / 画质 / 操控指南 / 网络状态）
+            // 0.8.12：对齐 UU——只占底部约 55% 屏高、半透明毛玻璃，上半屏透出远端画面，点上半屏空白处关闭。
             if engine.state == .connected && !ops.panel.isEmpty && !showKbPanel {
-                panelView
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .padding(.bottom, 62)
+                GeometryReader { pg in
+                    let panelH = min(pg.size.height * 0.56, pg.size.height - 62)
+                    VStack(spacing: 0) {
+                        Spacer(minLength: 0)
+                            .contentShape(Rectangle())
+                            .onTapGesture { ops.panel = "" }
+                        panelView
+                            .frame(maxWidth: .infinity)
+                            .frame(height: panelH)
+                            .background(Glass.bg)
+                            .clipShape(RoundedRectangle(cornerRadius: 18))
+                    }
+                    .frame(width: pg.size.width, height: pg.size.height)
+                }
+                .padding(.bottom, 62)
             }
 
             // 底部四按钮栏：展示所有窗口（Win+Tab） / 显示桌面（Win+D） / 键盘 / 操作（贯穿会话内所有页面）

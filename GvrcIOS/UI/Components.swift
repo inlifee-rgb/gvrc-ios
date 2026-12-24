@@ -216,31 +216,38 @@ struct OfflineThumb: View {
     }
 }
 
-/// 大号壁纸预览（设备详情页「进入桌面」预览卡）。
+/// 大号壁纸预览（设备详情页「进入桌面」预览卡）：按设备 ID 分配清晰内置壁纸，绝不模糊。
 struct WallpaperPreview: View {
+    var deviceId: String = ""
     var body: some View {
-        GeometryReader { geo in
-            let side = min(geo.size.width, geo.size.height)
-            ZStack {
-                LinearGradient(
-                    gradient: Gradient(colors: [
-                        Color(hex: 0x7A56E0),
-                        Color(hex: 0xC0AEF8),
-                        Color(hex: 0x5B37CF),
-                        Color(hex: 0x3A1F92)
-                    ]),
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                )
-                Circle()
-                    .fill(Color.white.opacity(0.20))
-                    .frame(width: side * 0.62, height: side * 0.62)
-                Circle()
-                    .fill(Color.white.opacity(0.27))
-                    .frame(width: side * 0.41, height: side * 0.41)
-                Circle()
-                    .fill(Color.white.opacity(0.40))
-                    .frame(width: side * 0.21, height: side * 0.21)
+        if let img = PreviewStore.shared.builtIn(deviceId) {
+            Image(uiImage: img)
+                .resizable()
+                .scaledToFill()
+        } else {
+            GeometryReader { geo in
+                let side = min(geo.size.width, geo.size.height)
+                ZStack {
+                    LinearGradient(
+                        gradient: Gradient(colors: [
+                            Color(hex: 0x7A56E0),
+                            Color(hex: 0xC0AEF8),
+                            Color(hex: 0x5B37CF),
+                            Color(hex: 0x3A1F92)
+                        ]),
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                    Circle()
+                        .fill(Color.white.opacity(0.20))
+                        .frame(width: side * 0.62, height: side * 0.62)
+                    Circle()
+                        .fill(Color.white.opacity(0.27))
+                        .frame(width: side * 0.41, height: side * 0.41)
+                    Circle()
+                        .fill(Color.white.opacity(0.40))
+                        .frame(width: side * 0.21, height: side * 0.21)
+                }
             }
         }
     }

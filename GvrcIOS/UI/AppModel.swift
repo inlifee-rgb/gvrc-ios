@@ -59,7 +59,7 @@ final class AppModel: ObservableObject {
     @Published var infoDialog: InfoDialogState?
     @Published var detail: DeviceTarget?
     @Published var recentOpen = false
-    /// 设备桌面预览屏：key = 设备 ID（最近连接里的 IP 也使用同一 key），value = 被控端缩略图。
+    /// 设备桌面壁纸预览：key = 设备 ID（最近连接里的 IP 也使用同一 key），value = 清晰壁纸（真实壁纸缓存或内置兜底）。
     @Published var previews: [String: UIImage] = [:]
 
     private var toastWork: DispatchWorkItem?
@@ -70,7 +70,7 @@ final class AppModel: ObservableObject {
         recent = Prefs.loadRecent()
         quality = Prefs.loadQuality()
         for rec in recent {
-            if let img = PreviewStore.shared.cached(rec.deviceId) {
+            if let img = PreviewStore.shared.wallpaper(rec.deviceId) {
                 previews[rec.deviceId] = img
             }
         }
@@ -142,20 +142,21 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// 刷新设备预览屏：读本地模糊缓存；在线设备按需向被控端取最近一次会话退出时的模糊快照（不实时抓屏）。
-    /// forceRemote=true 用于退出会话返回首页时强制取新快照（绕过 4 秒节流）。
+    /// 刷新设备壁纸预览：先用本地缓存或内置高清壁纸占满卡片；在线设备再异步向被控端取真实桌面壁纸
+    /// （不实时抓屏、不模糊）。forceRemote=true 用于退出会话返回首页时强制刷新（绕过 4 秒节流）。
     func refreshPreviews(forceRemote: Bool = false) {
         for rec in recent where previews[rec.deviceId] == nil {
-            if let img = PreviewStore.shared.cached(rec.deviceId) {
+            if let img = PreviewStore.shared.wallpaper(rec.deviceId) {
                 previews[rec.deviceId] = img
             }
         }
         for d in devices {
             let id = d.announce.deviceId
-            if previews[id] == nil, let img = PreviewStore.shared.cached(id) {
+            if previews[id] == nil, let img = PreviewStore.shared.wallpaper(id) {
                 previews[id] = img
             }
-            if forceRemote || previews[id] == nil {
+            let hasRemote = PreviewStore.shared.cached(id) != nil
+            if forceRemote || !hasRemote {
                 PreviewStore.shared.refresh(id: id, ip: d.address, force: forceRemote) { [weak self] img in
                     self?.previews[id] = img
                 }
@@ -163,14 +164,16 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// 详情页 / 打开设备时加载预览屏（先本地缓存，再异步向被控端拉最新缩略图）。
+    /// 详情页 / 打开设备时加载壁纸预览（先本地缓存或内置高清壁纸，再异步向被控端拉真实壁纸）。
     func loadPreview(_ target: DeviceTarget) {
         let id = target.deviceId
-        if previews[id] == nil, let img = PreviewStore.shared.cached(id) {
+        if previews[id] == nil, let img = PreviewStore.shared.wallpaper(id) {
             previews[id] = img
         }
-        PreviewStore.shared.refresh(id: id, ip: target.ip) { [weak self] img in
-            self?.previews[id] = img
+        if PreviewStore.shared.cached(id) == nil {
+            PreviewStore.shared.refresh(id: id, ip: target.ip) { [weak self] img in
+                self?.previews[id] = img
+            }
         }
     }
 

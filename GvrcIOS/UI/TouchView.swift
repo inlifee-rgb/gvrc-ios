@@ -12,7 +12,7 @@ import UIKit
 /// 缩放的锚点由外层 RemoteCanvasUIView 直接改 CALayer transform 处理，不再触发 SwiftUI 重绘。
 final class RemoteTouchUIView: UIView {
     private enum Mode {
-        case none, pending, drag, scroll, done, pan, rightHold
+        case none, pending, drag, scroll, done, pan, longArmed
     }
 
     private enum TwoMode {
@@ -45,6 +45,8 @@ final class RemoteTouchUIView: UIView {
     private var scrollLastY: CGFloat = 0
     private var scrollAcc: CGFloat = 0
     private var longPressWork: DispatchWorkItem?
+    /// 0.8.12：长按触发时的锚点，用于长按后拖动从原位置开始左键框选。
+    private var longAnchor: CGPoint = .zero
     // 虚拟鼠标状态
     private var curNx: Float = 0.5
     private var curNy: Float = 0.5
@@ -88,14 +90,14 @@ final class RemoteTouchUIView: UIView {
         cancelLongPress()
         let work = DispatchWorkItem { [weak self] in
             guard let self = self, self.mode == .pending, !self.virtualMouse, self.smartMouse else { return }
-            // 0.8.11：长按 = 鼠标右键「按下并保持」（而不是 down+up 立即点击）。
-            // 手指抬起时才发 up —— 系统右键菜单在 up 时弹出，之后可正常点「复制」等菜单项。
-            let p = self.lastPoint
-            self.mode = .rightHold
-            self.sendMouse(p, buttons: 2)
+            // 0.8.12：长按先「解锁」为待判定态，暂不发任何鼠标键，彻底避免右键与左键框选冲突：
+            //  - 长按后拖动 → 左键按下保持 + 移动 = 框选文字/文件（从长按锚点开始）；
+            //  - 长按后原地抬手 → 右键点击 = 弹出右键菜单（复制等）。
+            self.longAnchor = self.downPoint
+            self.mode = .longArmed
         }
         longPressWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.52, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.48, execute: work)
     }
 
     private func remaining(_ event: UIEvent?, excluding touches: Set<UITouch>) -> [UITouch] {
@@ -130,7 +132,7 @@ final class RemoteTouchUIView: UIView {
     private func beginTwo(_ active: [UITouch]) {
         guard active.count >= 2 else { return }
         cancelLongPress()
-        if mode == .drag || mode == .rightHold {
+        if mode == .drag {
             sendMouse(lastPoint, buttons: 0)
         } else if mode == .pan && (abs(panAccum.width) > 0.5 || abs(panAccum.height) > 0.5) {
             // 第二根手指落下前单指已拖动的那一点先回滚，捏合起点从双指同时位置算
@@ -261,9 +263,18 @@ final class RemoteTouchUIView: UIView {
             return
         }
         lastPoint = p
-        if mode == .rightHold {
-            // 右键按住期间移动 = 保持右键按下的拖拽（末端抬起时释放）
-            if active.count == 1 { sendMouse(p, buttons: 2) }
+        if mode == .longArmed {
+            // 0.8.12：长按后拖动 = 左键按下保持拖动（框选文字/文件），框选从长按锚点开始；
+            // 与放大画面平移不冲突：放大时先短拖平移，长按后再拖即进入框选。
+            let adx = p.x - downPoint.x
+            let ady = p.y - downPoint.y
+            if adx * adx + ady * ady > slop * slop && active.count == 1 {
+                mode = .drag
+                sendMouse(longAnchor, buttons: 1)
+                if abs(p.x - longAnchor.x) > 0.5 || abs(p.y - longAnchor.y) > 0.5 {
+                    sendMouse(p, buttons: 1)
+                }
+            }
             return
         }
         if mode == .pending {
@@ -328,7 +339,9 @@ final class RemoteTouchUIView: UIView {
         switch mode {
         case .drag:
             sendMouse(p, buttons: 0)
-        case .rightHold:
+        case .longArmed:
+            // 长按不动抬手 = 右键点击（弹出右键菜单，可选「复制」）
+            sendMouse(p, buttons: 2)
             sendMouse(p, buttons: 0)
         case .pending:
             sendMouse(p, buttons: 1)
@@ -342,7 +355,7 @@ final class RemoteTouchUIView: UIView {
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
         cancelLongPress()
         if twoMode == .pinch { onZoomEnded?() }
-        if mode == .drag || mode == .rightHold {
+        if mode == .drag {
             sendMouse(lastPoint, buttons: 0)
         }
         mode = .none
