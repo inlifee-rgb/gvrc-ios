@@ -293,9 +293,10 @@ struct KeyboardPanel: View {
         .background(
             ZStack {
                 Rectangle().fill(.ultraThinMaterial)
-                Color(hex: 0x0C0E13, alpha: 0.62)
+                Color(hex: 0x000000, alpha: 0.28)
             }
         )
+        .environment(\.colorScheme, .dark)
         .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 22, style: .continuous)

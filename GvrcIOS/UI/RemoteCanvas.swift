@@ -157,7 +157,9 @@ final class RemoteCanvasUIView: UIView {
     }
 
     /// 把目标 pan 夹到合法范围：普通模式沿用原有限制；键盘打开（freeDrag）时按容器计算——
-    /// 画面比容器小时允许在容器内任意移动（可拖到键盘上方/贴边），比容器大时保证始终铺满容器不留黑边。
+    /// 横向比容器小时允许在容器内停靠、比容器大时保证铺满；
+    /// 纵向（0.8.5 按用户反馈）允许一直往上/下拉，哪怕拖出黑边，只保留至少 36pt 画面可见，
+    /// 这样被键盘挡住的输入框也能拖到键盘上方看到。
     private func clampedPan(_ target: CGSize, for z: CGFloat) -> CGSize {
         guard freeDrag else {
             let (mx, my) = limits(for: z)
@@ -170,10 +172,11 @@ final class RemoteCanvasUIView: UIView {
         let dispH = contentSize.height * z
         let minCx = dispW <= W ? dispW / 2 : W - dispW / 2
         let maxCx = dispW <= W ? W - dispW / 2 : dispW / 2
-        let minCy = dispH <= H ? dispH / 2 : H - dispH / 2
-        let maxCy = dispH <= H ? H - dispH / 2 : dispH / 2
         let pMinX = minCx - contentCenter.x, pMaxX = maxCx - contentCenter.x
-        let pMinY = minCy - contentCenter.y, pMaxY = maxCy - contentCenter.y
+        let keep: CGFloat = 36
+        // 内容底边 >= keep（向上拖到底仍露出底部一条）；内容顶边 <= H - keep
+        let pMinY = keep - dispH / 2 - contentCenter.y
+        let pMaxY = H - keep + dispH / 2 - contentCenter.y
         return CGSize(width: max(pMinX, min(pMaxX, target.width)),
                       height: max(pMinY, min(pMaxY, target.height)))
     }
