@@ -316,6 +316,9 @@ struct KeyboardPanel: View {
                     .padding(.bottom, 4)
             }
             if tab != 0 { Spacer(minLength: 0).frame(height: compact ? 4 : 8) }
+            // 0.8.8：底部深色延伸条（会被系统键盘窗口盖住），把面板背景往下压进键盘顶边，彻底消除
+            // 第三方输入法顶部自带留白/阴影造成的视觉缝隙（内容位置不变）。
+            Color.clear.frame(height: 18)
         }
         .background(
             ZStack {

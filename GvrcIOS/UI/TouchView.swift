@@ -51,6 +51,8 @@ final class RemoteTouchUIView: UIView {
     private var vmMoved: CGFloat = 0
     private var movedSinceDown = false
     private var twoFingerTap = false
+    /// 0.8.8：同步记录相机/画面的单指平移增量，双指落下瞬间回滚，避免「先摸到一根手指→先拖一下→再变捏合」造成跳动。
+    private var panAccum: CGSize = .zero
     // 双指手势（捏合缩放 / 平移滚轮）
     private var twoMode: TwoMode = .none
     private var startDist: CGFloat = 1
@@ -119,12 +121,22 @@ final class RemoteTouchUIView: UIView {
         return CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2)
     }
 
+    private func showDotIfNeeded(_ p: CGPoint) {
+        // 0.8.8：放大状态下不再画触点小圆点（只做缩放/平移，避免手指下灰点跟着缩放锚点干扰）
+        if viewport.zoom <= 1.01 { onDot?(p) } else { onDot?(nil) }
+    }
+
     private func beginTwo(_ active: [UITouch]) {
         guard active.count >= 2 else { return }
         cancelLongPress()
         if mode == .drag {
             sendMouse(lastPoint, buttons: 0)
+        } else if mode == .pan && (abs(panAccum.width) > 0.5 || abs(panAccum.height) > 0.5) {
+            // 第二根手指落下前单指已拖动的那一点先回滚，捏合起点从双指同时位置算
+            onPan?(CGSize(width: -panAccum.width, height: -panAccum.height))
         }
+        panAccum = .zero
+        onDot?(nil)
         mode = .none
         let t0 = active[0]
         let t1 = active[1]
@@ -157,7 +169,8 @@ final class RemoteTouchUIView: UIView {
         lastPoint = p
         downAt = Date().timeIntervalSince1970
         scrollAcc = 0
-        onDot?(p)
+        panAccum = .zero
+        showDotIfNeeded(p)
         if !smartMouse && viewport.zoom <= 1.01 && !freeDrag {
             // 游戏模式：按下立即按住左键
             mode = .drag
@@ -224,12 +237,14 @@ final class RemoteTouchUIView: UIView {
         if mode == .done || mode == .none { return }
         guard let t = touches.first else { return }
         let p = t.location(in: self)
-        onDot?(p)
+        showDotIfNeeded(p)
         if mode == .pan {
             let dx = p.x - lastPoint.x
             let dy = p.y - lastPoint.y
             lastPoint = p
             if dx != 0 || dy != 0 {
+                panAccum.width += dx
+                panAccum.height += dy
                 onPan?(CGPoint(x: dx, y: dy))
             }
             return
@@ -259,17 +274,21 @@ final class RemoteTouchUIView: UIView {
         let active = activeTouches(event, touches)
         if twoMode != .none {
             if !active.isEmpty {
-                // 还有手指没抬起：吸收剩余动作直到全部抬起
-                if twoMode == .undecided { twoMode = .done }
+                // 还有手指没抬起：保持双指手势状态（undecided 不清成 done，否则「先后轻点」的第二指先抬起会漏判右键）
                 return
             }
             let now = Date().timeIntervalSince1970
             if twoMode == .pinch {
                 onZoomEnded?()
-            } else if virtualMouse && twoMode == .undecided && !twoMoved && now - twoDownAt < 0.48 {
-                // 虚拟鼠标：双指轻点 = 右键
-                engine.sendMouse(curNx, curNy, buttons: 2)
-                engine.sendMouse(curNx, curNy, buttons: 0)
+            } else if twoMode == .undecided && !twoMoved && now - twoDownAt < 0.6 {
+                // 0.8.8：双指轻点（两根手指先后轻触同一时段内）→ 鼠标右键，触屏模式与虚拟鼠标都生效
+                if virtualMouse {
+                    engine.sendMouse(curNx, curNy, buttons: 2)
+                    engine.sendMouse(curNx, curNy, buttons: 0)
+                } else {
+                    sendMouse(startMid, buttons: 2)
+                    sendMouse(startMid, buttons: 0)
+                }
             }
             twoMode = .none
             mode = .none
