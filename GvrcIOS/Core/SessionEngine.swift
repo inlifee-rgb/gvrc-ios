@@ -49,6 +49,8 @@ final class SessionEngine: ObservableObject {
     var onDirList: ((UInt32, Bool, String, String, [Msg.RemoteDirEntry]) -> Void)?
     /// 0.8.14：GVA1 解码后的 48kHz/2ch/16bit PCM，供 AudioChannel 抖动缓冲播放。
     var onAudioPcm: (([UInt8]) -> Void)?
+    /// 0.8.18：旧会话断开/重连前通知 FileTransferManager 清理在途任务（Host 已清空 session.Files）。
+    var onSessionReset: (() -> Void)?
 
     private var client: RemoteClient?
     private let lock = NSLock()
@@ -94,6 +96,7 @@ final class SessionEngine: ObservableObject {
     }
 
     private func openConnection() {
+        onSessionReset?()
         connGen += 1
         let gen = connGen
         haltNetwork()

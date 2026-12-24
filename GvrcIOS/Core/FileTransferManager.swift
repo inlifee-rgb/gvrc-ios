@@ -485,6 +485,40 @@ final class FileTransferManager: ObservableObject {
         update(id) { $0.state = .cancelled; $0.message = "已取消" }
     }
 
+    /// 0.8.18：会话重连/断开时清理旧会话的在途传输。
+    /// Host 断开会关闭并清空 session.Files（保留非空 .gvrcpart 断点），旧 id 永不会再收到确认；
+    /// 不清理会让上传等待满 25s 超时、下载卡在「正在接收…」且残留 FileHandle。
+    func resetForReconnect() {
+        let stale = snapshotRecords().filter {
+            $0.state == .waiting || $0.state == .running || $0.state == .paused
+        }
+        let staleIds = Set(stale.map { $0.id })
+        lock.lock()
+        cancelled.formUnion(staleIds)
+        paused.subtract(staleIds)
+        lock.unlock()
+        cond.lock()
+        for id in staleIds { accepts.removeValue(forKey: id) }
+        cond.broadcast()
+        cond.unlock()
+        // 保留下载 .gvrcpart 残片，便于重发同一文件时从断点续传；只关句柄与字典
+        ioQueue.async {
+            self.withState {
+                self.handles.values.forEach { try? $0.close() }
+                self.handles.removeAll()
+                self.partUrls.removeAll()
+                self.targetNames.removeAll()
+                self.targetPaths.removeAll()
+                self.targetSizes.removeAll()
+                self.lastUiAt.removeAll()
+                self.downloadIds.removeAll()
+            }
+        }
+        for id in staleIds {
+            update(id) { $0.state = .failed; $0.message = "会话已重连，此传输已终止，请重新发送/下载（断点已保留）" }
+        }
+    }
+
     /// 会话结束时的清理：关掉所有未完成的文件句柄，唤醒上传等待并标记取消。
     func close() {
         ioQueue.async {

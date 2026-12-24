@@ -71,7 +71,17 @@ final class AudioChannel: ObservableObject {
 
     private func stopPlayback() {
         if playerAttached { player.stop() }
+        // 0.8.18：AVAudioPlayerNode.stop() 不保证为每个已排队的 buffer 回调 completionHandler，
+        // 不清零 queued 会导致下次开播时残留计数提前触发 120 包丢弃，声音静默
+        queueLock.lock(); queued = 0; queueLock.unlock()
         applyVolume()
+    }
+
+    /// 0.8.18：会话重连后 Host 新会话 AudioOn/MicOn 复位为 false，
+    /// 本地播放/采集节点照旧运行，但必须按当前 UI 开关状态无条件重发 Audio=31 / Mic=36。
+    func resendToHost() {
+        engine?.setAudio(speakerOn)
+        engine?.setMic(micOn)
     }
 
     /// GVA1 解包后的 48kHz/2ch/16bit 交错 PCM（通常 960 字节 = 5ms）。

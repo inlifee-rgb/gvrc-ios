@@ -371,6 +371,9 @@ struct SessionScreen: View {
                     audio.setSpeaker(true)
                 }
                 if ops.micOn && !audio.micOn { audio.setMic(true) }
+                // 0.8.18：每次连上（含重连）都要按当前开关重发 Audio=31 / Mic=36，
+                // Host 新会话的 AudioOn/MicOn 默认为 false，仅靠本地状态判断会让重连后静默失声
+                audio.resendToHost()
                 if req.initialPanel == "files" {
                     ops.panel = "files"
                 }
@@ -486,6 +489,7 @@ struct SessionScreen: View {
         }
         ops.onVolume = { v in audio.volume = v }
         engine.onHostNotice = { text in ops.toast(text) }
+        engine.onSessionReset = { transfer.resetForReconnect() }
         engine.onClipboard = { text in
             handleClipboard(text)
         }
