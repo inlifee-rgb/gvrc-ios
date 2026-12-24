@@ -132,8 +132,8 @@ struct FileTransferPage: View {
             .padding(.vertical, 8)
         }
         .sheet(item: $picker) { kind in
-            FilePickerSheet(kind: kind) { files in
-                manager.upload(files: files)
+            FilePickerSheet(kind: kind) { items in
+                manager.upload(sources: items)
                 tab = 0
                 picker = nil
             } onCancel: { picker = nil }
@@ -378,7 +378,7 @@ private struct TabChip: View {
 
 private struct FilePickerSheet: UIViewControllerRepresentable {
     let kind: TransferPickerKind
-    let onPick: ([(String, Data)]) -> Void
+    let onPick: ([UploadItem]) -> Void
     let onCancel: () -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(onPick: onPick, onCancel: onCancel) }
@@ -392,7 +392,8 @@ private struct FilePickerSheet: UIViewControllerRepresentable {
             vc.delegate = context.coordinator
             return vc
         } else {
-            let vc = UIDocumentPickerViewController(forOpeningContentTypes: [.item], asCopy: true)
+            // 0.8.16：asCopy=false + 安全作用域后台导出，避免整文件读进内存
+            let vc = UIDocumentPickerViewController(forOpeningContentTypes: [.item], asCopy: false)
             vc.allowsMultipleSelection = true
             vc.delegate = context.coordinator
             return vc
@@ -401,10 +402,22 @@ private struct FilePickerSheet: UIViewControllerRepresentable {
 
     func updateUIViewController(_ uiViewController: UIViewController, context: Context) {}
 
+    /// 文件系统级复制到临时目录（不占内存），上传完成后由 FileTransferManager 删除。
+    private static func exportToTemp(_ src: URL, name: String) -> UploadItem? {
+        let dst = FileTransferManager.tempDirectory.appendingPathComponent(UUID().uuidString + "_" + name)
+        do {
+            try FileManager.default.copyItem(at: src, to: dst)
+            return UploadItem(name: name, url: dst, temp: true)
+        } catch {
+            try? FileManager.default.removeItem(at: dst)
+            return nil
+        }
+    }
+
     final class Coordinator: NSObject, PHPickerViewControllerDelegate, UIDocumentPickerDelegate {
-        let onPick: ([(String, Data)]) -> Void
+        let onPick: ([UploadItem]) -> Void
         let onCancel: () -> Void
-        init(onPick: @escaping ([(String, Data)]) -> Void, onCancel: @escaping () -> Void) {
+        init(onPick: @escaping ([UploadItem]) -> Void, onCancel: @escaping () -> Void) {
             self.onPick = onPick; self.onCancel = onCancel
         }
 
@@ -413,18 +426,20 @@ private struct FilePickerSheet: UIViewControllerRepresentable {
             guard !results.isEmpty else { onCancel(); return }
             let group = DispatchGroup()
             let lock = NSLock()
-            var out: [(String, Data)] = []
+            var out: [UploadItem] = []
             for (i, r) in results.enumerated() {
                 group.enter()
                 let prov = r.itemProvider
                 let type: String = prov.hasItemConformingToTypeIdentifier(UTType.movie.identifier)
                     ? UTType.movie.identifier
                     : (prov.hasItemConformingToTypeIdentifier(UTType.image.identifier) ? UTType.image.identifier : "public.data")
-                prov.loadDataRepresentation(forTypeIdentifier: type) { data, _ in
-                    if let d = data {
+                prov.loadFileRepresentation(forTypeIdentifier: type) { url, _ in
+                    if let u = url {
                         let ext = type == UTType.movie.identifier ? "mov" : (type == UTType.image.identifier ? "jpg" : "bin")
                         let name = "照片或视频_\(i + 1).\(ext)"
-                        lock.lock(); out.append((name, d)); lock.unlock()
+                        if let item = FilePickerSheet.exportToTemp(u, name: name) {
+                            lock.lock(); out.append(item); lock.unlock()
+                        }
                     }
                     group.leave()
                 }
@@ -434,12 +449,17 @@ private struct FilePickerSheet: UIViewControllerRepresentable {
 
         func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
             controller.dismiss(animated: true)
-            var out: [(String, Data)] = []
-            for u in urls {
-                let got = try? Data(contentsOf: u)
-                if let d = got { out.append((u.lastPathComponent, d)) }
+            DispatchQueue.global(qos: .utility).async {
+                var out: [UploadItem] = []
+                for u in urls {
+                    let scoped = u.startAccessingSecurityScopedResource()
+                    if let item = FilePickerSheet.exportToTemp(u, name: u.lastPathComponent) {
+                        out.append(item)
+                    }
+                    if scoped { u.stopAccessingSecurityScopedResource() }
+                }
+                DispatchQueue.main.async { self.onPick(out) }
             }
-            onPick(out)
         }
 
         func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {

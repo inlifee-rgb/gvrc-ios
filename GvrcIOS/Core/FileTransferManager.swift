@@ -34,6 +34,13 @@ struct RemoteEntry: Identifiable {
     var id: String { path }
 }
 
+/// 0.8.16：流式上传源（文件 URL，绝不把整文件读进内存）。
+struct UploadItem {
+    let name: String
+    let url: URL
+    let temp: Bool   // PHPicker 复制出的临时文件，传完删除
+}
+
 /// 双向文件传输调度器：挂接在 SessionEngine 上，走真实 GVRC 控制协议。
 /// 上传：FileOffer → 等 FileAccept(resumeFrom) → FileChunk(64KB) → FileFinish → 等 FileDone
 /// 下载：DirListReq → DownloadReq(id,fromOffset,path) → FileAccept(总大小) → FileChunk… → FileFinish → 回 FileDone
@@ -50,7 +57,7 @@ final class FileTransferManager: ObservableObject {
     private let lock = NSLock()
     private var paused = Set<UInt32>()
     private var cancelled = Set<UInt32>()
-    private var activeUpload = false
+    private let stateLock = NSLock()
     private var handles: [UInt32: FileHandle] = [:]
     private var partUrls: [UInt32: URL] = [:]
     private var targetNames: [UInt32: String] = [:]
@@ -61,10 +68,23 @@ final class FileTransferManager: ObservableObject {
     private var lastUiAt: UInt64 = 0
     private let ioQueue = DispatchQueue(label: "gvrc.fileio", qos: .utility)
 
+    private func withState<T>(_ block: () -> T) -> T {
+        stateLock.lock(); defer { stateLock.unlock() }
+        return block()
+    }
+
     /// 本机下载落盘目录（Documents/GVRC 接收），可通过系统「文件」App 查看并分享。
     static var receiveDirectory: URL {
         let base = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         let dir = base.appendingPathComponent("GVRC 接收", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    /// 0.8.16：PHPicker 临时导出文件落点，传完即删，不占相册/文档内存。
+    static var tempDirectory: URL {
+        let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        let dir = base.appendingPathComponent("GVRC Upload", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
     }
@@ -77,9 +97,9 @@ final class FileTransferManager: ObservableObject {
         engine.onDirList = { [weak self] reqId, ok, msg, path, list in
             self?.handleDirList(ok: ok, msg: msg, path: path, list: list)
         }
-        engine.onFileResult = { [weak self] ok, msg in
-            // 上传方向：Host 落盘结果（下载方向由 handleFinish 自行落盘，Host 不回传此消息）
-            self?.sendFileResult(ok: ok, message: msg)
+        engine.onFileResult = { [weak self] id, ok, msg in
+            // 上传方向：Host 落盘结果，按 id 精确匹配（多文件并发不串台）
+            self?.onFileResult(id: id, ok: ok, message: msg)
         }
     }
 
@@ -114,28 +134,39 @@ final class FileTransferManager: ObservableObject {
 
     // MARK: - 上传（本机 -> 被控端）
 
-    /// 选择的文件（相册 / 文档）统一走这里；在后台线程逐等 FileAccept 并分片发送。
-    func upload(files: [(name: String, data: Data)]) {
-        guard let eng = engine else { return }
-        for (idx, f) in files.enumerated() {
+    /// 0.8.16：流式上传（相册/文档统一给文件 URL，绝不整文件读进内存）。
+    func upload(sources: [UploadItem]) {
+        guard let eng = engine else {
+            sources.filter { $0.temp }.forEach { try? FileManager.default.removeItem(at: $0.url) }
+            return
+        }
+        for (idx, f) in sources.enumerated() {
+            let size = (try? FileManager.default.attributesOfItem(atPath: f.url.path)[.size] as? NSNumber)?.uint64Value ?? 0
             let id = UInt32.random(in: 1...0x7FFFFFFF)
-            let rec = TransferRecord(id: id, name: f.name, size: UInt64(f.data.count),
+            let rec = TransferRecord(id: id, name: f.name, size: size,
                                      dir: .send, state: .waiting, message: "等待被控端确认…",
                                      remotePath: "下载\\GVRC 接收")
             addRecord(rec)
-            targetNames[id] = f.name
-            let data = f.data
+            withState { self.targetNames[id] = f.name }
             let delay = Double(idx) * 0.15
             ioQueue.async { [weak self] in
-                guard let self = self else { return }
+                guard let self = self else {
+                    if f.temp { try? FileManager.default.removeItem(at: f.url) }
+                    return
+                }
                 if delay > 0 { Thread.sleep(forTimeInterval: delay) }
-                self.sendOne(id: id, name: f.name, data: data, engine: eng)
+                self.sendOne(id: id, name: f.name, size: size, url: f.url, temp: f.temp, engine: eng)
             }
         }
     }
 
-    private func sendOne(id: UInt32, name: String, data: Data, engine: SessionEngine) {
-        let size = UInt64(data.count)
+    private func sendOne(id: UInt32, name: String, size: UInt64, url: URL, temp: Bool, engine: SessionEngine) {
+        defer { if temp { try? FileManager.default.removeItem(at: url) } }
+        guard let fh = try? FileHandle(forReadingFrom: url) else {
+            update(id) { $0.state = .failed; $0.message = "无法读取所选文件" }
+            return
+        }
+        defer { try? fh.close() }
         engine.sendFileOffer(id: id, size: size, name: name)
         update(id) { $0.state = .waiting; $0.message = "等待被控端确认…" }
 
@@ -162,13 +193,14 @@ final class FileTransferManager: ObservableObject {
             update(id) { $0.state = .running; $0.got = size; $0.message = "断点已存在，等待落盘确认…" }
             return
         }
+        if from > 0 { try? fh.seek(toOffset: from) }
 
         update(id) { $0.state = .running; $0.got = from; $0.message = "正在发送…" }
-        let chunk = Msg.fileChunkMax
-        var off = Int(from)
+        let chunk = UInt64(Msg.fileChunkMax)
+        var off = from
         var seq: UInt32 = 0
         var lastPct = -1
-        while off < data.count {
+        while off < size {
             if isCancelled(id) {
                 engine.sendFileCancel(id: id)
                 update(id) { $0.state = .cancelled; $0.message = "已取消" }
@@ -182,15 +214,19 @@ final class FileTransferManager: ObservableObject {
                 update(id) { $0.state = .cancelled; $0.message = "已取消" }
                 return
             }
-            let end = min(off + chunk, data.count)
-            let part = [UInt8](data[off..<end])
-            engine.sendFileChunk(id: id, seq: seq, data: part)
-            off = end
+            let want = Int(min(chunk, size - off))
+            guard let part = try? fh.read(upToCount: want), !part.isEmpty else {
+                engine.sendFileCancel(id: id)
+                update(id) { $0.state = .failed; $0.message = "读取本机文件失败" }
+                return
+            }
+            engine.sendFileChunk(id: id, seq: seq, data: [UInt8](part))
+            off += UInt64(part.count)
             seq += 1
-            let pct = Int(Double(off) * 100.0 / Double(max(data.count, 1)))
+            let pct = Int(Double(off) * 100.0 / Double(max(size, 1)))
             if pct != lastPct && (pct % 5 == 0 || pct == 100) {
                 lastPct = pct
-                update(id) { $0.got = UInt64(off); $0.message = "正在发送… \(pct)%" }
+                update(id) { $0.got = off; $0.message = "正在发送… \(pct)%" }
             }
             Thread.sleep(forTimeInterval: 0.001)
         }
@@ -198,12 +234,10 @@ final class FileTransferManager: ObservableObject {
         update(id) { $0.got = size; $0.message = "已发送，等待被控端落盘…" }
     }
 
-    /// 会话内原「发送文件」入口兼容。
-    func sendFileResult(ok: Bool, message: String) {
+    /// 0.8.16：按 id 精确匹配 Host 的 FileDone，避免多文件并发结果串台。
+    func onFileResult(id: UInt32, ok: Bool, message: String) {
         DispatchQueue.main.async { self.dirMessage = message }
-        if let match = records.first(where: { $0.dir == .send && $0.state == .running }) {
-            update(match.id) { $0.state = ok ? .done : .failed; $0.message = message }
-        }
+        update(id) { $0.state = ok ? .done : .failed; $0.message = message }
     }
 
     // MARK: - 远程目录浏览 / 目录管理
@@ -257,7 +291,7 @@ final class FileTransferManager: ObservableObject {
                 out.append(RemoteEntry(name: e.name, path: full, isDir: e.isDir, size: e.size, mtime: e.mtime))
             }
             out.sort { a, b in
-                if a.name == ".." { return true }
+                if a.name == ".." { return b.name != ".." }
                 if b.name == ".." { return false }
                 if a.isDir != b.isDir { return a.isDir }
                 return a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending
@@ -281,10 +315,12 @@ final class FileTransferManager: ObservableObject {
            let n = attr[.size] as? NSNumber {
             offset = n.uint64Value
         }
-        downloadIds.insert(id)
-        targetNames[id] = safeName
-        targetPaths[id] = entry.path
-        partUrls[id] = part
+        withState {
+            self.downloadIds.insert(id)
+            self.targetNames[id] = safeName
+            self.targetPaths[id] = entry.path
+            self.partUrls[id] = part
+        }
         addRecord(TransferRecord(id: id, name: safeName, size: 0, got: offset,
                                  dir: .receive, state: .waiting, message: "请求被控端文件…",
                                  remotePath: entry.path, localPath: final.path))
@@ -292,20 +328,28 @@ final class FileTransferManager: ObservableObject {
     }
 
     private func handleAccept(id: UInt32, value: UInt64) {
-        if downloadIds.contains(id) {
-            // 下载方向：FileAccept 的 value 是「文件总大小」
-            targetSizes[id] = value
-            let part = partUrls[id] ?? FileTransferManager.receiveDirectory
-                .appendingPathComponent((targetNames[id] ?? "file.bin") + ".gvrcpart")
-            partUrls[id] = part
-            if !FileManager.default.fileExists(atPath: part.path) {
-                FileManager.default.createFile(atPath: part.path, contents: nil)
+        if withState({ self.downloadIds.contains(id) }) {
+            // 下载方向：FileAccept 的 value 是「文件总大小」；打开句柄入 ioQueue，和后续 chunk 严格保序
+            withState { self.targetSizes[id] = value }
+            let part = withState { () -> URL in
+                let p = self.partUrls[id] ?? FileTransferManager.receiveDirectory
+                    .appendingPathComponent((self.targetNames[id] ?? "file.bin") + ".gvrcpart")
+                self.partUrls[id] = p
+                return p
             }
-            if let fh = try? FileHandle(forWritingTo: part) {
-                fh.seekToEndOfFile()
-                handles[id] = fh
+            ioQueue.async {
+                if !FileManager.default.fileExists(atPath: part.path) {
+                    FileManager.default.createFile(atPath: part.path, contents: nil)
+                }
+                if let fh = try? FileHandle(forWritingTo: part) {
+                    fh.seekToEndOfFile()
+                    self.withState { self.handles[id] = fh }
+                    self.update(id) { $0.size = value; $0.state = .running; $0.message = "正在接收…" }
+                } else {
+                    self.engine?.sendFileCancel(id: id)
+                    self.update(id) { $0.state = .failed; $0.message = "本机创建文件失败" }
+                }
             }
-            update(id) { $0.size = value; $0.state = .running; $0.message = "正在接收…" }
         } else {
             // 上传方向：通知 sendOne 的等待条件
             cond.lock()
@@ -316,45 +360,49 @@ final class FileTransferManager: ObservableObject {
     }
 
     private func handleChunk(id: UInt32, seq: UInt32, data: [UInt8]) {
-        guard let fh = handles[id] else { return }
-        ioQueue.sync {
+        // 单队列异步写，不阻塞控制循环；与 handleAccept/handleFinish/cancel 严格 FIFO
+        ioQueue.async {
+            guard let fh = self.withState({ self.handles[id] }) else { return }
             fh.write(Data(data))
-        }
-        let got = (try? fh.offset()) ?? 0
-        let total = targetSizes[id] ?? 0
-        let now = SessionEngine.nowMs()
-        if now &- lastUiAt >= 120 {
-            lastUiAt = now
-            update(id) {
-                $0.got = UInt64(got)
-                if total > 0 { $0.message = "正在接收… \(min(100, Int(Double(got) * 100 / Double(total))))%" }
+            let got = (try? fh.offset()) ?? 0
+            let total = self.withState({ self.targetSizes[id] ?? 0 })
+            let now = SessionEngine.nowMs()
+            if now &- self.lastUiAt >= 120 {
+                self.lastUiAt = now
+                self.update(id) {
+                    $0.got = UInt64(got)
+                    if total > 0 { $0.message = "正在接收… \(min(100, Int(Double(got) * 100 / Double(total))))%" }
+                }
             }
         }
     }
 
     private func handleFinish(id: UInt32) {
-        let fh = handles.removeValue(forKey: id)
-        try? fh?.close()
-        guard let part = partUrls[id], let name = targetNames[id] else { return }
-        let final = part.deletingLastPathComponent().appendingPathComponent(name)
-        let got = (try? FileManager.default.attributesOfItem(atPath: part.path)[.size] as? NSNumber)?.uint64Value ?? 0
-        let total = targetSizes[id] ?? got
-        if got != total {
-            try? FileManager.default.removeItem(at: part)
-            engine?.sendFileDone(id: id, ok: false, message: "大小不一致（收到 \(got)，应为 \(total)）")
-            update(id) { $0.state = .failed; $0.message = "大小不一致（\(got)/\(total)）" }
-            return
-        }
-        if FileManager.default.fileExists(atPath: final.path) {
-            try? FileManager.default.removeItem(at: final)
-        }
-        do {
-            try FileManager.default.moveItem(at: part, to: final)
-            engine?.sendFileDone(id: id, ok: true, message: final.path)
-            update(id) { $0.state = .done; $0.got = got; $0.localPath = final.path; $0.message = "已保存到「GVRC 接收」" }
-        } catch {
-            engine?.sendFileDone(id: id, ok: false, message: "落盘失败：\(error.localizedDescription)")
-            update(id) { $0.state = .failed; $0.message = "落盘失败：\(error.localizedDescription)" }
+        ioQueue.async {
+            let fh = self.withState { self.handles.removeValue(forKey: id) }
+            try? fh?.close()
+            guard let part = self.withState({ self.partUrls[id] }),
+                  let name = self.withState({ self.targetNames[id] }) else { return }
+            let final = part.deletingLastPathComponent().appendingPathComponent(name)
+            let got = (try? FileManager.default.attributesOfItem(atPath: part.path)[.size] as? NSNumber)?.uint64Value ?? 0
+            let total = self.withState({ self.targetSizes[id] ?? got })
+            if got != total {
+                try? FileManager.default.removeItem(at: part)
+                self.engine?.sendFileDone(id: id, ok: false, message: "大小不一致（收到 \(got)，应为 \(total)）")
+                self.update(id) { $0.state = .failed; $0.message = "大小不一致（\(got)/\(total)）" }
+                return
+            }
+            if FileManager.default.fileExists(atPath: final.path) {
+                try? FileManager.default.removeItem(at: final)
+            }
+            do {
+                try FileManager.default.moveItem(at: part, to: final)
+                self.engine?.sendFileDone(id: id, ok: true, message: final.path)
+                self.update(id) { $0.state = .done; $0.got = got; $0.localPath = final.path; $0.message = "已保存到「GVRC 接收」" }
+            } catch {
+                self.engine?.sendFileDone(id: id, ok: false, message: "落盘失败：\(error.localizedDescription)")
+                self.update(id) { $0.state = .failed; $0.message = "落盘失败：\(error.localizedDescription)" }
+            }
         }
     }
 
@@ -380,16 +428,22 @@ final class FileTransferManager: ObservableObject {
         guard let r = records.first(where: { $0.id == id }) else { return }
         lock.lock(); cancelled.insert(id); paused.remove(id); lock.unlock()
         engine?.sendFileCancel(id: id)
-        if let fh = handles.removeValue(forKey: id) { try? fh.close() }
-        if let part = partUrls[id] { try? FileManager.default.removeItem(at: part) }
         cond.lock(); cond.signal(); cond.unlock()
+        ioQueue.async {
+            if let fh = self.withState({ self.handles.removeValue(forKey: id) }) { try? fh.close() }
+            if let part = self.withState({ self.partUrls[id] }) { try? FileManager.default.removeItem(at: part) }
+        }
         update(id) { $0.state = .cancelled; $0.message = "已取消" }
     }
 
     /// 会话结束时的清理：关掉所有未完成的文件句柄。
     func close() {
-        handles.values.forEach { try? $0.close() }
-        handles.removeAll()
+        ioQueue.async {
+            self.withState {
+                self.handles.values.forEach { try? $0.close() }
+                self.handles.removeAll()
+            }
+        }
         lock.lock()
         cancelled.formUnion(records.filter { $0.state == .running || $0.state == .waiting }.map { $0.id })
         lock.unlock()

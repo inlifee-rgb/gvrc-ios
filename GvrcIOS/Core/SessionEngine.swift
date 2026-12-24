@@ -38,7 +38,7 @@ final class SessionEngine: ObservableObject {
 
     /// 会话内事件回调（均在主线程触发，音频 PCM 回调在 UDP 线程触发）。
     var onClipboard: ((String) -> Void)?
-    var onFileResult: ((Bool, String) -> Void)?
+    var onFileResult: ((UInt32, Bool, String) -> Void)?
     var onFileProgress: ((String) -> Void)?
     var onWindows: (([HostWindow]) -> Void)?
     var onDisplays: (([HostDisplay]) -> Void)?
@@ -136,8 +136,8 @@ final class SessionEngine: ObservableObject {
             onClipboard: { [weak self] text in
                 DispatchQueue.main.async { self?.onClipboard?(text) }
             },
-            onFileResult: { [weak self] _, ok, msg in
-                DispatchQueue.main.async { self?.onFileResult?(ok, msg) }
+            onFileResult: { [weak self] id, ok, msg in
+                DispatchQueue.main.async { self?.onFileResult?(id, ok, msg) }
             },
             onFileAccept: { [weak self] id, val in
                 self?.onFileAccept?(id, val)
