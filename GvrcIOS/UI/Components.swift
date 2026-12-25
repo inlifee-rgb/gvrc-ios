@@ -173,18 +173,22 @@ struct InfoChip: View {
     }
 }
 
-/// 设备缩略图：蓝色渐变壁纸风格占位。
+/// 设备缩略图：按 deviceId 生成各自不同的渐变占位（没有真实桌面壁纸缓存时用）。
 struct DeviceThumb: View {
+    var id: String = ""
+
+    private var hue1: Double { id.isEmpty ? 0.75 : Double(PreviewStore.seed(id) % 360) / 360.0 }
+    private var hue2: Double { (hue1 + 0.10).truncatingRemainder(dividingBy: 1.0) }
+
     var body: some View {
         ZStack {
             Rectangle()
                 .fill(
                     LinearGradient(
                         gradient: Gradient(colors: [
-                            Color(hex: 0x8E74E6),
-                            Color(hex: 0xB9A6F7),
-                            Color(hex: 0x6A45D9),
-                            Color(hex: 0x4526A8)
+                            Color(hue: hue1, saturation: 0.52, brightness: 0.72),
+                            Color(hue: hue2, saturation: 0.48, brightness: 0.50),
+                            Color(hue: hue1, saturation: 0.60, brightness: 0.38)
                         ]),
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
@@ -192,61 +196,70 @@ struct DeviceThumb: View {
                 )
             Image(systemName: "desktopcomputer")
                 .font(.system(size: 32, weight: .medium))
-                .foregroundColor(Color.white.opacity(0.4))
+                .foregroundColor(Color.white.opacity(0.45))
         }
     }
 }
 
-/// 离线设备灰蓝色缩略图。
+/// 离线设备缩略图：同样按 deviceId 区分色相，整体略暗表示离线。
 struct OfflineThumb: View {
+    var id: String = ""
+
+    private var hue1: Double { id.isEmpty ? 0.71 : Double(PreviewStore.seed(id) % 360) / 360.0 }
+    private var hue2: Double { (hue1 + 0.08).truncatingRemainder(dividingBy: 1.0) }
+
     var body: some View {
         ZStack {
             Rectangle()
                 .fill(
                     LinearGradient(
-                        gradient: Gradient(colors: [Color(hex: 0xABA0D6), Color(hex: 0x7A6BAE)]),
+                        gradient: Gradient(colors: [
+                            Color(hue: hue1, saturation: 0.26, brightness: 0.58),
+                            Color(hue: hue2, saturation: 0.24, brightness: 0.40)
+                        ]),
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
                     )
                 )
             Image(systemName: "desktopcomputer")
                 .font(.system(size: 30, weight: .medium))
-                .foregroundColor(Color.white.opacity(0.4))
+                .foregroundColor(Color.white.opacity(0.38))
         }
     }
 }
 
-/// 大号壁纸预览（设备详情页「进入桌面」预览卡）：按设备 ID 分配清晰内置壁纸，绝不模糊。
+/// 大号壁纸预览（设备详情页「进入桌面」预览卡）：优先真实壁纸缓存，否则按设备 ID 生成不同渐变占位。
 struct WallpaperPreview: View {
     var deviceId: String = ""
     var body: some View {
-        if let img = PreviewStore.shared.builtIn(deviceId) {
+        if let img = PreviewStore.shared.cached(deviceId) {
             Image(uiImage: img)
                 .resizable()
                 .scaledToFill()
         } else {
             GeometryReader { geo in
                 let side = min(geo.size.width, geo.size.height)
+                let h1 = deviceId.isEmpty ? 0.75 : Double(PreviewStore.seed(deviceId) % 360) / 360.0
+                let h2 = (h1 + 0.10).truncatingRemainder(dividingBy: 1.0)
                 ZStack {
                     LinearGradient(
                         gradient: Gradient(colors: [
-                            Color(hex: 0x7A56E0),
-                            Color(hex: 0xC0AEF8),
-                            Color(hex: 0x5B37CF),
-                            Color(hex: 0x3A1F92)
+                            Color(hue: h1, saturation: 0.54, brightness: 0.76),
+                            Color(hue: h2, saturation: 0.50, brightness: 0.56),
+                            Color(hue: h1, saturation: 0.62, brightness: 0.40)
                         ]),
                         startPoint: .topLeading,
                         endPoint: .bottomTrailing
                     )
                     Circle()
-                        .fill(Color.white.opacity(0.20))
+                        .fill(Color.white.opacity(0.16))
                         .frame(width: side * 0.62, height: side * 0.62)
                     Circle()
-                        .fill(Color.white.opacity(0.27))
+                        .fill(Color.white.opacity(0.22))
                         .frame(width: side * 0.41, height: side * 0.41)
-                    Circle()
-                        .fill(Color.white.opacity(0.40))
-                        .frame(width: side * 0.21, height: side * 0.21)
+                    Image(systemName: "desktopcomputer")
+                        .font(.system(size: side * 0.22, weight: .medium))
+                        .foregroundColor(Color.white.opacity(0.5))
                 }
             }
         }

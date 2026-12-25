@@ -52,9 +52,25 @@ final class PreviewStore {
         return builtIn[name]
     }
 
-    /// 展示用：优先被控端真实桌面壁纸缓存，否则内置高清壁纸。
+    /// 展示用：只返回被控端真实桌面壁纸缓存。
+    /// 0.8.27：没有真实缓存时返回 nil，由界面按 deviceId 生成各自不同的占位预览；
+    /// 不再拿 4 张内置风景图按哈希冒充多台电脑的壁纸（4 选 1 极易撞图，看起来就像两台电脑壁纸一样）。
     func wallpaper(_ id: String) -> UIImage? {
-        cached(id) ?? builtIn(id)
+        cached(id)
+    }
+
+    /// 由 deviceId 稳定生成的 64 位散列（占位图配色用，同一设备跨重启颜色一致，不同设备颜色不同）。
+    static func seed(_ id: String) -> UInt64 {
+        var h: UInt64 = 14695981039346656037
+        for b in id.utf8 {
+            h ^= UInt64(b)
+            h = h &* 1099511628211
+        }
+        // 再混一轮，避免相似 ID（纯数字相邻）落在相近色相
+        h ^= h >> 33
+        h = h &* 0xff51afd7ed558ccd
+        h ^= h >> 33
+        return h
     }
 
     private func fileName(_ id: String) -> String {

@@ -287,7 +287,7 @@ private struct DeviceRow: View {
                             .frame(width: 148, height: 92)
                             .clipped()
                     } else {
-                        DeviceThumb()
+                        DeviceThumb(id: device.announce.deviceId)
                             .frame(width: 148, height: 92)
                     }
                     if device.announce.busy {
@@ -350,7 +350,7 @@ private struct OfflineRow: View {
                         .frame(width: 148, height: 92)
                         .clipped()
                 } else {
-                    OfflineThumb()
+                    OfflineThumb(id: rec.deviceId)
                         .frame(width: 148, height: 92)
                 }
 
