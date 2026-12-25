@@ -107,7 +107,7 @@ private let kbPage2: [[KKey]] = [
     ]
 ]
 
-private let keyByName: [String: KKey] = {
+let keyByName: [String: KKey] = {
     var m: [String: KKey] = [:]
     for k in (kbPage1 + kbPage2).flatMap({ $0 }) {
         if k.label.count == 1 {
@@ -230,13 +230,13 @@ enum ShortcutStore {
     }
 }
 
-private struct FixedShortcut {
+struct FixedShortcut {
     let label: String
     let title: String
     let combo: String
 }
 
-private let kbFixedShortcuts: [FixedShortcut] = [
+let kbFixedShortcuts: [FixedShortcut] = [
     FixedShortcut(label: "Alt+A", title: "截屏", combo: "Alt+A"),
     FixedShortcut(label: "Ctrl+X", title: "剪切", combo: "Ctrl+X"),
     FixedShortcut(label: "Ctrl+C", title: "复制", combo: "Ctrl+C"),
@@ -279,16 +279,28 @@ func setKeyboardWindowStyle(_ style: UIUserInterfaceStyle) {
     }
 }
 
+/// 0.8.25：校验组合键字符串（1~4 个按键、最多一个非修饰键），供快捷键编辑页保存前校验。
+func kbComboIsValid(_ combo: String) -> Bool {
+    let parts = combo.split(separator: "+").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+    if parts.isEmpty || parts.count > 4 { return false }
+    let modNames: Set<String> = ["ctrl", "control", "shift", "alt", "win", "windows", "meta", "cmd"]
+    var mainCount = 0
+    for p in parts {
+        if modNames.contains(p.lowercased()) { continue }
+        if keyByName[p.lowercased()] != nil { mainCount += 1 } else { return false }
+    }
+    return mainCount <= 1
+}
+
 struct KeyboardPanel: View {
     let engine: SessionEngine
     @Binding var tab: Int      // 0 输入法（由 SessionScreen 挂 KeyboardBar 的 inputAccessoryView 页签条）/ 1 快捷键 / 2 电脑键盘
     let onClose: () -> Void
+    var onEditShortcuts: () -> Void = {}
 
     @State private var mods = 0
     @State private var page = 0
     @State private var notice: String?
-    @State private var custom: [KbShortcut] = ShortcutStore.load()
-    @State private var editing = false
     @Environment(\.verticalSizeClass) private var vSize
 
     /// 横屏（iPhone 横屏 verticalSizeClass == .compact）：使用紧凑双列键盘，避免面板被屏幕底部/右侧裁切。
@@ -315,7 +327,7 @@ struct KeyboardPanel: View {
                     .padding(.horizontal, 14)
                     .padding(.bottom, 4)
             }
-            if tab != 0 { Spacer(minLength: 0).frame(height: compact ? 4 : 8) }
+            if tab != 0 { Spacer(minLength: 0).frame(height: compact ? (tab == 1 ? 0 : 4) : (tab == 1 ? 2 : 8)) }
         }
         .background(
             ZStack {
@@ -497,139 +509,40 @@ struct KeyboardPanel: View {
         .frame(height: keyHeight)
     }
 
+    /// 0.8.25：快捷键页改成紧凑工具条（不再固定 380 高度留大片空白）。
+    /// 快捷键本身以可拖动浮块显示在远端画面上，由 SessionScreen 的 FloatingShortcutLayer 渲染。
     private var shortcutTab: some View {
-        let cells: [(String, String?)] = [("编辑", nil)] + kbFixedShortcuts.map { ($0.label, $0.title) } + custom.map { ($0.combo, $0.name) }
-        return ScrollView {
-            VStack(spacing: 6) {
-                ForEach(Array(cells.chunked(3).enumerated()), id: \.offset) { _, rowCells in
-                    HStack(spacing: 6) {
-                        ForEach(Array(rowCells.enumerated()), id: \.offset) { _, cell in
-                            if let sub = cell.1 {
-                                Button {
-                                    let ok = sendComboString(engine, cell.0)
-                                    notice = ok ? "已发送 \(cell.0)" : "无法发送 \(cell.0)"
-                                } label: {
-                                    VStack(spacing: 2) {
-                                        Text(cell.0)
-                                            .font(.system(size: 14, weight: .semibold))
-                                            .foregroundColor(kbText)
-                                            .lineLimit(1)
-                                            .minimumScaleFactor(0.7)
-                                        Text(sub)
-                                            .font(.system(size: 11))
-                                            .foregroundColor(kbMuted)
-                                            .lineLimit(1)
-                                    }
-                                    .frame(maxWidth: .infinity)
-                                    .frame(height: 56)
-                                    .background(kbKeyBg)
-                                    .cornerRadius(10)
-                                }
-                                .buttonStyle(PlainButtonStyle())
-                            } else {
-                                Button {
-                                    editing = true
-                                } label: {
-                                    VStack(spacing: 4) {
-                                        Image(systemName: "square.and.pencil")
-                                            .font(.system(size: 16))
-                                            .foregroundColor(kbTint)
-                                        Text("编辑")
-                                            .font(.system(size: 12))
-                                            .foregroundColor(kbTint)
-                                    }
-                                    .frame(maxWidth: .infinity)
-                                    .frame(height: 56)
-                                    .contentShape(Rectangle())
-                                }
-                                .buttonStyle(PlainButtonStyle())
-                            }
-                        }
-                        if rowCells.count < 3 {
-                            ForEach(0..<(3 - rowCells.count), id: \.self) { _ in
-                                Color.clear.frame(maxWidth: .infinity)
-                            }
-                        }
-                    }
-                }
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("快捷键已悬浮在画面上")
+                    .font(.system(size: compact ? 12 : 13, weight: .medium))
+                    .foregroundColor(kbText)
+                Text("点按发送 · 长按可拖动/编辑")
+                    .font(.system(size: 10))
+                    .foregroundColor(kbMuted)
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6)
-        }
-        .frame(maxHeight: compact ? 186 : 380)
-        .sheet(isPresented: $editing) {
-            ShortcutEditor(engine: engine, custom: $custom)
-        }
-    }
-}
-
-private extension Array {
-    func chunked(_ size: Int) -> [[Element]] {
-        stride(from: 0, to: count, by: size).map { Array(self[$0..<Swift.min($0 + size, count)]) }
-    }
-}
-
-private struct ShortcutEditor: View {
-    let engine: SessionEngine
-    @Binding var custom: [KbShortcut]
-    @Environment(\.presentationMode) private var presentation
-    @State private var newName = ""
-    @State private var newCombo = ""
-    @State private var error: String?
-
-    var body: some View {
-        NavigationView {
-            Form {
-                Section(header: Text("已自定义")) {
-                    if custom.isEmpty {
-                        Text("还没有自定义快捷键").foregroundColor(.secondary)
-                    }
-                    ForEach(Array(custom.enumerated()), id: \.offset) { idx, c in
-                        HStack {
-                            VStack(alignment: .leading) {
-                                Text(c.name)
-                                Text(c.combo).font(.footnote).foregroundColor(.secondary)
-                            }
-                            Spacer()
-                            Button("删除") {
-                                var nl = custom
-                                nl.remove(at: idx)
-                                custom = nl
-                                ShortcutStore.save(nl)
-                            }
-                            .foregroundColor(.red)
-                        }
-                    }
+            Spacer(minLength: 0)
+            Button {
+                notice = nil
+                UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                onEditShortcuts()
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "square.and.pencil")
+                        .font(.system(size: 12, weight: .semibold))
+                    Text("编辑")
+                        .font(.system(size: 13, weight: .semibold))
                 }
-                Section(header: Text("添加自定义"), footer: Text(error ?? "组合键示例：Ctrl+Shift+Esc、Alt+F4、Win+E")) {
-                    TextField("名称，如 任务管理器", text: $newName)
-                    TextField("组合键，如 Ctrl+Shift+Esc", text: $newCombo)
-                        .autocapitalization(.none)
-                        .disableAutocorrection(true)
-                    Button("添加") {
-                        let nm = newName.trimmingCharacters(in: .whitespaces)
-                        let cb = newCombo.trimmingCharacters(in: .whitespaces)
-                        if nm.isEmpty || cb.isEmpty { error = "名称和组合键都要填"; return }
-                        let parts = cb.split(separator: "+").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-                        let modNames: Set<String> = ["ctrl", "control", "shift", "alt", "win", "windows", "meta", "cmd"]
-                        let valid = !parts.isEmpty && parts.allSatisfy { modNames.contains($0.lowercased()) || keyByName[$0.lowercased()] != nil }
-                        if !valid { error = "无法识别组合键：\(cb)"; return }
-                        let nl = custom + [KbShortcut(name: nm, combo: cb)]
-                        custom = nl
-                        ShortcutStore.save(nl)
-                        newName = ""
-                        newCombo = ""
-                        error = nil
-                    }
-                }
+                .foregroundColor(.white)
+                .padding(.horizontal, 14)
+                .frame(height: compact ? 32 : 36)
+                .background(kbKeyActive)
+                .clipShape(Capsule())
             }
-            .navigationTitle("编辑快捷键")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Button("完成") { presentation.wrappedValue.dismiss() }
-                }
-            }
+            .buttonStyle(PlainButtonStyle())
         }
+        .padding(.horizontal, 14)
+        .padding(.top, compact ? 2 : 6)
+        .padding(.bottom, compact ? 6 : 10)
     }
 }

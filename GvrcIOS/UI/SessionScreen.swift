@@ -39,6 +39,10 @@ struct SessionScreen: View {
     @State private var pendingSwitchToast: String?
     /// 0.8.24：退出防重入
     @State private var exiting = false
+    // 0.8.25：悬浮快捷键 + 编辑态
+    @State private var shortcuts: [FloatingShortcut] = FloatingShortcutStore.load()
+    @State private var shortcutEditing = false
+    @State private var shortcutAdd = false
 
     init(req: SessionRequest, model: AppModel, onExit: @escaping () -> Void) {
         self.req = req
@@ -69,7 +73,7 @@ struct SessionScreen: View {
                     viewOnly: ops.viewOnly,
                     virtualMouse: ops.virtualMouse,
                     smartMouse: ops.smartMouse,
-                    freeDrag: showKbPanel,
+                    freeDrag: showKbPanel && !shortcutEditing,
                     controller: zoomCtl,
                     onCursor: { nx, ny in
                         ops.lastNx = nx
@@ -80,8 +84,8 @@ struct SessionScreen: View {
             }
             .ignoresSafeArea()
 
-            // 缩放倍率浮标 + 一键还原（仅放大时显示）
-            if zoomCtl.zoom > 1.01 {
+            // 缩放倍率浮标 + 一键还原（仅放大且非快捷键编辑态时显示）
+            if zoomCtl.zoom > 1.01 && !shortcutEditing {
                 VStack {
                     HStack {
                         Spacer(minLength: 0)
@@ -105,7 +109,7 @@ struct SessionScreen: View {
             }
 
             // 鼠标按键浮层（「显示鼠标按键」开启时）
-            if engine.state == .connected && ops.showMouseButtons && !ops.viewOnly && !showKbPanel && ops.panel.isEmpty {
+            if engine.state == .connected && ops.showMouseButtons && !ops.viewOnly && !showKbPanel && !shortcutEditing && ops.panel.isEmpty {
                 HStack {
                     Spacer(minLength: 0)
                     VStack(spacing: 8) {
@@ -128,7 +132,7 @@ struct SessionScreen: View {
             }
 
             // 按键映射浮层（游戏键位 WASD / Space / Shift）
-            if engine.state == .connected && ops.keyMapping && !ops.viewOnly && !showKbPanel && ops.panel.isEmpty {
+            if engine.state == .connected && ops.keyMapping && !ops.viewOnly && !showKbPanel && !shortcutEditing && ops.panel.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
                     Spacer(minLength: 0)
                     GameKeyRow(keys: [("W", 0x57, 0x11), ("Shift", 0xA0, 0x2A)], engine: engine)
@@ -165,6 +169,7 @@ struct SessionScreen: View {
                                     ops.lastActivityAt = Date()
                                     ops.panel = ""
                                     showKbPanel = false
+                                    shortcutEditing = false
                                     hideKeyboard()
                                     showSwitch = true
                                 } label: {
@@ -211,6 +216,18 @@ struct SessionScreen: View {
                     )
                     Spacer(minLength: 0)
                 }
+            }
+
+            // 0.8.25：悬浮快捷键层（快捷键页激活时常驻；长按或点「编辑」进入抖动编辑态）
+            if engine.state == .connected && ((showKbPanel && kbTab == 1) || shortcutEditing) {
+                FloatingShortcutLayer(
+                    engine: engine,
+                    shortcuts: $shortcuts,
+                    editing: $shortcutEditing,
+                    addRequested: $shortcutAdd,
+                    bottomInset: shortcutEditing ? 20 : 118
+                )
+                .ignoresSafeArea()
             }
 
             // 连接中 / 重新加载 / 切电脑浮层
@@ -298,7 +315,7 @@ struct SessionScreen: View {
 
             // 二级面板（操作 / 系统快捷操作 / 更多 / 工具 / 安全 / 外设 / 屏幕 / 画质 / 操控指南 / 网络状态）
             // 0.8.12：对齐 UU——只占底部约 55% 屏高、半透明毛玻璃，上半屏透出远端画面，点上半屏空白处关闭。
-            if engine.state == .connected && !ops.panel.isEmpty && !showKbPanel {
+            if engine.state == .connected && !ops.panel.isEmpty && !showKbPanel && !shortcutEditing {
                 GeometryReader { pg in
                     let panelH = ops.panel == "files"
                         ? min(pg.size.height * 0.88, pg.size.height - 62)
@@ -319,7 +336,7 @@ struct SessionScreen: View {
             }
 
             // 底部四按钮栏：展示所有窗口（Win+Tab） / 显示桌面（Win+D） / 键盘 / 操作（贯穿会话内所有页面）
-            if engine.state == .connected && !showKbPanel && toolbarVisible {
+            if engine.state == .connected && !showKbPanel && !shortcutEditing && toolbarVisible {
                 VStack(spacing: 0) {
                     Spacer(minLength: 0)
                     HStack(spacing: 0) {
@@ -371,6 +388,12 @@ struct SessionScreen: View {
                         ZStack(alignment: .bottom) {
                             KeyboardPanel(engine: engine, tab: $kbTab, onClose: {
                                 showKbPanel = false
+                                shortcutEditing = false
+                                hideKeyboard()
+                            }, onEditShortcuts: {
+                                shortcuts = FloatingShortcutStore.load()
+                                showKbPanel = false
+                                shortcutEditing = true
                                 hideKeyboard()
                             })
                             .frame(maxWidth: .infinity)
@@ -424,6 +447,12 @@ struct SessionScreen: View {
         }
         .statusBar(hidden: true)
         .ignoresSafeArea(.keyboard, edges: .bottom)
+        .sheet(isPresented: $shortcutAdd) {
+            ShortcutAddSheet { item in
+                shortcuts.append(item)
+                FloatingShortcutStore.save(shortcuts)
+            }
+        }
         .onAppear { setup() }
         .onChange(of: curName) { ops.currentDeviceName = $0 }
         .onDisappear {
@@ -463,6 +492,8 @@ struct SessionScreen: View {
                     ops.panel = "files"
                 }
             } else if newState == .failed {
+                shortcutEditing = false
+                shortcutAdd = false
                 // 验证码已失效（被控端改了长期验证码）：清掉旧记录，提示重新输入
                 if (engine.failReason ?? "").contains("鉴权失败") {
                     Prefs.clearCode(keys: [curDeviceId, engine.cfg.host])
