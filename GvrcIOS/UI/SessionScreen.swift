@@ -43,6 +43,8 @@ struct SessionScreen: View {
     @State private var shortcuts: [FloatingShortcut] = FloatingShortcutStore.load()
     @State private var shortcutEditing = false
     @State private var shortcutAdd = false
+    /// 0.8.28：编辑态点按某个快捷键 → 进入编辑该快捷键（改按键/名称）
+    @State private var shortcutEditItem: FloatingShortcut?
 
     init(req: SessionRequest, model: AppModel, onExit: @escaping () -> Void) {
         self.req = req
@@ -225,6 +227,7 @@ struct SessionScreen: View {
                     shortcuts: $shortcuts,
                     editing: $shortcutEditing,
                     addRequested: $shortcutAdd,
+                    onEdit: { shortcutEditItem = $0 },
                     bottomInset: shortcutEditing ? 20 : 118
                 )
                 .ignoresSafeArea()
@@ -451,6 +454,14 @@ struct SessionScreen: View {
             ShortcutAddSheet { item in
                 shortcuts.append(item)
                 FloatingShortcutStore.save(shortcuts)
+            }
+        }
+        .sheet(item: $shortcutEditItem) { item in
+            ShortcutAddSheet(editing: item) { updated in
+                if let i = shortcuts.firstIndex(where: { $0.id == updated.id }) {
+                    shortcuts[i] = updated
+                    FloatingShortcutStore.save(shortcuts)
+                }
             }
         }
         .onAppear { setup() }

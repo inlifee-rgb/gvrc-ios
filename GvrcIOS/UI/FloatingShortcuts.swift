@@ -86,18 +86,60 @@ struct FloatingShortcutLayer: View {
     @Binding var shortcuts: [FloatingShortcut]
     @Binding var editing: Bool
     @Binding var addRequested: Bool
+    /// 0.8.28：编辑态点按快捷键可修改其按键/名称
+    var onEdit: (FloatingShortcut) -> Void = { _ in }
     var bottomInset: CGFloat = 118
 
-    @State private var dragOffsets: [String: CGSize] = [:]
+    @State private var draggingId: String?
+    @State private var dragPoint: CGPoint = .zero
     @State private var flashing: String?
     @State private var showHint = false
     @State private var hintWork: DispatchWorkItem?
 
-    private let tileW: CGFloat = 104
-    private let tileH: CGFloat = 58
-    private let gap: CGFloat = 8
+    // 0.8.28：改成 UU 那样的固定三列宫格 —— 不再允许把浮块自由拖到任意坐标导致互相重叠；
+    // 编辑态长按拖动时经过别的格子就实时交换/重排位置，松手落格。
+    private let tileH: CGFloat = 74
+    private let gap: CGFloat = 10
     private let hPad: CGFloat = 12
     private let cols = 3
+
+    private func tileW(_ width: CGFloat) -> CGFloat {
+        max(72, (width - hPad * 2 - gap * CGFloat(cols - 1)) / CGFloat(cols))
+    }
+
+    private func layoutCount() -> Int {
+        shortcuts.count + (editing ? 1 : 0)
+    }
+
+    private func gridMetrics(width: CGFloat, height: CGFloat, count: Int) -> (top: CGFloat, tw: CGFloat, rows: Int) {
+        let tw = tileW(width)
+        let total = max(count, 1)
+        let rows = max(1, Int(ceil(Double(total) / Double(cols))))
+        let blockH = CGFloat(rows) * tileH + CGFloat(rows - 1) * gap
+        let bottom = height - max(bottomInset, 14)
+        var top = bottom - blockH
+        let minTop: CGFloat = editing ? 118 : 96
+        if top < minTop { top = minTop }
+        return (top, tw, rows)
+    }
+
+    private func cellCenter(index: Int, count: Int, size: CGSize) -> CGPoint {
+        let m = gridMetrics(width: size.width, height: size.height, count: count)
+        let row = index / cols
+        let col = index % cols
+        return CGPoint(
+            x: hPad + m.tw / 2 + CGFloat(col) * (m.tw + gap),
+            y: m.top + tileH / 2 + CGFloat(row) * (tileH + gap)
+        )
+    }
+
+    private func targetIndex(for p: CGPoint, count: Int, size: CGSize) -> Int {
+        let m = gridMetrics(width: size.width, height: size.height, count: count)
+        let col = min(max(Int((p.x - hPad) / (m.tw + gap)), 0), cols - 1)
+        let row = min(max(Int((p.y - m.top) / (tileH + gap)), 0), m.rows - 1)
+        let raw = row * cols + col
+        return min(max(raw, 0), max(shortcuts.count - 1, 0))
+    }
 
     var body: some View {
         GeometryReader { geo in
@@ -113,6 +155,7 @@ struct FloatingShortcutLayer: View {
                 }
             }
             .frame(width: size.width, height: size.height, alignment: .topLeading)
+            .coordinateSpace(name: "fsLayer")
         }
         .onAppear {
             if editing {
@@ -127,7 +170,7 @@ struct FloatingShortcutLayer: View {
             } else {
                 hintWork?.cancel()
                 showHint = false
-                dragOffsets = [:]
+                draggingId = nil
                 FloatingShortcutStore.save(shortcuts)
             }
         }
@@ -136,67 +179,40 @@ struct FloatingShortcutLayer: View {
         }
     }
 
-    // MARK: - 位置
-
-    private func defaultCenter(index: Int, count: Int, size: CGSize) -> CGPoint {
-        let total = max(count, index + 1)
-        let rows = max(1, Int(ceil(Double(total) / Double(cols))))
-        let row = index / cols
-        let col = index % cols
-        let rowFromBottom = rows - 1 - row
-        let maxX = max(hPad + tileW / 2, size.width - hPad - tileW / 2)
-        let cx = min(hPad + CGFloat(col) * (tileW + gap) + tileW / 2, maxX)
-        let bottom = size.height - bottomInset - 8
-        let cy = bottom - CGFloat(rowFromBottom) * (tileH + gap) - tileH / 2
-        return CGPoint(x: cx, y: max(cy, 100 + tileH / 2))
-    }
-
-    private func center(of item: FloatingShortcut, index: Int, size: CGSize) -> CGPoint {
-        if let nx = item.x, let ny = item.y {
-            return CGPoint(x: nx * size.width, y: ny * size.height)
-        }
-        return defaultCenter(index: index, count: shortcuts.count, size: size)
-    }
-
-    private func clamp(_ p: CGPoint, size: CGSize) -> CGPoint {
-        let minX = tileW / 2 + 4
-        let maxX = max(minX, size.width - tileW / 2 - 4)
-        let minY = 98 + tileH / 2
-        let maxY = max(minY, size.height - tileH / 2 - 22)
-        return CGPoint(x: min(max(p.x, minX), maxX), y: min(max(p.y, minY), maxY))
-    }
-
     // MARK: - 浮块
 
     @ViewBuilder
     private func tileView(item: FloatingShortcut, index: Int, size: CGSize) -> some View {
-        let base = center(of: item, index: index, size: size)
-        let off = dragOffsets[item.id] ?? .zero
+        let total = layoutCount()
+        let base = cellCenter(index: index, count: total, size: size)
+        let tw = tileW(size.width)
+        let isDragging = draggingId == item.id
+        let pos = isDragging ? dragPoint : base
         let lit = flashing == item.id
         ZStack(alignment: .topTrailing) {
-            VStack(spacing: 2) {
+            VStack(spacing: 3) {
                 Text(item.label)
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(.system(size: 16, weight: .semibold))
                     .foregroundColor(fsText)
                     .lineLimit(1)
                     .minimumScaleFactor(0.62)
                 Text(item.title)
-                    .font(.system(size: 11))
+                    .font(.system(size: 12))
                     .foregroundColor(fsMuted)
                     .lineLimit(1)
                     .minimumScaleFactor(0.75)
             }
             .padding(.horizontal, 6)
-            .frame(width: tileW, height: tileH)
+            .frame(width: tw, height: tileH)
             .background(
-                RoundedRectangle(cornerRadius: 12)
+                RoundedRectangle(cornerRadius: 14)
                     .fill(lit ? Color(hex: 0x3A3F52) : fsTileBg.opacity(0.94))
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 12)
+                RoundedRectangle(cornerRadius: 14)
                     .stroke(lit ? fsKeyActive : Color.white.opacity(0.09), lineWidth: lit ? 1.6 : 0.8)
             )
-            .shadow(color: Color.black.opacity(0.30), radius: 6, x: 0, y: 3)
+            .shadow(color: Color.black.opacity(isDragging ? 0.45 : 0.28), radius: isDragging ? 12 : 6, x: 0, y: isDragging ? 6 : 3)
 
             if editing {
                 Button {
@@ -211,14 +227,22 @@ struct FloatingShortcutLayer: View {
                         .overlay(Circle().stroke(Color.black.opacity(0.25), lineWidth: 0.6))
                 }
                 .buttonStyle(PlainButtonStyle())
-                .offset(x: 8, y: -8)
+                .offset(x: 7, y: -7)
             }
         }
-        .frame(width: tileW, height: tileH)
+        .frame(width: tw, height: tileH)
         .contentShape(Rectangle())
-        .modifier(JiggleModifier(active: editing, phase: Double(index % 5)))
+        .modifier(JiggleModifier(active: editing && !isDragging, phase: Double(index % 5)))
+        .scaleEffect(isDragging ? 1.06 : 1)
+        .position(x: pos.x, y: pos.y)
+        .zIndex(isDragging ? 5 : (editing ? 2 : 1))
         .onTapGesture {
-            if !editing { fire(item) }
+            if editing {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                onEdit(item)
+            } else {
+                fire(item)
+            }
         }
         .simultaneousGesture(
             LongPressGesture(minimumDuration: 0.45)
@@ -227,48 +251,63 @@ struct FloatingShortcutLayer: View {
                 }
         )
         .gesture(
-            DragGesture(minimumDistance: editing ? 2 : 14)
+            DragGesture(minimumDistance: editing ? 2 : 14, coordinateSpace: .named("fsLayer"))
                 .onChanged { v in
                     guard editing else { return }
-                    dragOffsets[item.id] = v.translation
-                }
-                .onEnded { v in
-                    guard editing else { return }
-                    let target = CGPoint(x: base.x + v.translation.width, y: base.y + v.translation.height)
-                    let c = clamp(target, size: size)
-                    if let i = shortcuts.firstIndex(where: { $0.id == item.id }) {
-                        shortcuts[i].x = c.x / max(size.width, 1)
-                        shortcuts[i].y = c.y / max(size.height, 1)
+                    if draggingId == nil {
+                        draggingId = item.id
+                        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                     }
-                    dragOffsets[item.id] = .zero
+                    guard draggingId == item.id else { return }
+                    dragPoint = v.location
+                    let cur = shortcuts.firstIndex(where: { $0.id == item.id }) ?? index
+                    let ti = targetIndex(for: v.location, count: total, size: size)
+                    if ti != cur {
+                        withAnimation(.spring(response: 0.24, dampingFraction: 0.82)) {
+                            let moved = shortcuts.remove(at: cur)
+                            shortcuts.insert(moved, at: min(ti, shortcuts.count))
+                        }
+                        UISelectionFeedbackGenerator().selectionChanged()
+                    }
+                }
+                .onEnded { _ in
+                    guard editing, draggingId == item.id else { return }
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.85)) {
+                        draggingId = nil
+                    }
+                    FloatingShortcutStore.save(shortcuts)
                 }
         )
-        .position(x: base.x + off.width, y: base.y + off.height)
-        .zIndex(editing ? 2 : 1)
     }
 
     private func addTile(size: CGSize, index: Int) -> some View {
-        let base = defaultCenter(index: index, count: index + 1, size: size)
+        let total = index + 1
+        let base = cellCenter(index: index, count: total, size: size)
+        let tw = tileW(size.width)
         return Button {
             addRequested = true
         } label: {
-            VStack(spacing: 1) {
+            VStack(spacing: 2) {
                 Image(systemName: "plus")
-                    .font(.system(size: 16, weight: .semibold))
+                    .font(.system(size: 20, weight: .semibold))
                 Text("添加")
-                    .font(.system(size: 12, weight: .medium))
+                    .font(.system(size: 13, weight: .medium))
             }
             .foregroundColor(Color(hex: 0x8FB4FF))
-            .frame(width: tileW, height: tileH)
+            .frame(width: tw, height: tileH)
             .background(
-                RoundedRectangle(cornerRadius: 12)
+                RoundedRectangle(cornerRadius: 14)
+                    .fill(Color(hex: 0x1B2233, alpha: 0.35))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 14)
                     .strokeBorder(Color(hex: 0x5B8DEF, alpha: 0.92), style: StrokeStyle(lineWidth: 1.5, dash: [6, 4]))
             )
         }
         .buttonStyle(PlainButtonStyle())
         .modifier(JiggleModifier(active: editing, phase: 1.5))
         .position(x: base.x, y: base.y)
-        .zIndex(2)
+        .zIndex(1)
     }
 
     // MARK: - 编辑态顶栏 / 提示
@@ -316,7 +355,7 @@ struct FloatingShortcutLayer: View {
 
     private var hintToast: some View {
         HStack(spacing: 8) {
-            Text("长按拖动快捷键可移动位置哦")
+            Text("长按拖动快捷键可交换位置哦")
                 .font(.system(size: 14, weight: .medium))
                 .foregroundColor(Color(hex: 0x9EC2FF))
             Button {
@@ -369,14 +408,15 @@ struct FloatingShortcutLayer: View {
 
     private func delete(_ item: FloatingShortcut) {
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        dragOffsets.removeValue(forKey: item.id)
+        if draggingId == item.id { draggingId = nil }
         withAnimation(.easeInOut(duration: 0.18)) {
             shortcuts.removeAll { $0.id == item.id }
         }
+        FloatingShortcutStore.save(shortcuts)
     }
 
     private func finishEditing() {
-        dragOffsets = [:]
+        draggingId = nil
         hintWork?.cancel()
         showHint = false
         withAnimation(.easeInOut(duration: 0.16)) { editing = false }
@@ -394,7 +434,7 @@ struct FloatingShortcutLayer: View {
             nc.y = nil
             fresh.append(nc)
         }
-        dragOffsets = [:]
+        draggingId = nil
         withAnimation(.easeInOut(duration: 0.2)) { shortcuts = fresh }
         FloatingShortcutStore.save(fresh)
         showHint = true
@@ -436,12 +476,30 @@ private func fsDisplay(_ token: String) -> String {
 }
 
 struct ShortcutAddSheet: View {
+    /// 0.8.28：传入即为「编辑已有快捷键」，不传为新增
+    var editing: FloatingShortcut? = nil
     let onSave: (FloatingShortcut) -> Void
     @Environment(\.presentationMode) private var presentation
     @State private var mods: Set<String> = []
     @State private var mainKey: String?
     @State private var name: String = ""
     @State private var error: String?
+
+    init(editing: FloatingShortcut? = nil, onSave: @escaping (FloatingShortcut) -> Void) {
+        self.editing = editing
+        self.onSave = onSave
+        if let e = editing {
+            let parts = e.combo.split(separator: "+").map(String.init)
+            var m = Set<String>()
+            var mk: String? = nil
+            for p in parts {
+                if fsModOrder.contains(p) { m.insert(p) } else if mk == nil { mk = p }
+            }
+            _mods = State(initialValue: m)
+            _mainKey = State(initialValue: mk)
+            _name = State(initialValue: e.title)
+        }
+    }
 
     private var orderedMods: [String] { fsModOrder.filter { mods.contains($0) } }
     private var parts: [String] { orderedMods + (mainKey.map { [$0] } ?? []) }
@@ -480,7 +538,7 @@ struct ShortcutAddSheet: View {
 
     private var header: some View {
         HStack(spacing: 10) {
-            Text("快捷键编辑")
+            Text(editing == nil ? "快捷键编辑" : "编辑快捷键")
                 .font(.system(size: 17, weight: .semibold))
                 .foregroundColor(.white)
             Spacer(minLength: 0)
@@ -648,7 +706,7 @@ struct ShortcutAddSheet: View {
             error = "请先按下按键组合（最多 4 个键）"
             return
         }
-        let item = FloatingShortcut(id: "u-\(UUID().uuidString.prefix(8))", label: cb, title: nm, combo: cb, x: nil, y: nil)
+        let item = FloatingShortcut(id: editing?.id ?? "u-\(UUID().uuidString.prefix(8))", label: cb, title: nm, combo: cb, x: nil, y: nil)
         onSave(item)
         presentation.wrappedValue.dismiss()
     }
