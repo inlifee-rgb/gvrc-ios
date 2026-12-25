@@ -274,10 +274,12 @@ private struct DeviceRow: View {
                     InfoChip(text: "电脑", icon: "desktopcomputer")
                 }
                 Spacer(minLength: 4)
+                // 0.8.22：箭头离卡片右缘留出 14pt（原来 2pt 贴在圆角边上，看起来被裁/挤住）
                 Image(systemName: "chevron.right")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundColor(Theme.chevron)
-                    .padding(.trailing, 2)
+                    .padding(.trailing, 14)
+                    .layoutPriority(1)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .frame(height: 92)
@@ -316,10 +318,12 @@ private struct OfflineRow: View {
                     InfoChip(text: "电脑", icon: "desktopcomputer")
                 }
                 Spacer(minLength: 4)
+                // 0.8.22：同 DeviceRow，箭头右移留白，不再贴圆角
                 Image(systemName: "chevron.right")
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundColor(Theme.chevron)
-                    .padding(.trailing, 2)
+                    .padding(.trailing, 14)
+                    .layoutPriority(1)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .frame(height: 92)

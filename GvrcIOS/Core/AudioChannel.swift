@@ -4,6 +4,8 @@ import Combine
 
 /// 0.8.14：真声音通道（GVA1 48kHz/2ch/16bit 播放 + GVK1 16kHz/mono/16bit 采集）
 /// 与 Windows Host 的 AudioStreamer / MicPlayer 直接对接，删除所有「音频通道未实现」假提示。
+/// 0.8.22：修复第二次连接闪退——播放链路「先就绪再通知主机」+ feedPcm 加锁丢弃未就绪数据 +
+/// stopAll 真正停掉 AVAudioEngine 并释放音频会话，杜绝未 attach 就 scheduleBuffer / 引擎运行中被释放。
 final class AudioChannel: ObservableObject {
     @Published var speakerOn = false
     @Published var micOn = false
@@ -20,12 +22,16 @@ final class AudioChannel: ObservableObject {
     private let player = AVAudioPlayerNode()
     private let outFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48000, channels: 2, interleaved: false)!
     private let inFormat = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16000, channels: 1, interleaved: true)!
-    private let queueLock = NSLock()
+    /// 0.8.22：用递归锁保护 queued / playbackReady / playerAttached，scheduleBuffer 的回调可能同步触发
+    private let queueLock = NSRecursiveLock()
     private var queued = 0
     private let micLock = NSLock()
     private var micFrame: [UInt8] = []
     private var playerAttached = false
     private var micInstalled = false
+    /// 本机播放链路真正就绪（session active + player 已 attach/connect + engine 已 start + player 已 play）
+    private var playbackReady = false
+    private var tornDown = false
 
     init(engine: SessionEngine) {
         self.engine = engine
@@ -33,23 +39,42 @@ final class AudioChannel: ObservableObject {
     }
 
     deinit {
-        stopAll()
+        teardownLocalAudio()
     }
 
     private func applyVolume() {
-        player.volume = (speakerOn && !muted) ? volume : 0
+        queueLock.lock()
+        let v: Float = (speakerOn && !muted && playbackReady) ? volume : 0
+        if playerAttached { player.volume = v }
+        queueLock.unlock()
     }
 
     // MARK: - 被控端声音 -> 本机扬声器（GVA1）
 
     func setSpeaker(_ on: Bool) {
-        speakerOn = on
-        engine?.setAudio(on)
-        if on { startPlayback() } else { stopPlayback() }
+        if on {
+            // 0.8.22：先把本机播放链路准备好，再通知主机 Audio=true。
+            // 顺序反过来时，主机可能在我们 attach/start 之前就推来 GVA1，feedPcm 对未 attach 的 player 调
+            // scheduleBuffer 会抛 AVFoundation 异常（NSException 无法 catch → 进程直接闪退）
+            guard startPlayback() else { return }
+            speakerOn = true
+            engine?.setAudio(true)
+        } else {
+            speakerOn = false
+            engine?.setAudio(false)
+            stopPlayback()
+        }
     }
 
-    private func startPlayback() {
+    @discardableResult
+    private func startPlayback() -> Bool {
         let sess = AVAudioSession.sharedInstance()
+        var failure: String?
+        queueLock.lock()
+        if playbackReady {
+            queueLock.unlock()
+            return true
+        }
         do {
             try sess.setCategory(.playAndRecord, mode: .voiceChat,
                                  options: [.defaultToSpeaker, .allowBluetooth, .mixWithOthers])
@@ -60,21 +85,32 @@ final class AudioChannel: ObservableObject {
                 playerAttached = true
             }
             if !audioEngine.isRunning { try audioEngine.start() }
+            player.volume = muted ? 0 : volume
             player.play()
-            applyVolume()
+            playbackReady = true
         } catch {
-            message = "声音通道启动失败：\(error.localizedDescription)"
+            failure = error.localizedDescription
+        }
+        queueLock.unlock()
+        if let f = failure {
+            message = "声音通道启动失败：\(f)"
+            stopPlayback()
             speakerOn = false
             engine?.setAudio(false)
+            return false
         }
+        return true
     }
 
     private func stopPlayback() {
+        queueLock.lock()
+        playbackReady = false
         if playerAttached { player.stop() }
         // 0.8.18：AVAudioPlayerNode.stop() 不保证为每个已排队的 buffer 回调 completionHandler，
         // 不清零 queued 会导致下次开播时残留计数提前触发 120 包丢弃，声音静默
-        queueLock.lock(); queued = 0; queueLock.unlock()
-        applyVolume()
+        queued = 0
+        if playerAttached { player.volume = 0 }
+        queueLock.unlock()
     }
 
     /// 0.8.18：会话重连后 Host 新会话 AudioOn/MicOn 复位为 false，
@@ -86,7 +122,7 @@ final class AudioChannel: ObservableObject {
 
     /// GVA1 解包后的 48kHz/2ch/16bit 交错 PCM（通常 960 字节 = 5ms）。
     func feedPcm(_ pcm: [UInt8]) {
-        guard speakerOn, !muted, pcm.count >= 4 else { return }
+        guard pcm.count >= 4 else { return }
         let frames = pcm.count / 4
         guard let buf = AVAudioPCMBuffer(pcmFormat: outFormat, frameCapacity: AVAudioFrameCount(frames)) else { return }
         buf.frameLength = AVAudioFrameCount(frames)
@@ -99,12 +135,19 @@ final class AudioChannel: ObservableObject {
                 right[i] = Float(s[i * 2 + 1]) / 32768.0
             }
         }
-        // 积压超过 120 包（600ms）时丢弃新包，避免声音延迟越积越大
+        // 0.8.22：就绪判断与 scheduleBuffer 在同一把锁内完成；未就绪直接丢包。
+        // UDP 线程可能在任意时刻收到 GVA1（主机回包、重连重发），必须确保 player 已 attach 且 engine 在跑。
         queueLock.lock()
+        if tornDown || !playbackReady || !speakerOn || muted || !playerAttached {
+            queueLock.unlock()
+            return
+        }
+        // 积压超过 120 包（600ms）时丢弃新包，避免声音延迟越积越大
+        if queued >= 120 {
+            queueLock.unlock()
+            return
+        }
         queued += 1
-        let drop = queued > 120
-        queueLock.unlock()
-        if drop { return }
         player.scheduleBuffer(buf, at: nil, options: [], completionHandler: { [weak self] in
             guard let self = self else { return }
             self.queueLock.lock()
@@ -112,6 +155,7 @@ final class AudioChannel: ObservableObject {
             self.queueLock.unlock()
         })
         if !player.isPlaying { player.play() }
+        queueLock.unlock()
     }
 
     // MARK: - 本机麦克风 -> 被控端扬声器（GVK1）
@@ -143,10 +187,11 @@ final class AudioChannel: ObservableObject {
     }
 
     private func installMicTap() {
-        guard !micInstalled else { return }
+        guard !micInstalled, !tornDown else { return }
         let input = audioEngine.inputNode
         let tapFormat = input.inputFormat(forBus: 0)
-        guard let converter = AVAudioConverter(from: tapFormat, to: inFormat) else {
+        guard tapFormat.sampleRate > 0, tapFormat.channelCount > 0,
+              let converter = AVAudioConverter(from: tapFormat, to: inFormat) else {
             message = "麦克风格式转换不可用"
             micOn = false; engine?.setMic(false)
             return
@@ -194,10 +239,39 @@ final class AudioChannel: ObservableObject {
         micLock.lock(); micFrame.removeAll(); micLock.unlock()
     }
 
+    /// 退出会话时调用（可重复调用）：停采集、停播放、真正停掉 AVAudioEngine 并释放音频会话。
     func stopAll() {
         removeMicTap()
         stopPlayback()
         engine?.setAudio(false)
         engine?.setMic(false)
+        teardownLocalAudio()
+    }
+
+    /// 0.8.22：只清理本机音频资源，不回调 engine（deinit 里安全）。
+    /// 0.8.21 及以前 stopAll 只 player.stop / 摘 tap，不停 engine、不 setActive(false)：
+    /// AVAudioEngine 带着运行中的 IO 线程被释放，或者退出会话后音频会话仍占着采集/播放路由，
+    /// 下一次连接再建 engine / setCategory(.playAndRecord) 时就会和残留状态冲突。
+    private func teardownLocalAudio() {
+        queueLock.lock()
+        tornDown = true
+        playbackReady = false
+        queued = 0
+        player.stop()
+        let attached = playerAttached
+        let running = audioEngine.isRunning
+        queueLock.unlock()
+        if attached {
+            audioEngine.disconnectNodeOutput(player)
+            audioEngine.detach(player)
+        }
+        if running || attached {
+            audioEngine.stop()
+            audioEngine.reset()
+        }
+        queueLock.lock()
+        playerAttached = false
+        queueLock.unlock()
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
     }
 }

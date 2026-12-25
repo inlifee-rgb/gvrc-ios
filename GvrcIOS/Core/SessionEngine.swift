@@ -62,6 +62,7 @@ final class SessionEngine: ObservableObject {
     private var watchdogTimer: DispatchSourceTimer?
     private var statsTimer: DispatchSourceTimer?
     private var started = false
+    private var stopped = false
     private var connGen = 0
 
     init(cfg: RemoteConfig) {
@@ -106,12 +107,20 @@ final class SessionEngine: ObservableObject {
         lastKfRequest = 0
         pendingCount = 0
         lock.unlock()
-        decoder.resetForReconnect()
+        // 0.8.22：AVSampleBufferDisplayLayer 的 flush / enqueue 必须在同一串行队列上调用。
+        // 以前在调用线程（主线程 / 网络线程）直接 flush，与解码队列的 feed 并发操作图层会在退出或二次连接时崩溃。
+        decodeQueue.async { [weak self] in
+            guard let self = self, !self.isStopped else { return }
+            self.decoder.resetForReconnect()
+        }
 
         let listener = RemoteClient.Listener(
             onConnected: { [weak self] info in
                 guard let self = self, self.connGen == gen else { return }
-                self.decoder.setFallbackSize(Int(info.videoW), Int(info.videoH))
+                self.decodeQueue.async { [weak self] in
+                    guard let self = self, !self.isStopped else { return }
+                    self.decoder.setFallbackSize(Int(info.videoW), Int(info.videoH))
+                }
                 DispatchQueue.main.async {
                     guard self.connGen == gen else { return }
                     self.state = .connected
@@ -302,11 +311,19 @@ final class SessionEngine: ObservableObject {
 
         decodeQueue.async { [weak self] in
             guard let self = self else { return }
+            if self.isStopped { return }
             self.decoder.feed(au)
             self.lock.lock()
             self.pendingCount = max(0, self.pendingCount - 1)
             self.lock.unlock()
         }
+    }
+
+    private var isStopped: Bool {
+        lock.lock()
+        let s = stopped
+        lock.unlock()
+        return s
     }
 
     /// 进入（或保持）等关键帧状态；不立即请求关键帧，由看门狗统一节流请求。
@@ -385,9 +402,17 @@ final class SessionEngine: ObservableObject {
     }
 
     /// 完全释放（退出会话页时调用，可重复调用）。
+    /// 0.8.22：decoder.release() 改为排进解码串行队列执行——等在途 feed 全部跑完再 flush 图层，
+    /// 不再在主线程与 decodeQueue 并发操作 AVSampleBufferDisplayLayer；同时置 stopped 让残留 AU 一律丢弃。
     func stop() {
+        lock.lock()
+        stopped = true
+        lock.unlock()
         haltNetwork()
-        decoder.release()
+        let dec = decoder
+        decodeQueue.async {
+            dec.release()
+        }
     }
 
     static func nowMs() -> UInt64 {
