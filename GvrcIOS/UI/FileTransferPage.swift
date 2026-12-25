@@ -16,7 +16,6 @@ struct FileTransferPage: View {
     let onClose: () -> Void
 
     @State private var tab = 0            // 0=传输中 1=已接收 2=已发送 3=浏览被控端目录
-    @State private var picker: TransferPickerKind? = nil
     @State private var dirInput: String = ""
     @State private var showDirDialog = false
     @State private var dirAction: DirAction = .mkdir
@@ -62,10 +61,17 @@ struct FileTransferPage: View {
             // 三大真入口（对齐 UU 图三）
             HStack(spacing: 8) {
                 EntryButton(title: "发送照片&视频", icon: "photo.on.rectangle.angled", tint: Glass.accent) {
-                    picker = .photos
+                    // 0.8.21：直接从顶层控制器 present 系统选择器，不再塞进 SwiftUI .sheet（避免 host proxy 释放闪退）
+                    SystemPickerHost.present(kind: .photos, onPick: { items in
+                        manager.upload(sources: items)
+                        tab = 0
+                    }, onCancel: {})
                 }
                 EntryButton(title: "发送文件", icon: "doc.fill", tint: Glass.green) {
-                    picker = .files
+                    SystemPickerHost.present(kind: .files, onPick: { items in
+                        manager.upload(sources: items)
+                        tab = 0
+                    }, onCancel: {})
                 }
                 EntryButton(title: "从电脑下载", icon: "arrow.down.to.line", tint: Color(hex: 0x3B82F6)) {
                     tab = 3
@@ -130,13 +136,6 @@ struct FileTransferPage: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
-        }
-        .sheet(item: $picker) { kind in
-            FilePickerSheet(kind: kind) { items in
-                manager.upload(sources: items)
-                tab = 0
-                picker = nil
-            } onCancel: { picker = nil }
         }
         .alert("目录操作", isPresented: $showDirDialog) {
             TextField(dirAction == .mkdir ? "新文件夹名" : "新名称", text: $dirInput)
@@ -376,33 +375,59 @@ private struct TabChip: View {
 
 // MARK: - 系统相册 / 文件选择器
 
-private struct FilePickerSheet: UIViewControllerRepresentable {
-    let kind: TransferPickerKind
-    let onPick: ([UploadItem]) -> Void
-    let onCancel: () -> Void
+/// 0.8.21：系统相册 / 文件选择器改为由当前顶层 UIViewController 直接 present。
+/// 旧实现把 UIDocumentPickerViewController / PHPickerViewController 塞进 SwiftUI `.sheet` 的
+/// UIViewControllerRepresentable 里：sheet 的 hosting controller 在转场/刷新中被 SwiftUI 回收时，
+/// DocumentManager 服务会向已释放的 host proxy 发消息，抛 NSInternalInconsistencyException
+/// （"DocumentManager service tried to send a message to a deallocated host proxy"）直接闪退。
+/// 现在由本对象强持有 picker 直到 dismiss 完成，选择结果仍在后台导出到临时目录再回主线程上传。
+final class SystemPickerHost: NSObject, PHPickerViewControllerDelegate, UIDocumentPickerDelegate {
+    private var onPick: (([UploadItem]) -> Void)?
+    private var onCancel: (() -> Void)?
+    private var activePicker: UIViewController?
+    private static var current: SystemPickerHost?
 
-    func makeCoordinator() -> Coordinator { Coordinator(onPick: onPick, onCancel: onCancel) }
-
-    func makeUIViewController(context: Context) -> UIViewController {
-        if kind == .photos {
-            var cfg = PHPickerConfiguration()
-            cfg.selectionLimit = 20
-            cfg.filter = nil
-            let vc = PHPickerViewController(configuration: cfg)
-            vc.delegate = context.coordinator
-            return vc
-        } else {
-            // 0.8.16：asCopy=false + 安全作用域后台导出，避免整文件读进内存
-            let vc = UIDocumentPickerViewController(forOpeningContentTypes: [.item], asCopy: false)
-            vc.allowsMultipleSelection = true
-            vc.delegate = context.coordinator
-            return vc
+    static func present(kind: TransferPickerKind,
+                        onPick: @escaping ([UploadItem]) -> Void,
+                        onCancel: @escaping () -> Void) {
+        DispatchQueue.main.async {
+            // 已有选择器在展示时忽略重复点击，避免旧 host 被覆盖后提前释放
+            guard current == nil, let top = topViewController() else { onCancel(); return }
+            let host = SystemPickerHost()
+            host.onPick = onPick
+            host.onCancel = onCancel
+            current = host
+            let vc: UIViewController
+            if kind == .photos {
+                var cfg = PHPickerConfiguration()
+                cfg.selectionLimit = 20
+                cfg.filter = nil
+                let p = PHPickerViewController(configuration: cfg)
+                p.delegate = host
+                vc = p
+            } else {
+                // 0.8.16：asCopy=false + 安全作用域后台导出，避免整文件读进内存
+                let d = UIDocumentPickerViewController(forOpeningContentTypes: [.item], asCopy: false)
+                d.allowsMultipleSelection = true
+                d.delegate = host
+                vc = d
+            }
+            host.activePicker = vc
+            top.present(vc, animated: true)
         }
     }
 
-    func updateUIViewController(_ uiViewController: UIViewController, context: Context) {}
+    private static func topViewController() -> UIViewController? {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let windows = scenes.flatMap { $0.windows }
+        let window = windows.first(where: { $0.isKeyWindow }) ?? windows.first
+        var top = window?.rootViewController
+        while let p = top?.presentedViewController, !p.isBeingDismissed {
+            top = p
+        }
+        return top
+    }
 
-    /// 文件系统级复制到临时目录（不占内存），上传完成后由 FileTransferManager 删除。
     private static func exportToTemp(_ src: URL, name: String) -> UploadItem? {
         let dst = FileTransferManager.tempDirectory.appendingPathComponent(UUID().uuidString + "_" + name)
         do {
@@ -414,16 +439,24 @@ private struct FilePickerSheet: UIViewControllerRepresentable {
         }
     }
 
-    final class Coordinator: NSObject, PHPickerViewControllerDelegate, UIDocumentPickerDelegate {
-        let onPick: ([UploadItem]) -> Void
-        let onCancel: () -> Void
-        init(onPick: @escaping ([UploadItem]) -> Void, onCancel: @escaping () -> Void) {
-            self.onPick = onPick; self.onCancel = onCancel
-        }
+    private func finish() {
+        activePicker = nil
+        onPick = nil
+        onCancel = nil
+        if SystemPickerHost.current === self { SystemPickerHost.current = nil }
+    }
 
-        func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
-            picker.dismiss(animated: true)
-            guard !results.isEmpty else { onCancel(); return }
+    // MARK: - PHPickerViewControllerDelegate
+
+    func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+        picker.dismiss(animated: true) { [weak self] in
+            guard let self = self else { return }
+            guard !results.isEmpty else {
+                let cb = self.onCancel
+                self.finish()
+                cb?()
+                return
+            }
             let group = DispatchGroup()
             let lock = NSLock()
             var out: [UploadItem] = []
@@ -437,35 +470,54 @@ private struct FilePickerSheet: UIViewControllerRepresentable {
                     if let u = url {
                         let ext = type == UTType.movie.identifier ? "mov" : (type == UTType.image.identifier ? "jpg" : "bin")
                         let name = "照片或视频_\(i + 1).\(ext)"
-                        if let item = FilePickerSheet.exportToTemp(u, name: name) {
+                        if let item = SystemPickerHost.exportToTemp(u, name: name) {
                             lock.lock(); out.append(item); lock.unlock()
                         }
                     }
                     group.leave()
                 }
             }
-            group.notify(queue: .main) { self.onPick(out) }
+            group.notify(queue: .main) { [weak self] in
+                guard let self = self else { return }
+                let cb = self.onPick
+                let items = out
+                self.finish()
+                cb?(items)
+            }
         }
+    }
 
-        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-            controller.dismiss(animated: true)
+    // MARK: - UIDocumentPickerDelegate
+
+    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        controller.dismiss(animated: true) { [weak self] in
+            guard let self = self else { return }
             DispatchQueue.global(qos: .utility).async {
                 var out: [UploadItem] = []
                 for u in urls {
                     let scoped = u.startAccessingSecurityScopedResource()
-                    if let item = FilePickerSheet.exportToTemp(u, name: u.lastPathComponent) {
+                    if let item = SystemPickerHost.exportToTemp(u, name: u.lastPathComponent) {
                         out.append(item)
                     }
                     if scoped { u.stopAccessingSecurityScopedResource() }
                 }
-                DispatchQueue.main.async { self.onPick(out) }
+                DispatchQueue.main.async { [weak self] in
+                    guard let self = self else { return }
+                    let picked = self.onPick
+                    let cancelled = self.onCancel
+                    let items = out
+                    self.finish()
+                    if items.isEmpty { cancelled?() } else { picked?(items) }
+                }
             }
         }
+    }
 
-        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
-            controller.dismiss(animated: true)
-            onCancel()
-        }
+    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
+        let cb = onCancel
+        finish()
+        controller.dismiss(animated: true)
+        cb?()
     }
 }
 
