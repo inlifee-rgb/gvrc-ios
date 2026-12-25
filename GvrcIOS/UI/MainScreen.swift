@@ -91,7 +91,10 @@ struct RootView: View {
         .fullScreenCover(item: $model.session) { req in
             SessionScreen(req: req, model: model) {
                 model.session = nil
-                model.refreshPreviews(forceRemote: true)
+                // 0.8.24：预览刷新推到下一轮主循环，别卡住退出动画
+                DispatchQueue.main.async {
+                    model.refreshPreviews(forceRemote: true)
+                }
             }
         }
     }

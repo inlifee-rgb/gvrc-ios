@@ -24,6 +24,9 @@ final class AudioChannel: ObservableObject {
     private let inFormat = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16000, channels: 1, interleaved: true)!
     /// 0.8.22：用递归锁保护 queued / playbackReady / playerAttached，scheduleBuffer 的回调可能同步触发
     private let queueLock = NSRecursiveLock()
+    /// 0.8.24：音频资源释放串行队列（不在主线程停 AVAudioEngine）
+    private let teardownQueue = DispatchQueue(label: "gvrc.audio.teardown", qos: .userInitiated)
+    private var teardownScheduled = false
     private var queued = 0
     private let micLock = NSLock()
     private var micFrame: [UInt8] = []
@@ -39,7 +42,18 @@ final class AudioChannel: ObservableObject {
     }
 
     deinit {
-        teardownLocalAudio()
+        // 0.8.24：资源释放已在 stopAll 的后台队列里做过；deinit 不再在主线程同步停引擎，避免死锁/卡死。
+        queueLock.lock()
+        tornDown = true
+        playbackReady = false
+        let done = teardownScheduled
+        queueLock.unlock()
+        if !done {
+            if micInstalled {
+                audioEngine.inputNode.removeTap(onBus: 0)
+                micInstalled = false
+            }
+        }
     }
 
     private func applyVolume() {
@@ -239,19 +253,42 @@ final class AudioChannel: ObservableObject {
         micLock.lock(); micFrame.removeAll(); micLock.unlock()
     }
 
-    /// 退出会话时调用（可重复调用）：停采集、停播放、真正停掉 AVAudioEngine 并释放音频会话。
+    /// 0.8.24：退出会话时调用（可重复调用）。只在本线程同步改状态，真正的 engine.stop / setActive(false)
+    /// 放到后台串行队列执行——之前在 SwiftUI onDisappear 主线程同步停 AVAudioEngine，
+    /// 若音频 IO 线程正卡在写包/锁上会把主线程一起卡死（点返回后整个界面冻住）。
     func stopAll() {
-        removeMicTap()
-        stopPlayback()
         engine?.setAudio(false)
         engine?.setMic(false)
-        teardownLocalAudio()
+        queueLock.lock()
+        let first = !teardownScheduled
+        teardownScheduled = true
+        tornDown = true
+        playbackReady = false
+        queued = 0
+        queueLock.unlock()
+        guard first else { return }
+        teardownQueue.async { [self] in
+            removeMicTap()
+            queueLock.lock()
+            queued = 0
+            if playerAttached { player.stop(); player.volume = 0 }
+            let attached = playerAttached
+            let running = audioEngine.isRunning
+            playerAttached = false
+            queueLock.unlock()
+            if attached {
+                audioEngine.disconnectNodeOutput(player)
+                audioEngine.detach(player)
+            }
+            if running || attached {
+                audioEngine.stop()
+                audioEngine.reset()
+            }
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        }
     }
 
     /// 0.8.22：只清理本机音频资源，不回调 engine（deinit 里安全）。
-    /// 0.8.21 及以前 stopAll 只 player.stop / 摘 tap，不停 engine、不 setActive(false)：
-    /// AVAudioEngine 带着运行中的 IO 线程被释放，或者退出会话后音频会话仍占着采集/播放路由，
-    /// 下一次连接再建 engine / setCategory(.playAndRecord) 时就会和残留状态冲突。
     private func teardownLocalAudio() {
         queueLock.lock()
         tornDown = true

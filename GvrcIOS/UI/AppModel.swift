@@ -52,6 +52,8 @@ final class AppModel: ObservableObject {
     @Published var connecting = false
     @Published var favorites: [FavoriteDevice] = []
     @Published var recent: [RecentDevice] = []
+    /// 0.8.24：设备重命名（本机显示名），key = 设备 ID / IP 端点。
+    @Published var aliases: [String: String] = [:]
     @Published var quality = "smooth"
     @Published var toast: String?
     @Published var session: SessionRequest?
@@ -71,6 +73,7 @@ final class AppModel: ObservableObject {
     init() {
         favorites = Prefs.loadFavorites()
         recent = Prefs.loadRecent()
+        aliases = Prefs.loadAliases()
         quality = Prefs.loadQuality()
         for rec in recent {
             if let img = PreviewStore.shared.wallpaper(rec.deviceId) {
@@ -89,6 +92,48 @@ final class AppModel: ObservableObject {
         }
         toastWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.6, execute: work)
+    }
+
+    // MARK: - 设备重命名（0.8.24）
+
+    /// 取设备显示名：优先用户改过的名字，否则用默认名。
+    func aliasName(keys: [String], fallback: String) -> String {
+        if let a = Prefs.alias(keys: keys, in: aliases), !a.isEmpty { return a }
+        return fallback
+    }
+
+    func renameDevice(keys: [String], fallback: String) {
+        let cur = aliasName(keys: keys, fallback: fallback)
+        let defName = fallback.isEmpty ? "未命名设备" : fallback
+        inputDialog = InputDialogState(
+            title: "重命名设备",
+            subtitle: "只改手机里显示的名字，不影响电脑本身；留空恢复默认名称「\(defName)」。",
+            fields: [
+                DlgField(key: "name", label: "设备名称", placeholder: defName, initial: cur == defName ? "" : cur)
+            ],
+            confirmText: "保存"
+        ) { [weak self] vals in
+            guard let self = self else { return nil }
+            let name = (vals["name"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if name.count > 24 { return "设备名称最多 24 个字" }
+            Prefs.setAlias(name, keys: keys)
+            self.aliases = Prefs.loadAliases()
+            let finalName = name.isEmpty ? defName : name
+            var favChanged = false
+            for i in self.favorites.indices where keys.contains(self.favorites[i].deviceId) {
+                self.favorites[i].name = finalName; favChanged = true
+            }
+            if favChanged { Prefs.saveFavorites(self.favorites) }
+            for i in self.recent.indices where keys.contains(self.recent[i].deviceId) {
+                self.recent[i].name = finalName
+            }
+            Prefs.saveRecent(self.recent)
+            if let d = self.detail, keys.contains(d.deviceId) || (d.ip != nil && keys.contains(d.ip!)) {
+                self.detail = d.renamed(finalName)
+            }
+            self.showToast(name.isEmpty ? "已恢复默认名称「\(defName)」" : "已重命名为「\(name)」")
+            return nil
+        }
     }
 
     // MARK: - 扫描
@@ -271,7 +316,8 @@ final class AppModel: ObservableObject {
         }
         let (ip, port) = parseEndpoint(target)
         if let ip = ip {
-            startSession(host: ip, port: port, mediaPort: Limits.defaultMediaPort, name: ip, idForRecent: target, code: pwd)
+            startSession(host: ip, port: port, mediaPort: Limits.defaultMediaPort,
+                         name: aliasName(keys: [target, ip], fallback: ip), idForRecent: target, code: pwd)
             return
         }
         let id = DeviceIds.normalize(target)
@@ -284,7 +330,7 @@ final class AppModel: ObservableObject {
                 host: d.address,
                 port: d.announce.controlPort,
                 mediaPort: d.announce.mediaPort,
-                name: d.announce.name,
+                name: aliasName(keys: [id, d.address], fallback: d.announce.name.isEmpty ? id : d.announce.name),
                 idForRecent: id,
                 code: pwd
             )
@@ -304,7 +350,7 @@ final class AppModel: ObservableObject {
                         host: found.address,
                         port: found.announce.controlPort,
                         mediaPort: found.announce.mediaPort,
-                        name: found.announce.name,
+                        name: self.aliasName(keys: [id, found.address], fallback: found.announce.name.isEmpty ? id : found.announce.name),
                         idForRecent: id,
                         code: pwd
                     )

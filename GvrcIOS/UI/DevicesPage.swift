@@ -22,6 +22,8 @@ private func formatRecentTime(_ unix: Int64) -> String {
 struct DeviceTarget: Identifiable {
     let deviceId: String
     let name: String
+    /// 0.8.24：设备默认名（未重命名时显示的名字），重命名留空时恢复用。
+    var rawName: String = ""
     let ip: String?
     let controlPort: UInt16
     let mediaPort: UInt16
@@ -32,10 +34,20 @@ struct DeviceTarget: Identifiable {
 
     var id: String { deviceId + "|" + (ip ?? "") + "|" + (online ? "1" : "0") }
 
+    /// 重命名后生成新的目标快照（保留其它字段）。
+    func renamed(_ n: String) -> DeviceTarget {
+        DeviceTarget(deviceId: deviceId, name: n, rawName: rawName, ip: ip,
+                     controlPort: controlPort, mediaPort: mediaPort, version: version,
+                     busy: busy, online: online, discovered: discovered)
+    }
+
     static func fromOnline(_ d: DiscoveredDevice) -> DeviceTarget {
-        DeviceTarget(
+        let raw = d.announce.name.isEmpty ? "未命名设备" : d.announce.name
+        let shown = Prefs.alias(keys: [d.announce.deviceId, d.address]) ?? raw
+        return DeviceTarget(
             deviceId: d.announce.deviceId,
-            name: d.announce.name.isEmpty ? "未命名设备" : d.announce.name,
+            name: shown,
+            rawName: raw,
             ip: d.address,
             controlPort: d.announce.controlPort,
             mediaPort: d.announce.mediaPort,
@@ -59,9 +71,12 @@ struct DeviceTarget: Identifiable {
                 port = p
             }
         }
+        let rawOff = r.name.isEmpty ? r.deviceId : r.name
+        let shownOff = Prefs.alias(keys: [r.deviceId]) ?? rawOff
         return DeviceTarget(
             deviceId: r.deviceId,
-            name: r.name.isEmpty ? r.deviceId : r.name,
+            name: shownOff,
+            rawName: rawOff,
             ip: ip,
             controlPort: port,
             mediaPort: Limits.defaultMediaPort,
@@ -179,11 +194,21 @@ struct DevicesPage: View {
                     }
                     if onlineOpen {
                         ForEach(model.devices) { dev in
+                            let raw = dev.announce.name.isEmpty ? "未命名设备" : dev.announce.name
+                            let shown = model.aliasName(keys: [dev.announce.deviceId, dev.address], fallback: raw)
                             DeviceRow(
                                 device: dev,
-                                preview: model.previews[dev.announce.deviceId]
+                                preview: model.previews[dev.announce.deviceId],
+                                displayName: shown
                             ) {
                                 model.openDevice(dev)
+                            }
+                            .contextMenu {
+                                Button {
+                                    model.renameDevice(keys: [dev.announce.deviceId, dev.address], fallback: raw)
+                                } label: {
+                                    Label("重命名设备", systemImage: "pencil")
+                                }
                             }
                             Spacer().frame(height: 10)
                         }
@@ -197,8 +222,17 @@ struct DevicesPage: View {
                     }
                     if offlineOpen {
                         ForEach(offline) { rec in
-                            OfflineRow(rec: rec, preview: model.previews[rec.deviceId]) {
+                            let raw = rec.name.isEmpty ? rec.deviceId : rec.name
+                            let shown = model.aliasName(keys: [rec.deviceId], fallback: raw)
+                            OfflineRow(rec: rec, preview: model.previews[rec.deviceId], displayName: shown) {
                                 model.openRecent(rec)
+                            }
+                            .contextMenu {
+                                Button {
+                                    model.renameDevice(keys: [rec.deviceId], fallback: raw)
+                                } label: {
+                                    Label("重命名设备", systemImage: "pencil")
+                                }
                             }
                             Spacer().frame(height: 10)
                         }
@@ -232,6 +266,8 @@ struct DevicesPage: View {
 private struct DeviceRow: View {
     let device: DiscoveredDevice
     var preview: UIImage? = nil
+    /// 0.8.24：显示名（可能是用户重命名后的名字）
+    var displayName: String = ""
     let onTap: () -> Void
 
     var body: some View {
@@ -267,7 +303,7 @@ private struct DeviceRow: View {
                 .frame(width: 148, height: 92)
 
                 VStack(alignment: .leading, spacing: 7) {
-                    Text(device.announce.name.isEmpty ? "未命名设备" : device.announce.name)
+                    Text(!displayName.isEmpty ? displayName : (device.announce.name.isEmpty ? "未命名设备" : device.announce.name))
                         .font(.system(size: 16, weight: .semibold))
                         .foregroundColor(Theme.ink)
                         .lineLimit(1)
@@ -293,6 +329,8 @@ private struct DeviceRow: View {
 private struct OfflineRow: View {
     let rec: RecentDevice
     var preview: UIImage? = nil
+    /// 0.8.24：显示名（可能是用户重命名后的名字）
+    var displayName: String = ""
     let onTap: () -> Void
 
     var body: some View {
@@ -311,7 +349,7 @@ private struct OfflineRow: View {
                 }
 
                 VStack(alignment: .leading, spacing: 7) {
-                    Text(rec.name.isEmpty ? rec.deviceId : rec.name)
+                    Text(!displayName.isEmpty ? displayName : (rec.name.isEmpty ? rec.deviceId : rec.name))
                         .font(.system(size: 16, weight: .semibold))
                         .foregroundColor(Theme.ink)
                         .lineLimit(1)
@@ -418,6 +456,15 @@ struct DeviceDetailPage: View {
                     HStack(spacing: 0) {
                         DetailAction(icon: "folder", title: "文件传输") {
                             model.enterDesktop(target: target, initialPanel: "files")
+                        }
+                        Rectangle()
+                            .fill(Theme.border)
+                            .frame(width: 1, height: 30)
+                        // 0.8.24：重命名设备（本机显示名）
+                        DetailAction(icon: "pencil", title: "重命名") {
+                            var keys = [target.deviceId]
+                            if let ip = target.ip, !ip.isEmpty { keys.append(ip) }
+                            model.renameDevice(keys: keys, fallback: target.rawName.isEmpty ? target.name : target.rawName)
                         }
                         Rectangle()
                             .fill(Theme.border)

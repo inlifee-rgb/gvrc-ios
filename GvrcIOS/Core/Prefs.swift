@@ -153,6 +153,31 @@ enum Prefs {
         for k in keys where !k.isEmpty { map.removeValue(forKey: k) }
         UserDefaults.standard.set(map, forKey: kSavedCodes)
     }
+
+    // MARK: - 设备重命名（0.8.24）
+    // 手机端给电脑起的显示名（只改本机显示，不改被控电脑本身）。key = 9 位设备 ID / IP 端点原文。
+    private static let kAliases = "gvrc.aliases"
+
+    static func loadAliases() -> [String: String] {
+        (UserDefaults.standard.dictionary(forKey: kAliases) as? [String: String]) ?? [:]
+    }
+
+    static func alias(keys: [String], in map: [String: String]? = nil) -> String? {
+        let m = map ?? loadAliases()
+        for k in keys where !k.isEmpty {
+            if let v = m[k], !v.isEmpty { return v }
+        }
+        return nil
+    }
+
+    static func setAlias(_ name: String, keys: [String]) {
+        var m = loadAliases()
+        let n = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        for k in keys where !k.isEmpty {
+            if n.isEmpty { m.removeValue(forKey: k) } else { m[k] = n }
+        }
+        UserDefaults.standard.set(m, forKey: kAliases)
+    }
 }
 
 /// 会话内设置（操作 / 更多 / 工具 / 安全 / 外设 / 屏幕 / 画质各页），UserDefaults 持久化。

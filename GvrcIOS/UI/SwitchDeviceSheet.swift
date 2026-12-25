@@ -66,9 +66,12 @@ enum SwitchCandidateBuilder {
             let rawName = (nameOverride?.isEmpty == false ? nameOverride! : d.announce.name)
             let key = keyOverride ?? id
             let cur = (DeviceIds.normalize(id) == curId) || matchesCurrent(host: d.address, port: d.announce.controlPort, key: key)
+            // 0.8.24：优先用用户重命名的显示名
+            let baseName = rawName.isEmpty ? id : rawName
+            let shownName = Prefs.alias(keys: [id, key, d.address]) ?? baseName
             return SwitchCandidate(
                 id: "on:" + id + "|" + d.address + ":" + String(d.announce.controlPort),
-                name: rawName.isEmpty ? id : rawName,
+                name: shownName,
                 detail: d.address,
                 online: true,
                 busy: d.announce.busy,
@@ -103,7 +106,7 @@ enum SwitchCandidateBuilder {
                 }
                 favoritesOut.append(SwitchCandidate(
                     id: "fav:" + raw,
-                    name: fav.name.isEmpty ? raw : fav.name,
+                    name: Prefs.alias(keys: [raw, host ?? ""]) ?? (fav.name.isEmpty ? raw : fav.name),
                     detail: host ?? raw,
                     online: false,
                     busy: false,
@@ -148,7 +151,7 @@ enum SwitchCandidateBuilder {
                 }
                 recentsOut.append(SwitchCandidate(
                     id: "rec:" + raw,
-                    name: r.name.isEmpty ? raw : r.name,
+                    name: Prefs.alias(keys: [raw, host ?? ""]) ?? (r.name.isEmpty ? raw : r.name),
                     detail: host ?? raw,
                     online: false,
                     busy: false,

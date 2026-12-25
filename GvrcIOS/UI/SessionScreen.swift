@@ -37,6 +37,8 @@ struct SessionScreen: View {
     @State private var showSwitch = false
     @State private var backTarget: SessionSwitchTarget?
     @State private var pendingSwitchToast: String?
+    /// 0.8.24：退出防重入
+    @State private var exiting = false
 
     init(req: SessionRequest, model: AppModel, onExit: @escaping () -> Void) {
         self.req = req
@@ -430,8 +432,9 @@ struct SessionScreen: View {
             UIApplication.shared.isIdleTimerDisabled = false
             setKeyboardWindowStyle(.unspecified)
             hideKeyboard()
-            audio.stopAll()
+            // 0.8.24：先停网络，再释放音频（stopAll 已改为后台队列停 AVAudioEngine，不再卡主线程）
             engine.stop()
+            audio.stopAll()
         }
         .onChange(of: engine.state) { newState in
             if newState == .connected {
@@ -705,9 +708,12 @@ struct SessionScreen: View {
     }
 
     private func exitSession() {
+        if exiting { return }
+        exiting = true
         transfer.close()
         hideKeyboard()
-        onExit()
+        // 0.8.24：让当前这次点按事件先结束再收起 fullScreenCover，避免在按钮响应中同步拆控制器卡住
+        DispatchQueue.main.async { onExit() }
     }
 }
 
