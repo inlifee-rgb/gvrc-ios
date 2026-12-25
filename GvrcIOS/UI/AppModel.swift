@@ -333,7 +333,7 @@ final class AppModel: ObservableObject {
         let (ip, port) = parseEndpoint(target)
         if let ip = ip {
             // 0.8.26：如果这台 IP 正是已发现的设备，直接用 9 位设备 ID 记账，不再生成一条 IP 版历史记录
-            if let d = devices.first(where: { $0.address == ip && (port == Limits.defaultControlPort || port == d.announce.controlPort) }) {
+            if let d = devices.first(where: { $0.address == ip && (port == Limits.defaultControlPort || port == $0.announce.controlPort) }) {
                 let did = d.announce.deviceId
                 startSession(
                     host: d.address,
