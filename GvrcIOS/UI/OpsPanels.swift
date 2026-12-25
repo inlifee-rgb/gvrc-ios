@@ -35,6 +35,9 @@ enum Glass {
 final class OpsState: ObservableObject {
     let engine: SessionEngine
     var onExit: () -> Void = {}
+    /// 0.8.23：切电脑面板（副入口，操作面板顶部「切换电脑」行触发）
+    var onSwitchDevice: () -> Void = {}
+    @Published var currentDeviceName: String = ""
     var onRotate: () -> Void = {}
     var onPip: () -> Void = {}
     var onPickFile: () -> Void = {}
@@ -548,6 +551,41 @@ struct OpsMainPage: View {
 
             ScrollView {
                 VStack(spacing: 0) {
+                    // 0.8.23：切换电脑（副入口：顶部设备名/工具栏隐藏时从这里进）
+                    Button(action: { ops.onSwitchDevice() }) {
+                        HStack(spacing: 11) {
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 9)
+                                    .fill(Glass.accentSoft)
+                                    .frame(width: 32, height: 32)
+                                Image(systemName: "desktopcomputer")
+                                    .font(.system(size: 15, weight: .medium))
+                                    .foregroundColor(Glass.accent)
+                            }
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("切换电脑")
+                                    .font(.system(size: 15, weight: .medium))
+                                    .foregroundColor(Glass.ink)
+                                Text("当前：\(ops.currentDeviceName)")
+                                    .font(.system(size: 11))
+                                    .foregroundColor(Glass.muted)
+                                    .lineLimit(1)
+                            }
+                            Spacer(minLength: 4)
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundColor(Glass.chevron)
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .background(Glass.card)
+                        .cornerRadius(14)
+                        .padding(.horizontal, 14)
+                        .padding(.top, 10)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(PlainButtonStyle())
+
                     // 隐私安全状态条
                     let issues = ops.privacyIssues()
                     Button(action: { ops.open("security") }) {

@@ -29,6 +29,8 @@ final class SessionEngine: ObservableObject {
     @Published var failReason: String?
     /// 0.8.3：切后台回来 / 断线重连时置 true，界面显示「正在重新加载…」。
     @Published var reloading = false
+    /// 0.8.23：会话内「切电脑」目标设备名；连接中显示「正在切换到 xxx…」，连上或失败后清空。
+    @Published var switchingTo: String?
     @Published var stats = SessionStats()
     @Published var videoW = 0
     @Published var videoH = 0
@@ -91,6 +93,19 @@ final class SessionEngine: ObservableObject {
             cfg.password = p
         }
         reloading = true
+        switchingTo = nil
+        failReason = nil
+        state = .connecting
+        openConnection()
+    }
+
+    /// 0.8.23：会话内直接切到另一台电脑——不退出会话、不释放解码器/音频，
+    /// 只重建网络连接（同 reconnect），换成新的目标主机配置（host/port/mediaPort/password）。
+    func switchHost(to newCfg: RemoteConfig, name: String) {
+        guard started else { return }
+        cfg = newCfg
+        switchingTo = name
+        reloading = false
         failReason = nil
         state = .connecting
         openConnection()
@@ -125,6 +140,7 @@ final class SessionEngine: ObservableObject {
                     guard self.connGen == gen else { return }
                     self.state = .connected
                     self.reloading = false
+                    self.switchingTo = nil
                     self.failReason = nil
                 }
             },
@@ -141,6 +157,7 @@ final class SessionEngine: ObservableObject {
                     guard self.connGen == gen else { return }
                     self.state = .failed
                     self.reloading = false
+                    self.switchingTo = nil
                     self.failReason = reason
                 }
             },
@@ -192,6 +209,7 @@ final class SessionEngine: ObservableObject {
                     if self.state != .failed {
                         self.state = .failed
                         self.reloading = false
+                        self.switchingTo = nil
                         self.failReason = msg
                     }
                 }

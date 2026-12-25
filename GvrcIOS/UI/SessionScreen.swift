@@ -3,8 +3,16 @@ import UIKit
 import AVKit
 import UniformTypeIdentifiers
 
+/// 0.8.23：会话切换前的设备快照（失败后可「切回」）。
+private struct SessionSwitchTarget {
+    let cfg: RemoteConfig
+    let name: String
+    let deviceId: String
+}
+
 struct SessionScreen: View {
     let req: SessionRequest
+    @ObservedObject var model: AppModel
     let onExit: () -> Void
 
     @StateObject private var engine: SessionEngine
@@ -23,15 +31,24 @@ struct SessionScreen: View {
     @State private var kbTab = 0      // 0 输入法(inputAccessoryView 页签条) / 1 快捷键 / 2 电脑键盘
     @State private var uiTimer: Timer?
     @StateObject private var pip = PipController()
+    // 0.8.23：切电脑
+    @State private var curName: String
+    @State private var curDeviceId: String
+    @State private var showSwitch = false
+    @State private var backTarget: SessionSwitchTarget?
+    @State private var pendingSwitchToast: String?
 
-    init(req: SessionRequest, onExit: @escaping () -> Void) {
+    init(req: SessionRequest, model: AppModel, onExit: @escaping () -> Void) {
         self.req = req
+        _model = ObservedObject(wrappedValue: model)
         self.onExit = onExit
         let e = SessionEngine(cfg: req.cfg)
         _engine = StateObject(wrappedValue: e)
         _ops = StateObject(wrappedValue: OpsState(engine: e))
         _transfer = StateObject(wrappedValue: FileTransferManager(engine: e))
         _audio = StateObject(wrappedValue: AudioChannel(engine: e))
+        _curName = State(initialValue: req.displayName)
+        _curDeviceId = State(initialValue: req.deviceId)
     }
 
     var body: some View {
@@ -140,10 +157,29 @@ struct SessionScreen: View {
                         VStack(alignment: .leading, spacing: 4) {
                             HStack(spacing: 6) {
                                 statePill
-                                Text(req.displayName)
-                                    .font(.system(size: 15, weight: .semibold))
-                                    .foregroundColor(.white)
-                                    .lineLimit(1)
+                                // 0.8.23：设备名 ▾ 变成按钮 → 弹出「切换电脑」面板
+                                Button {
+                                    guard engine.switchingTo == nil else { return }
+                                    ops.lastActivityAt = Date()
+                                    ops.panel = ""
+                                    showKbPanel = false
+                                    hideKeyboard()
+                                    showSwitch = true
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Text(curName)
+                                            .font(.system(size: 15, weight: .semibold))
+                                            .foregroundColor(.white)
+                                            .lineLimit(1)
+                                        Image(systemName: "chevron.down")
+                                            .font(.system(size: 10, weight: .bold))
+                                            .foregroundColor(Color.white.opacity(0.85))
+                                    }
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 10)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(PlainButtonStyle())
                                 if ops.viewOnly {
                                     Text("仅观看")
                                         .font(.system(size: 10, weight: .semibold))
@@ -175,26 +211,34 @@ struct SessionScreen: View {
                 }
             }
 
-            // 连接中 / 重新加载浮层
+            // 连接中 / 重新加载 / 切电脑浮层
             if engine.state == .connecting {
                 VStack(spacing: 14) {
                     ProgressView()
                         .progressViewStyle(CircularProgressViewStyle(tint: .white))
                         .scaleEffect(1.2)
-                    Text(engine.reloading ? "正在重新加载…" : "正在连接…")
+                    Text(connectingLabel)
                         .font(.system(size: 14))
                         .foregroundColor(.white)
                 }
+                .padding(.horizontal, 18)
+                .padding(.vertical, 14)
+                .background(engine.switchingTo != nil ? Color(hex: 0x000000, alpha: 0.66) : Color.clear)
+                .cornerRadius(14)
             }
 
             // 失败/断开浮层
             if engine.state == .failed {
                 let authFailed = (engine.failReason ?? "").contains("鉴权失败")
+                let failedTitle: String = {
+                    if backTarget != nil { return "切换到 \(curName) 失败" }
+                    return everConnected ? "连接已断开" : "连接失败"
+                }()
                 VStack(spacing: 0) {
                     Image(systemName: "exclamationmark.triangle")
                         .font(.system(size: 40))
                         .foregroundColor(Color(hex: 0xFF6B6B))
-                    Text(everConnected ? "连接已断开" : "连接失败")
+                    Text(failedTitle)
                         .font(.system(size: 18, weight: .semibold))
                         .foregroundColor(.white)
                         .padding(.top, 10)
@@ -225,11 +269,19 @@ struct SessionScreen: View {
                         .buttonStyle(PrimaryButtonStyle(height: 42, fillWidth: false))
                         .padding(.top, 14)
                     } else {
-                        Button("重新连接") {
+                        Button("重试") {
                             engine.reconnect()
                         }
                         .buttonStyle(PrimaryButtonStyle(height: 42, fillWidth: false))
                         .padding(.top, 20)
+                    }
+                    if let b = backTarget {
+                        Button("切回 \(b.name)") {
+                            switchBack()
+                        }
+                        .buttonStyle(OutlineButtonStyle(height: 42))
+                        .frame(width: 200)
+                        .padding(.top, 10)
                     }
                     Button("返回首页") {
                         exitSession()
@@ -329,6 +381,28 @@ struct SessionScreen: View {
                 }
             }
 
+            // 0.8.23：切换电脑面板（底部浮层；点上半屏空白处关闭）
+            if showSwitch && engine.state != .connecting {
+                ZStack(alignment: .bottom) {
+                    Color.black.opacity(0.3)
+                        .ignoresSafeArea()
+                        .contentShape(Rectangle())
+                        .onTapGesture { showSwitch = false }
+                    SwitchDeviceSheet(
+                        model: model,
+                        transfer: transfer,
+                        cfg: engine.cfg,
+                        currentDeviceId: curDeviceId,
+                        currentName: curName,
+                        onPick: { host, port, mediaPort, name, deviceKey, code in
+                            showSwitch = false
+                            performSwitch(host: host, port: port, mediaPort: mediaPort, name: name, deviceKey: deviceKey, code: code)
+                        },
+                        onClose: { showSwitch = false }
+                    )
+                }
+            }
+
             // 提示条（画质切换 / 剪贴板同步 / 文件进度）—— 最上层
             if let n = ops.notice {
                 VStack(spacing: 0) {
@@ -349,6 +423,7 @@ struct SessionScreen: View {
         .statusBar(hidden: true)
         .ignoresSafeArea(.keyboard, edges: .bottom)
         .onAppear { setup() }
+        .onChange(of: curName) { ops.currentDeviceName = $0 }
         .onDisappear {
             uiTimer?.invalidate()
             uiTimer = nil
@@ -362,8 +437,13 @@ struct SessionScreen: View {
             if newState == .connected {
                 everConnected = true
                 retryCode = ""
-                // 0.8.3：连接成功后记住验证码，下次直接进入会话
-                Prefs.saveCode(engine.cfg.password, keys: [req.deviceId, req.cfg.host])
+                // 0.8.3：连接成功后记住验证码，下次直接进入会话（0.8.23：按当前设备 key 保存，切电脑后跟着换）
+                Prefs.saveCode(engine.cfg.password, keys: [curDeviceId, engine.cfg.host])
+                if let switched = pendingSwitchToast {
+                    pendingSwitchToast = nil
+                    backTarget = nil
+                    ops.toast("已切换到 \(switched)")
+                }
                 syncHostConfig()
                 // 0.8.14：连上即自动打开被控端声音（对齐 UU）；麦克风按上次设置恢复（需权限）
                 if !audio.speakerOn {
@@ -382,7 +462,7 @@ struct SessionScreen: View {
             } else if newState == .failed {
                 // 验证码已失效（被控端改了长期验证码）：清掉旧记录，提示重新输入
                 if (engine.failReason ?? "").contains("鉴权失败") {
-                    Prefs.clearCode(keys: [req.deviceId, req.cfg.host])
+                    Prefs.clearCode(keys: [curDeviceId, engine.cfg.host])
                 }
             }
         }
@@ -455,10 +535,16 @@ struct SessionScreen: View {
 
     // MARK: - 状态与动作
 
+    private var connectingLabel: String {
+        if let name = engine.switchingTo { return "正在切换到 \(name)…" }
+        return engine.reloading ? "正在重新加载…" : "正在连接…"
+    }
+
     private var statusLine: String {
         switch engine.state {
         case .connecting:
-            return engine.reloading ? "正在重新加载会话…" : "正在连接 \(req.cfg.host):\(req.cfg.port) …"
+            if let name = engine.switchingTo { return "正在切换到 \(name)…" }
+            return engine.reloading ? "正在重新加载会话…" : "正在连接 \(engine.cfg.host):\(engine.cfg.port) …"
         case .failed:
             return everConnected ? "已断开" : "连接失败"
         case .connected:
@@ -479,6 +565,13 @@ struct SessionScreen: View {
     private func setup() {
         UIApplication.shared.isIdleTimerDisabled = true
         ops.onExit = { exitSession() }
+        ops.onSwitchDevice = {
+            ops.panel = ""
+            showKbPanel = false
+            hideKeyboard()
+            showSwitch = true
+        }
+        ops.currentDeviceName = curName
         ops.onRotate = { rotateScreen() }
         ops.onPip = { enterPip() }
         ops.onPickFile = { ops.panel = "files" }
@@ -574,6 +667,41 @@ struct SessionScreen: View {
             // 同步开关关闭时不写入本机剪贴板，提示也如实说明未同步
             ops.toast("被控端复制了新内容（同步剪贴板已关闭）：" + preview)
         }
+    }
+
+    // MARK: - 0.8.23 切电脑
+
+    /// 会话内直接切换到另一台电脑：保留解码器/音频/画质等设置，只换连接目标。
+    private func performSwitch(host: String, port: UInt16, mediaPort: UInt16, name: String, deviceKey: String, code: String) {
+        let clientName = "GVRC-iOS-" + UIDevice.current.model.replacingOccurrences(of: " ", with: "")
+        let newCfg = RemoteConfig(
+            host: host,
+            port: port,
+            mediaPort: mediaPort,
+            password: code,
+            clientName: clientName,
+            fps: ops.fps,
+            kbps: ops.kbps
+        )
+        // 记下当前连接，切换失败时可一键切回
+        backTarget = SessionSwitchTarget(cfg: engine.cfg, name: curName, deviceId: curDeviceId)
+        model.pushRecent(name: name, id: deviceKey)
+        Prefs.addKnownHost(host)
+        curName = name
+        curDeviceId = deviceKey
+        pendingSwitchToast = name
+        hideKeyboard()
+        engine.switchHost(to: newCfg, name: name)
+    }
+
+    /// 切换失败后撤销本次操作，连回原电脑。
+    private func switchBack() {
+        guard let b = backTarget else { return }
+        backTarget = nil
+        curName = b.name
+        curDeviceId = b.deviceId
+        pendingSwitchToast = b.name
+        engine.switchHost(to: b.cfg, name: b.name)
     }
 
     private func exitSession() {

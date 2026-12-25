@@ -89,7 +89,7 @@ struct RootView: View {
             }
         }
         .fullScreenCover(item: $model.session) { req in
-            SessionScreen(req: req) {
+            SessionScreen(req: req, model: model) {
                 model.session = nil
                 model.refreshPreviews(forceRemote: true)
             }
