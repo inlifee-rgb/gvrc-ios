@@ -26,14 +26,15 @@ final class PreviewStore {
         let base = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         dir = base.appendingPathComponent("previews", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let marker = dir.appendingPathComponent(".wallpaper_v3")
+        /// 0.8.29：清掉旧缓存（中继场景下 C 的壁纸曾被误取成 A 的并缓存到 C 名下）。
+        let marker = dir.appendingPathComponent(".wallpaper_v4")
         if !FileManager.default.fileExists(atPath: marker.path) {
             if let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) {
                 for f in files where f.pathExtension.lowercased() == "jpg" {
                     try? FileManager.default.removeItem(at: f)
                 }
             }
-            try? Data("v3".utf8).write(to: marker)
+            try? Data("v4".utf8).write(to: marker)
         }
         for name in builtInNames {
             if let img = UIImage(named: name) { builtIn[name] = img }
@@ -98,19 +99,21 @@ final class PreviewStore {
     }
 
     /// 异步拉取被控端桌面壁纸清晰缩略图；不模糊，写磁盘并回调。
-    func refresh(id: String, ip: String?, force: Bool = false, completion: @escaping (UIImage) -> Void = { _ in }) {
+    /// port：普通设备用 21119；走中继（控制端口非 21116）时用中继控制端口，中继按 GVP1 首包转发到 C 的 21119。
+    func refresh(id: String, ip: String?, port: UInt16 = Limits.defaultPreviewPort, force: Bool = false, completion: @escaping (UIImage) -> Void = { _ in }) {
         guard let ip = ip, !ip.isEmpty, DeviceIds.isIPv4Literal(ip), !id.isEmpty else { return }
         let now = Date().timeIntervalSince1970
         if !force && now - (lastFetch[id] ?? 0) < refreshGap { return }
         if fetching.contains(id) { return }
+        let fetchPort = port == 0 ? Limits.defaultPreviewPort : port
         fetching.insert(id)
         lastFetch[id] = now
         queue.async { [weak self] in
             guard let self = self else { return }
-            var raw = self.fetchJpeg(ip: ip, port: Limits.defaultPreviewPort)
+            var raw = self.fetchJpeg(ip: ip, port: fetchPort)
             if (raw == nil || (raw?.count ?? 0) <= 100), force {
                 Thread.sleep(forTimeInterval: 0.5)
-                raw = self.fetchJpeg(ip: ip, port: Limits.defaultPreviewPort)
+                raw = self.fetchJpeg(ip: ip, port: fetchPort)
             }
             DispatchQueue.main.async {
                 self.fetching.remove(id)

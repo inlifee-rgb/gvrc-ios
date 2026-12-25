@@ -221,7 +221,10 @@ final class AppModel: ObservableObject {
             }
             let hasRemote = PreviewStore.shared.cached(id) != nil
             if forceRemote || !hasRemote {
-                PreviewStore.shared.refresh(id: id, ip: d.address, force: forceRemote) { [weak self] img in
+                // 0.8.29：中继设备（控制端口非 21116）壁纸预览也走中继端口，由中继按 GVP1 转发到真实被控端，
+                // 否则 22116 设备会去连中继机 A 的 21119，把 C 的壁纸取成 A 的桌面（两台壁纸一样）。
+                let pport: UInt16 = d.announce.controlPort != Limits.defaultControlPort ? d.announce.controlPort : Limits.defaultPreviewPort
+                PreviewStore.shared.refresh(id: id, ip: d.address, port: pport, force: forceRemote) { [weak self] img in
                     self?.previews[id] = img
                 }
             }
@@ -235,7 +238,8 @@ final class AppModel: ObservableObject {
             previews[id] = img
         }
         if PreviewStore.shared.cached(id) == nil {
-            PreviewStore.shared.refresh(id: id, ip: target.ip) { [weak self] img in
+            let pport: UInt16 = target.controlPort != Limits.defaultControlPort ? target.controlPort : Limits.defaultPreviewPort
+            PreviewStore.shared.refresh(id: id, ip: target.ip, port: pport) { [weak self] img in
                 self?.previews[id] = img
             }
         }
