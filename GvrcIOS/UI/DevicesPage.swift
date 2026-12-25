@@ -43,7 +43,7 @@ struct DeviceTarget: Identifiable {
 
     static func fromOnline(_ d: DiscoveredDevice) -> DeviceTarget {
         let raw = d.announce.name.isEmpty ? "未命名设备" : d.announce.name
-        let shown = Prefs.alias(keys: [d.announce.deviceId, d.address]) ?? raw
+        let shown = Prefs.alias(keys: [d.announce.deviceId]) ?? raw
         return DeviceTarget(
             deviceId: d.announce.deviceId,
             name: shown,
@@ -120,7 +120,13 @@ struct DevicesPage: View {
 
     private var offline: [RecentDevice] {
         let onlineIds = Set(model.devices.map { $0.announce.deviceId })
-        return Array(model.recent.filter { !onlineIds.contains($0.deviceId) }.prefix(5))
+        let onlineAddrs = Set(model.devices.map { $0.address })
+        return Array(model.recent.filter { rec in
+            if onlineIds.contains(rec.deviceId) { return false }
+            // 0.8.26：历史记录按 IP 存的（以前用 IP / 中继地址连过），这台机器在线时不再重复显示成「离线设备」
+            if !DeviceIds.isValid(rec.deviceId), let h = gvrcHostPart(rec.deviceId), onlineAddrs.contains(h) { return false }
+            return true
+        }.prefix(5))
     }
 
     var body: some View {
@@ -195,7 +201,7 @@ struct DevicesPage: View {
                     if onlineOpen {
                         ForEach(model.devices) { dev in
                             let raw = dev.announce.name.isEmpty ? "未命名设备" : dev.announce.name
-                            let shown = model.aliasName(keys: [dev.announce.deviceId, dev.address], fallback: raw)
+                            let shown = model.aliasName(keys: [dev.announce.deviceId], fallback: raw)
                             DeviceRow(
                                 device: dev,
                                 preview: model.previews[dev.announce.deviceId],
@@ -205,7 +211,7 @@ struct DevicesPage: View {
                             }
                             .contextMenu {
                                 Button {
-                                    model.renameDevice(keys: [dev.announce.deviceId, dev.address], fallback: raw)
+                                    model.renameDevice(keys: [dev.announce.deviceId], fallback: raw)
                                 } label: {
                                     Label("重命名设备", systemImage: "pencil")
                                 }
@@ -462,8 +468,9 @@ struct DeviceDetailPage: View {
                             .frame(width: 1, height: 30)
                         // 0.8.24：重命名设备（本机显示名）
                         DetailAction(icon: "pencil", title: "重命名") {
+                            // 0.8.26：9 位设备 ID 只写 ID 一个键；只有本来就是按 IP 添加的设备才用 IP 键
                             var keys = [target.deviceId]
-                            if let ip = target.ip, !ip.isEmpty { keys.append(ip) }
+                            if !DeviceIds.isValid(target.deviceId), let ip = target.ip, !ip.isEmpty { keys.append(ip) }
                             model.renameDevice(keys: keys, fallback: target.rawName.isEmpty ? target.name : target.rawName)
                         }
                         Rectangle()

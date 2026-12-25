@@ -73,7 +73,23 @@ final class AppModel: ObservableObject {
     init() {
         favorites = Prefs.loadFavorites()
         recent = Prefs.loadRecent()
-        aliases = Prefs.loadAliases()
+        // 0.8.26：清理旧版同时写到 IP 键上的别名（改一台连累另一条 IP 记录一起改名的问题）
+        let loadedAliases = Prefs.loadAliases()
+        aliases = Prefs.cleanedAliases(loadedAliases)
+        if aliases.count != loadedAliases.count { Prefs.saveAliases(aliases) }
+        // 0.8.26：旧版误把别名写进了 IP 版历史记录的 name，这里把它抹掉，避免离线项和在线项重名
+        let idAliasValues = Set(aliases.filter { DeviceIds.isValid($0.key) }.map { $0.value })
+        if !idAliasValues.isEmpty {
+            var fixedRecent = false
+            for i in recent.indices {
+                let r = recent[i]
+                if !DeviceIds.isValid(r.deviceId), idAliasValues.contains(r.name) {
+                    recent[i].name = ""
+                    fixedRecent = true
+                }
+            }
+            if fixedRecent { Prefs.saveRecent(recent) }
+        }
         quality = Prefs.loadQuality()
         for rec in recent {
             if let img = PreviewStore.shared.wallpaper(rec.deviceId) {
@@ -298,7 +314,7 @@ final class AppModel: ObservableObject {
             fps: preset.fps,
             kbps: preset.kbps
         )
-        pushRecent(name: name, id: idForRecent)
+        pushRecent(name: name, id: idForRecent, host: host)
         Prefs.addKnownHost(host)
         detail = nil
         let panel = pendingInitialPanel
@@ -316,6 +332,19 @@ final class AppModel: ObservableObject {
         }
         let (ip, port) = parseEndpoint(target)
         if let ip = ip {
+            // 0.8.26：如果这台 IP 正是已发现的设备，直接用 9 位设备 ID 记账，不再生成一条 IP 版历史记录
+            if let d = devices.first(where: { $0.address == ip && (port == Limits.defaultControlPort || port == d.announce.controlPort) }) {
+                let did = d.announce.deviceId
+                startSession(
+                    host: d.address,
+                    port: d.announce.controlPort,
+                    mediaPort: d.announce.mediaPort,
+                    name: aliasName(keys: [did], fallback: d.announce.name.isEmpty ? did : d.announce.name),
+                    idForRecent: did,
+                    code: pwd
+                )
+                return
+            }
             startSession(host: ip, port: port, mediaPort: Limits.defaultMediaPort,
                          name: aliasName(keys: [target, ip], fallback: ip), idForRecent: target, code: pwd)
             return
@@ -330,7 +359,7 @@ final class AppModel: ObservableObject {
                 host: d.address,
                 port: d.announce.controlPort,
                 mediaPort: d.announce.mediaPort,
-                name: aliasName(keys: [id, d.address], fallback: d.announce.name.isEmpty ? id : d.announce.name),
+                name: aliasName(keys: [id], fallback: d.announce.name.isEmpty ? id : d.announce.name),
                 idForRecent: id,
                 code: pwd
             )
@@ -350,7 +379,7 @@ final class AppModel: ObservableObject {
                         host: found.address,
                         port: found.announce.controlPort,
                         mediaPort: found.announce.mediaPort,
-                        name: self.aliasName(keys: [id, found.address], fallback: found.announce.name.isEmpty ? id : found.announce.name),
+                        name: self.aliasName(keys: [id], fallback: found.announce.name.isEmpty ? id : found.announce.name),
                         idForRecent: id,
                         code: pwd
                     )
@@ -403,8 +432,15 @@ final class AppModel: ObservableObject {
 
     // MARK: - 最近连接
 
-    func pushRecent(name: String, id: String) {
+    func pushRecent(name: String, id: String, host: String? = nil) {
         recent.removeAll(where: { $0.deviceId == id })
+        // 0.8.26：连的是 9 位设备 ID 时，顺手清掉同一台机器按 IP 存下的旧历史记录（避免列表里出现重名/离线的幽灵项）
+        if let h = host, DeviceIds.isValid(id) {
+            recent.removeAll(where: { rec in
+                guard !DeviceIds.isValid(rec.deviceId), let rh = gvrcHostPart(rec.deviceId) else { return false }
+                return rh == h
+            })
+        }
         let rec = RecentDevice(name: name, deviceId: id, timeUnix: Int64(Date().timeIntervalSince1970))
         recent.insert(rec, at: 0)
         while recent.count > 8 {

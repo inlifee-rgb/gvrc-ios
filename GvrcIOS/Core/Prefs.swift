@@ -178,6 +178,39 @@ enum Prefs {
         }
         UserDefaults.standard.set(m, forKey: kAliases)
     }
+
+    static func saveAliases(_ map: [String: String]) {
+        UserDefaults.standard.set(map, forKey: kAliases)
+    }
+
+    /// 0.8.26：清理旧版「重命名时同时写进 IP 键」留下的别名。
+    /// 早期 rename 会把别名写到 [9 位设备 ID, IP] 两个键上，结果同一台电脑的 IP 版历史记录（离线项）
+    /// 也跟着改名，看起来像“改一个两个都变了”。这里把与某个设备 ID 同名的 IP 键别名删掉，只保留设备 ID 上的别名。
+    static func cleanedAliases(_ map: [String: String]) -> [String: String] {
+        let idValues = Set(map.filter { DeviceIds.isValid($0.key) }.map { $0.value })
+        var out: [String: String] = [:]
+        for (k, v) in map {
+            if DeviceIds.isValid(k) {
+                out[k] = v
+            } else if idValues.contains(v) {
+                continue
+            } else {
+                out[k] = v
+            }
+        }
+        return out
+    }
+}
+
+/// 0.8.26：从设备键里取 IP 主机部分（"192.168.0.101" 或 "192.168.0.101:21116" → "192.168.0.101"）；9 位设备 ID 返回 nil。
+func gvrcHostPart(_ key: String) -> String? {
+    let t = key.trimmingCharacters(in: .whitespaces)
+    if DeviceIds.isIPv4Literal(t) { return t }
+    if let i = t.firstIndex(of: ":") {
+        let h = String(t[..<i])
+        if DeviceIds.isIPv4Literal(h) { return h }
+    }
+    return nil
 }
 
 /// 会话内设置（操作 / 更多 / 工具 / 安全 / 外设 / 屏幕 / 画质各页），UserDefaults 持久化。
