@@ -1,5 +1,6 @@
 import SwiftUI
 import Darwin
+import UIKit
 
 @main
 struct GvrcIOSApp: App {
@@ -37,6 +38,9 @@ enum CrashLogger {
         let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
         let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?"
         append("\n===== \(stamp()) APP LAUNCH v\(ver)(\(build)) =====\n")
+        // 0.8.33：启动时把上次崩溃/卡顿日志自动上传到局域网日志接收服务（A 机 18093），不用手动发文件。
+        upload(kind: "crash", url: logURL)
+        upload(kind: "hang", url: hangURL)
         startHangWatchdog()
         // 超过 7 天的旧日志自动清理
         if let u = logURL, let attrs = try? FileManager.default.attributesOfItem(atPath: u.path),
@@ -110,6 +114,7 @@ enum CrashLogger {
                     let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
                     let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?"
                     append("\n===== \(stamp()) HANG main-thread blocked \(String(format: "%.1f", gap))s v\(ver)(\(build)) =====\n", to: hangURL)
+                    upload(kind: "hang", url: hangURL)
                 }
             }
         }
@@ -122,6 +127,38 @@ enum CrashLogger {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
             markBeat()
         }
+    }
+
+    // MARK: - 0.8.33 日志自动上传（局域网 A 机日志接收服务，端口 18093）
+
+    private static let receiverToken = "gvrc-log-828811"
+    private static let receiverHosts = ["192.168.31.13", "192.168.0.104"]
+
+    static func upload(kind: String, url: URL?, attempt: Int = 0) {
+        guard attempt < receiverHosts.count else { return }
+        guard let u = url, let data = try? Data(contentsOf: u), !data.isEmpty else { return }
+        let dev = UIDevice.current.identifierForVendor?.uuidString ?? "ios-device"
+        let ver = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?") + "(" + (Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?") + ")"
+        var comps = URLComponents()
+        comps.scheme = "http"
+        comps.host = receiverHosts[attempt]
+        comps.port = 18093
+        comps.path = "/gvrc-log"
+        comps.queryItems = [
+            URLQueryItem(name: "token", value: receiverToken),
+            URLQueryItem(name: "device", value: dev),
+            URLQueryItem(name: "kind", value: kind),
+            URLQueryItem(name: "version", value: ver)
+        ]
+        guard let endpoint = comps.url else { return }
+        var req = URLRequest(url: endpoint, timeoutInterval: 3)
+        req.httpMethod = "POST"
+        req.setValue("text/plain; charset=utf-8", forHTTPHeaderField: "Content-Type")
+        req.httpBody = data
+        URLSession.shared.dataTask(with: req) { _, resp, err in
+            if let http = resp as? HTTPURLResponse, http.statusCode == 200, err == nil { return }
+            upload(kind: kind, url: url, attempt: attempt + 1)
+        }.resume()
     }
 
     private static func appendSignal(_ sig: Int32) {
