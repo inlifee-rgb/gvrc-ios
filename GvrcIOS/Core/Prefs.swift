@@ -1,4 +1,6 @@
 import Foundation
+import Combine
+import UIKit
 
 struct FavoriteDevice: Codable, Identifiable {
     var name: String = ""
@@ -27,11 +29,12 @@ struct QualityPreset: Identifiable {
 }
 
 enum QualityPresets {
-    static let defaultKey = "hd"
+    // 0.8.36：手机默认改为 30fps/8Mbps（均衡）。之前默认 60fps/12Mbps 在 5G/外网/UDP 丢包下很容易堆积卡死。
+    static let defaultKey = "balanced"
     static let all: [QualityPreset] = [
         QualityPreset(key: "smooth", title: "流畅", desc: "30 fps · 4 Mbps · 省流量，适合手机流量/弱网", fps: 30, kbps: 4000),
-        QualityPreset(key: "balanced", title: "均衡", desc: "30 fps · 8 Mbps · 清晰度与流畅度平衡", fps: 30, kbps: 8000),
-        QualityPreset(key: "hd", title: "高清（默认）", desc: "60 fps · 12 Mbps · 高帧率高码率，局域网清晰流畅", fps: 60, kbps: 12000),
+        QualityPreset(key: "balanced", title: "均衡（默认）", desc: "30 fps · 8 Mbps · 清晰度与流畅度平衡，外网更稳", fps: 30, kbps: 8000),
+        QualityPreset(key: "hd", title: "高清", desc: "60 fps · 12 Mbps · 高帧率高码率，局域网清晰流畅", fps: 60, kbps: 12000),
         QualityPreset(key: "uhd", title: "超清 2K", desc: "60 fps · 20 Mbps · 2K/高分屏满血清晰度，局域网首选", fps: 60, kbps: 20000),
         QualityPreset(key: "esports", title: "电竞 90", desc: "90 fps · 12 Mbps · 高帧率低延迟（对齐 Windows 0.29）", fps: 90, kbps: 12000),
         QualityPreset(key: "pro", title: "极速 144", desc: "144 fps · 16 Mbps · 极致响应（源桌面需高刷）", fps: 144, kbps: 16000)
@@ -114,7 +117,17 @@ enum Prefs {
             }
             d.set(true, forKey: migratedKey)
         }
-        if let q = q, ["smooth", "balanced", "hd", "uhd"].contains(q) { return q }
+        // 0.8.36：把老版本默认迁移出来的 60fps/12Mbps 一次性降到更稳的 30fps/8Mbps，之后用户手动改回高清不再覆盖
+        let balancedKey = "gvrc.qualityV3BalancedMigrated"
+        if !d.bool(forKey: balancedKey) {
+            if q == "hd" {
+                q = "balanced"
+                d.set(q, forKey: kQuality)
+            }
+            d.set(true, forKey: balancedKey)
+        }
+        // 0.8.20：白名单直接从 QualityPresets.all 派生，避免新增 esports/pro 档位后重启被静默打回默认高清
+        if let q = q, QualityPresets.all.contains(where: { $0.key == q }) { return q }
         return QualityPresets.defaultKey
     }
 
@@ -152,6 +165,64 @@ enum Prefs {
         for k in keys where !k.isEmpty { map.removeValue(forKey: k) }
         UserDefaults.standard.set(map, forKey: kSavedCodes)
     }
+
+    // MARK: - 设备重命名（0.8.24）
+    // 手机端给电脑起的显示名（只改本机显示，不改被控电脑本身）。key = 9 位设备 ID / IP 端点原文。
+    private static let kAliases = "gvrc.aliases"
+
+    static func loadAliases() -> [String: String] {
+        (UserDefaults.standard.dictionary(forKey: kAliases) as? [String: String]) ?? [:]
+    }
+
+    static func alias(keys: [String], in map: [String: String]? = nil) -> String? {
+        let m = map ?? loadAliases()
+        for k in keys where !k.isEmpty {
+            if let v = m[k], !v.isEmpty { return v }
+        }
+        return nil
+    }
+
+    static func setAlias(_ name: String, keys: [String]) {
+        var m = loadAliases()
+        let n = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        for k in keys where !k.isEmpty {
+            if n.isEmpty { m.removeValue(forKey: k) } else { m[k] = n }
+        }
+        UserDefaults.standard.set(m, forKey: kAliases)
+    }
+
+    static func saveAliases(_ map: [String: String]) {
+        UserDefaults.standard.set(map, forKey: kAliases)
+    }
+
+    /// 0.8.26：清理旧版「重命名时同时写进 IP 键」留下的别名。
+    /// 早期 rename 会把别名写到 [9 位设备 ID, IP] 两个键上，结果同一台电脑的 IP 版历史记录（离线项）
+    /// 也跟着改名，看起来像“改一个两个都变了”。这里把与某个设备 ID 同名的 IP 键别名删掉，只保留设备 ID 上的别名。
+    static func cleanedAliases(_ map: [String: String]) -> [String: String] {
+        let idValues = Set(map.filter { DeviceIds.isValid($0.key) }.map { $0.value })
+        var out: [String: String] = [:]
+        for (k, v) in map {
+            if DeviceIds.isValid(k) {
+                out[k] = v
+            } else if idValues.contains(v) {
+                continue
+            } else {
+                out[k] = v
+            }
+        }
+        return out
+    }
+}
+
+/// 0.8.26：从设备键里取 IP 主机部分（"192.168.0.101" 或 "192.168.0.101:21116" → "192.168.0.101"）；9 位设备 ID 返回 nil。
+func gvrcHostPart(_ key: String) -> String? {
+    let t = key.trimmingCharacters(in: .whitespaces)
+    if DeviceIds.isIPv4Literal(t) { return t }
+    if let i = t.firstIndex(of: ":") {
+        let h = String(t[..<i])
+        if DeviceIds.isIPv4Literal(h) { return h }
+    }
+    return nil
 }
 
 /// 会话内设置（操作 / 更多 / 工具 / 安全 / 外设 / 屏幕 / 画质各页），UserDefaults 持久化。
@@ -271,5 +342,264 @@ enum SessionPrefs {
     static var colorMode: Int {
         get { d.integer(forKey: "gvrc.s.colorMode") }
         set { d.set(newValue, forKey: "gvrc.s.colorMode") }
+    }
+}
+
+// MARK: - 无限猫账号（0.8.34：静默设备身份 + 邮箱验证码免密登录 / 绑定）
+struct AccountSnapshot: Codable {
+    var accountId: String = ""
+    var email: String = ""
+    var accessToken: String = ""
+    var deviceId: String = ""
+    var deviceToken: String = ""
+    var deviceCount: Int = 1
+    var isBound: Bool { !email.isEmpty }
+}
+
+struct AccountError: Error {
+    let message: String
+    init(_ message: String) { self.message = message }
+}
+
+enum AccountAPI {
+    static let baseURL = "https://gvrc-api.dorimi.cn/api/v1"
+
+    private static func request(_ path: String, method: String, token: String?, body: [String: Any]?, completion: @escaping (Result<[String: Any], AccountError>) -> Void) {
+        guard let url = URL(string: baseURL + path) else {
+            completion(.failure(AccountError("账号服务地址无效")))
+            return
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = method
+        req.timeoutInterval = 15
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if let token = token, !token.isEmpty {
+            req.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+        }
+        if let body = body {
+            req.httpBody = try? JSONSerialization.data(withJSONObject: body, options: [])
+        }
+        URLSession.shared.dataTask(with: req) { data, resp, err in
+            if let err = err {
+                let ns = err as NSError
+                if ns.domain == NSURLErrorDomain && ns.code == NSURLErrorNotConnectedToInternet {
+                    completion(.failure(AccountError("当前没有网络，请连接网络后重试")))
+                } else if ns.domain == NSURLErrorDomain && ns.code == NSURLErrorTimedOut {
+                    completion(.failure(AccountError("连接账号服务超时，请稍后重试")))
+                } else {
+                    completion(.failure(AccountError("无法连接账号服务，请检查网络后重试")))
+                }
+                return
+            }
+            guard let http = resp as? HTTPURLResponse else {
+                completion(.failure(AccountError("账号服务响应异常")))
+                return
+            }
+            let obj = (try? JSONSerialization.jsonObject(with: data ?? Data())) as? [String: Any] ?? [:]
+            if (200..<300).contains(http.statusCode) && (obj["success"] as? Bool == true) {
+                completion(.success(obj["data"] as? [String: Any] ?? [:]))
+            } else {
+                if http.statusCode == 429 {
+                    completion(.failure(AccountError((obj["message"] as? String) ?? "发送太频繁，请稍后再试")))
+                } else {
+                    completion(.failure(AccountError((obj["message"] as? String) ?? "账号服务暂时不可用（\(http.statusCode)）")))
+                }
+            }
+        }.resume()
+    }
+
+    static func register(installId: String, completion: @escaping (Result<[String: Any], AccountError>) -> Void) {
+        let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
+        let b = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? ""
+        request("/devices/register", method: "POST", token: nil, body: [
+            "installId": installId,
+            "platform": "ios",
+            "model": UIDevice.current.model,
+            "appVersion": v.isEmpty ? b : v + "(" + b + ")"
+        ], completion: completion)
+    }
+
+    static func me(token: String, completion: @escaping (Result<[String: Any], AccountError>) -> Void) {
+        request("/me", method: "GET", token: token, body: nil, completion: completion)
+    }
+
+    static func sendBindCode(email: String, deviceToken: String, completion: @escaping (Result<[String: Any], AccountError>) -> Void) {
+        request("/auth/email-code", method: "POST", token: deviceToken, body: [
+            "email": email,
+            "purpose": "bind"
+        ], completion: completion)
+    }
+
+    static func bindEmail(email: String, code: String, deviceToken: String, completion: @escaping (Result<[String: Any], AccountError>) -> Void) {
+        request("/auth/bind-email", method: "POST", token: deviceToken, body: [
+            "email": email,
+            "code": code
+        ], completion: completion)
+    }
+}
+
+final class AccountCenter: ObservableObject {
+    static let shared = AccountCenter()
+
+    @Published private(set) var snapshot: AccountSnapshot
+    @Published private(set) var syncing = false
+
+    private let d = UserDefaults.standard
+    private let kInstall = "gvrc.account.installId"
+    private let kAccountId = "gvrc.account.accountId"
+    private let kEmail = "gvrc.account.email"
+    private let kAccess = "gvrc.account.accessToken"
+    private let kDeviceId = "gvrc.account.deviceId"
+    private let kDeviceToken = "gvrc.account.deviceToken"
+    private let kDeviceCount = "gvrc.account.deviceCount"
+
+    private init() {
+        snapshot = AccountSnapshot(
+            accountId: d.string(forKey: kAccountId) ?? "",
+            email: d.string(forKey: kEmail) ?? "",
+            accessToken: d.string(forKey: kAccess) ?? "",
+            deviceId: d.string(forKey: kDeviceId) ?? "",
+            deviceToken: d.string(forKey: kDeviceToken) ?? "",
+            deviceCount: max(1, d.integer(forKey: kDeviceCount))
+        )
+    }
+
+    private var installId: String {
+        if let v = d.string(forKey: kInstall), v.count >= 8 { return v }
+        let v = UUID().uuidString
+        d.set(v, forKey: kInstall)
+        return v
+    }
+
+    private func persist(_ s: AccountSnapshot) {
+        d.set(s.accountId, forKey: kAccountId)
+        d.set(s.email, forKey: kEmail)
+        d.set(s.accessToken, forKey: kAccess)
+        d.set(s.deviceId, forKey: kDeviceId)
+        d.set(s.deviceToken, forKey: kDeviceToken)
+        d.set(s.deviceCount, forKey: kDeviceCount)
+        if Thread.isMainThread {
+            self.snapshot = s
+        } else {
+            DispatchQueue.main.async { self.snapshot = s }
+        }
+    }
+
+    /// App 启动时静默注册匿名设备身份；不弹窗、不阻塞主流程。
+    func bootstrap() {
+        if syncing { return }
+        syncing = true
+        AccountAPI.register(installId: installId) { [weak self] result in
+            guard let self = self else { return }
+            switch result {
+            case .success(let data):
+                var s = self.snapshot
+                if let acc = data["account"] as? [String: Any] {
+                    s.accountId = acc["id"] as? String ?? s.accountId
+                    s.email = acc["email"] as? String ?? ""
+                }
+                s.deviceId = data["deviceId"] as? String ?? s.deviceId
+                s.deviceToken = data["deviceToken"] as? String ?? s.deviceToken
+                self.persist(s)
+                DispatchQueue.main.async { self.refreshMe(preferAccess: true) }
+            case .failure:
+                DispatchQueue.main.async { self.syncing = false }
+            }
+        }
+    }
+
+    /// 刷新账号信息与已关联设备数；accessToken 失效时回退到设备令牌。
+    private func refreshMe(preferAccess: Bool) {
+        let token = preferAccess && !snapshot.accessToken.isEmpty ? snapshot.accessToken : snapshot.deviceToken
+        guard !token.isEmpty else {
+            syncing = false
+            return
+        }
+        AccountAPI.me(token: token) { [weak self] result in
+            guard let self = self else { return }
+            switch result {
+            case .success(let data):
+                DispatchQueue.main.async {
+                    var s = self.snapshot
+                    if let acc = data["account"] as? [String: Any] {
+                        s.accountId = acc["id"] as? String ?? s.accountId
+                        s.email = acc["email"] as? String ?? s.email
+                    }
+                    if let devs = data["devices"] as? [[String: Any]] {
+                        s.deviceCount = max(1, devs.count)
+                    }
+                    self.persist(s)
+                    self.syncing = false
+                }
+            case .failure:
+                if preferAccess && !self.snapshot.accessToken.isEmpty {
+                    self.refreshMe(preferAccess: false)
+                } else {
+                    DispatchQueue.main.async { self.syncing = false }
+                }
+            }
+        }
+    }
+
+    func ensureDeviceToken(_ completion: @escaping (String?) -> Void) {
+        if !snapshot.deviceToken.isEmpty {
+            completion(snapshot.deviceToken)
+            return
+        }
+        AccountAPI.register(installId: installId) { [weak self] result in
+            guard let self = self else { return }
+            switch result {
+            case .success(let data):
+                var s = self.snapshot
+                if let acc = data["account"] as? [String: Any] {
+                    s.accountId = acc["id"] as? String ?? s.accountId
+                    s.email = acc["email"] as? String ?? ""
+                }
+                s.deviceId = data["deviceId"] as? String ?? s.deviceId
+                s.deviceToken = data["deviceToken"] as? String ?? s.deviceToken
+                self.persist(s)
+                completion(s.deviceToken)
+            case .failure:
+                completion(nil)
+            }
+        }
+    }
+
+    /// 绑定邮箱即完成免密登录；若该邮箱已在其他设备存在，服务端会合并到同一账号。
+    func bind(email: String, code: String, completion: @escaping (Result<Void, AccountError>) -> Void) {
+        let cleanEmail = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let cleanCode = code.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanEmail.isEmpty, cleanEmail.contains("@") else {
+            completion(.failure(AccountError("请输入正确的邮箱地址")))
+            return
+        }
+        guard cleanCode.count == 6 else {
+            completion(.failure(AccountError("请输入 6 位验证码")))
+            return
+        }
+        ensureDeviceToken { [weak self] token in
+            guard let self = self, let token = token else {
+                completion(.failure(AccountError("设备尚未连接账号服务，请检查网络后重试")))
+                return
+            }
+            AccountAPI.bindEmail(email: cleanEmail, code: cleanCode, deviceToken: token) { result in
+                switch result {
+                case .success(let data):
+                    var s = self.snapshot
+                    if let acc = data["account"] as? [String: Any] {
+                        s.accountId = acc["id"] as? String ?? s.accountId
+                        s.email = acc["email"] as? String ?? cleanEmail
+                    } else {
+                        s.email = cleanEmail
+                    }
+                    s.accessToken = data["accessToken"] as? String ?? s.accessToken
+                    self.persist(s)
+                    self.refreshMe(preferAccess: true)
+                    completion(.success(()))
+                case .failure(let msg):
+                    completion(.failure(AccountError(msg.message)))
+                }
+            }
+        }
     }
 }

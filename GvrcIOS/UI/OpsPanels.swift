@@ -16,13 +16,15 @@ let vipSoft = Color(hex: 0xE8A33D, alpha: 0.22)
 /// 0.8.13：操作面板深色半透明玻璃配色（对齐 UU 半屏操作面板）；
 /// 不透明度提高到 0.90/0.84，仍能透出远端画面轮廓，但背后文字不会再穿透与面板文字重合。
 enum Glass {
-    static let bg = Color(hex: 0x141416, alpha: 0.90)
-    static let card = Color(hex: 0x2C2C30, alpha: 0.84)
-    static let field = Color.white.opacity(0.10)
-    static let border = Color.white.opacity(0.14)
+    static let bg = Color(hex: 0x17181B, alpha: 0.97)
+    static let card = Color(hex: 0x26272B, alpha: 0.97)
+    static let field = Color(hex: 0x34363C, alpha: 0.95)
+    static let tile = Color(hex: 0x3A3C42, alpha: 0.96)
+    static let blue = Color(hex: 0x3D7BFF)
+    static let border = Color.white.opacity(0.08)
     static let ink = Color.white
-    static let muted = Color(hex: 0xB2B7C2)
-    static let chevron = Color(hex: 0x9AA1B0)
+    static let muted = Color(hex: 0xA6ABB5)
+    static let chevron = Color(hex: 0x8E95A3)
     static let accent = Color(hex: 0x9C82FF)
     static let accentSoft = Color(hex: 0x8B6CFF, alpha: 0.24)
     static let green = Color(hex: 0x4ADE80)
@@ -35,6 +37,9 @@ enum Glass {
 final class OpsState: ObservableObject {
     let engine: SessionEngine
     var onExit: () -> Void = {}
+    /// 0.8.23：切电脑面板（副入口，操作面板顶部「切换电脑」行触发）
+    var onSwitchDevice: () -> Void = {}
+    @Published var currentDeviceName: String = ""
     var onRotate: () -> Void = {}
     var onPip: () -> Void = {}
     var onPickFile: () -> Void = {}
@@ -131,11 +136,11 @@ private struct OpsCard<Content: View>: View {
         VStack(spacing: 0) {
             content()
         }
-        .padding(.horizontal, 4)
-        .padding(.vertical, 2)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 0)
         .background(Glass.card)
-        .cornerRadius(14)
-        .padding(.horizontal, 14)
+        .cornerRadius(16)
+        .padding(.horizontal, 16)
     }
 }
 
@@ -144,12 +149,12 @@ private struct OpsGroupLabel: View {
     init(_ text: String) { self.text = text }
     var body: some View {
         Text(text)
-            .font(.system(size: 12))
-            .foregroundColor(Glass.muted)
+            .font(.system(size: 15, weight: .semibold))
+            .foregroundColor(Glass.ink)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.leading, 20)
-            .padding(.top, 14)
-            .padding(.bottom, 6)
+            .padding(.top, 18)
+            .padding(.bottom, 8)
     }
 }
 
@@ -222,8 +227,8 @@ private struct OpsRow: View {
                         .foregroundColor(Glass.chevron)
                 }
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 13)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 14)
             .contentShape(Rectangle())
         }
         .buttonStyle(PlainButtonStyle())
@@ -235,11 +240,22 @@ private struct OpsSwitchRow: View {
     let title: String
     var sub: String? = nil
     var badge: String? = nil
+    var icon: String? = nil
     @Binding var isOn: Bool
     var onChange: ((Bool) -> Void)? = nil
 
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 11) {
+            if let icon = icon {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 8)
+                        .fill(Glass.field)
+                        .frame(width: 32, height: 32)
+                    Image(systemName: icon)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundColor(Glass.ink)
+                }
+            }
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
                     Text(title)
@@ -266,8 +282,8 @@ private struct OpsSwitchRow: View {
             .labelsHidden()
             .toggleStyle(SwitchToggleStyle(tint: Glass.accent))
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 11)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 13)
     }
 }
 
@@ -303,24 +319,24 @@ private struct SegTabs: View {
     let onSelect: (Int) -> Void
 
     var body: some View {
-        HStack(spacing: 2) {
+        HStack(spacing: 0) {
             ForEach(options.indices, id: \.self) { i in
                 let sel = i == selected
                 Button(action: { onSelect(i) }) {
                     Text(options[i])
-                        .font(.system(size: 14, weight: sel ? .semibold : .regular))
-                        .foregroundColor(sel ? Glass.accent : Glass.muted)
+                        .font(.system(size: 15, weight: sel ? .semibold : .regular))
+                        .foregroundColor(sel ? .white : Glass.muted)
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 8)
-                        .background(sel ? Glass.card : Color.clear)
+                        .frame(height: 42)
+                        .background(sel ? Glass.blue : Color.clear)
                         .cornerRadius(8)
                 }
                 .buttonStyle(PlainButtonStyle())
             }
         }
         .padding(3)
-        .background(Glass.field)
-        .cornerRadius(10)
+        .background(Color(hex: 0x1E1F22, alpha: 0.95))
+        .cornerRadius(11)
     }
 }
 
@@ -376,26 +392,35 @@ private struct QuickChip: View {
     let action: () -> Void
 
     var body: some View {
-        let bg: Color = active ? Glass.accent : (danger ? Glass.redSoft : Glass.field)
-        let fg: Color = active ? .white : (danger ? Glass.red : Glass.ink)
+        let bg: Color = active ? Glass.accent : (danger ? Color(hex: 0x4A2A2E, alpha: 0.96) : Glass.tile)
+        let fg: Color = danger ? Color(hex: 0xFF8A8A) : .white
         Button(action: action) {
-            HStack(spacing: 5) {
-                Image(systemName: icon).font(.system(size: 12, weight: .medium)).foregroundColor(fg)
-                Text(label).font(.system(size: 13, weight: .medium)).foregroundColor(fg)
+            VStack(spacing: 8) {
+                Image(systemName: icon)
+                    .font(.system(size: 22, weight: .medium))
+                    .foregroundColor(fg)
+                    .frame(height: 26)
+                Text(label)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundColor(fg)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+            }
+            .frame(width: 78, height: 84)
+            .background(bg)
+            .clipShape(RoundedRectangle(cornerRadius: 14))
+            .overlay(alignment: .topTrailing) {
                 if let b = badge {
                     Text(b)
                         .font(.system(size: 8, weight: .bold))
-                        .foregroundColor(active ? .white : vipGold)
-                        .padding(.horizontal, 3)
-                        .padding(.vertical, 1)
-                        .background(active ? Color.white.opacity(0.2) : vipSoft)
-                        .cornerRadius(3)
+                        .foregroundColor(Color(hex: 0x1B1B1D))
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 2)
+                        .background(Color(hex: 0xF5B94A))
+                        .cornerRadius(4)
+                        .padding(6)
                 }
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .background(bg)
-            .clipShape(Capsule())
         }
         .buttonStyle(PlainButtonStyle())
     }
@@ -529,49 +554,87 @@ struct OpsMainPage: View {
         VStack(spacing: 0) {
             HStack {
                 Text("操作")
-                    .font(.system(size: 17, weight: .bold))
+                    .font(.system(size: 20, weight: .bold))
                     .foregroundColor(Glass.ink)
                 Spacer()
                 Button(action: { ops.panel = "" }) {
                     Image(systemName: "xmark")
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundColor(Glass.ink)
-                        .frame(width: 32, height: 32)
+                        .frame(width: 34, height: 34)
                         .background(Glass.field)
                         .clipShape(Circle())
                 }
                 .buttonStyle(PlainButtonStyle())
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 12)
-            .background(Glass.card)
+            .padding(.horizontal, 20)
+            .padding(.vertical, 14)
+            .background(Color(hex: 0x1E1F22, alpha: 0.98))
 
             ScrollView {
                 VStack(spacing: 0) {
+                    // 0.8.23：切换电脑（副入口：顶部设备名/工具栏隐藏时从这里进）
+                    Button(action: { ops.onSwitchDevice() }) {
+                        HStack(spacing: 12) {
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 9)
+                                    .fill(Glass.accentSoft)
+                                    .frame(width: 36, height: 36)
+                                Image(systemName: "desktopcomputer")
+                                    .font(.system(size: 16, weight: .medium))
+                                    .foregroundColor(Glass.accent)
+                            }
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("切换电脑")
+                                    .font(.system(size: 15, weight: .medium))
+                                    .foregroundColor(Glass.ink)
+                                Text("当前：\(ops.currentDeviceName)")
+                                    .font(.system(size: 12))
+                                    .foregroundColor(Glass.muted)
+                                    .lineLimit(1)
+                            }
+                            Spacer(minLength: 4)
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundColor(Glass.chevron)
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 12)
+                        .background(Glass.card)
+                        .cornerRadius(16)
+                        .padding(.horizontal, 16)
+                        .padding(.top, 14)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(PlainButtonStyle())
+
                     // 隐私安全状态条
                     let issues = ops.privacyIssues()
                     Button(action: { ops.open("security") }) {
-                        HStack(spacing: 6) {
+                        HStack(spacing: 8) {
                             Image(systemName: "shield.fill")
-                                .font(.system(size: 13))
+                                .font(.system(size: 14))
                                 .foregroundColor(issues > 0 ? opsOrange : Glass.green)
-                            Text(issues > 0 ? "隐私安全状态需关注（\(issues) 项建议）" : "隐私安全状态良好")
-                                .font(.system(size: 13, weight: .medium))
+                            Text(issues > 0 ? "隐私安全状态需关注" : "隐私安全状态良好")
+                                .font(.system(size: 14, weight: .medium))
                                 .foregroundColor(issues > 0 ? opsOrange : Glass.green)
                             Spacer()
                             Image(systemName: "chevron.right")
                                 .font(.system(size: 12, weight: .semibold))
-                                .foregroundColor(issues > 0 ? opsOrange : Glass.green)
+                                .foregroundColor((issues > 0 ? opsOrange : Glass.green).opacity(0.8))
                         }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 12)
+                        .background(issues > 0 ? Color(hex: 0x3A2C18, alpha: 0.95) : Color(hex: 0x1E3326, alpha: 0.95))
+                        .cornerRadius(12)
                         .padding(.horizontal, 16)
-                        .padding(.vertical, 10)
-                        .background(issues > 0 ? opsOrangeSoft : Glass.greenSoft)
+                        .padding(.top, 14)
                     }
                     .buttonStyle(PlainButtonStyle())
 
-                    // 顶部快捷栏
+                    // 顶部快捷栏（大圆角方块图标行，对齐 UU）
                     ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 8) {
+                        HStack(spacing: 10) {
                             QuickChip(label: "退出远控", icon: "power", danger: true) { confirmExit = true }
                             QuickChip(label: "旋转屏幕", icon: "rotate.right") { ops.onRotate() }
                             QuickChip(label: "声音", icon: "speaker.wave.2.fill", active: ops.speakerOn) {
@@ -609,20 +672,24 @@ struct OpsMainPage: View {
                                 }
                             }
                         }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 10)
+                        .padding(.horizontal, 16)
+                        .padding(.top, 14)
                     }
-                    .background(Glass.card)
 
                     OpsGroupLabel("操作")
                     OpsCard {
-                        OpsSwitchRow(title: "启用按键映射", sub: "开启后在画面左下角显示游戏键位（W/A/S/D/空格/Shift）", isOn: $ops.keyMapping) { v in
+                        OpsSwitchRow(title: "启用按键映射", sub: "画面左下角显示游戏键位（W/A/S/D/空格/Shift）", icon: "keyboard", isOn: $ops.keyMapping) { v in
                             SessionPrefs.keyMapping = v
                             ops.toast(v ? "已启用按键映射（默认方案 WASD）" : "已关闭按键映射")
                         }
-                        OpsDivider()
-                        VStack(spacing: 10) {
+                    }
+                    VStack(spacing: 10) {
+                        OpsCard {
                             SegTabs(options: ["屏幕触控", "鼠标指针"], selected: seg, onSelect: { seg = $0 })
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 12)
+                        }
+                        OpsCard {
                             if seg == 0 {
                                 OpsSwitchRow(title: "平板触控模式", sub: "支持多点触控，建议玩原神、杀戮尖塔等游戏触屏版时开启", isOn: $ops.tabletTouch) { v in
                                     if v && ops.virtualMouse {
@@ -632,6 +699,7 @@ struct OpsMainPage: View {
                                     SessionPrefs.tabletTouch = v
                                     ops.toast(v ? "平板触控：触屏直接点按被控端（单点绝对定位）" : "已关闭平板触控模式")
                                 }
+                                OpsDivider()
                                 OpsSwitchRow(title: "虚拟鼠标", sub: "滑动移动指针、轻点左键、双指轻点右键、双指滑动滚轮", isOn: $ops.virtualMouse) { v in
                                     if v && ops.tabletTouch {
                                         ops.tabletTouch = false
@@ -647,9 +715,8 @@ struct OpsMainPage: View {
                                 }
                             }
                         }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 10)
                     }
+                    .padding(.top, 10)
 
                     OpsGroupLabel("设置")
                     OpsCard {
