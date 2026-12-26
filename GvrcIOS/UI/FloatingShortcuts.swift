@@ -151,8 +151,8 @@ struct FloatingShortcutLayer: View {
                 }
                 if editing {
                     addTile(size: size, index: shortcuts.count)
-                    editTopBar(width: size.width)
-                    if showHint { hintToast }
+                    editTopBar(size: size)
+                    if showHint { hintToast(size: size) }
                 }
             }
             .frame(width: size.width, height: size.height, alignment: .topLeading)
@@ -228,7 +228,8 @@ struct FloatingShortcutLayer: View {
                         .overlay(Circle().stroke(Color.black.opacity(0.25), lineWidth: 0.6))
                 }
                 .buttonStyle(PlainButtonStyle())
-                .offset(x: 6, y: -6)
+                // 0.8.30：删除角标略微收进格子里面，避免突出去像「飘在右上角」
+                .offset(x: -3, y: 3)
             }
         }
         .frame(width: tw, height: tileH)
@@ -313,21 +314,24 @@ struct FloatingShortcutLayer: View {
 
     // MARK: - 编辑态顶栏 / 提示
 
-    private func editTopBar(width: CGFloat) -> some View {
-        HStack(spacing: 8) {
+    private func editTopBar(size: CGSize) -> some View {
+        // 0.8.30：编辑操作条贴着快捷键宫格上方右对齐，不再飞到屏幕最右上角
+        let m = gridMetrics(width: size.width, height: size.height, count: layoutCount())
+        let barY = max(m.top - 48, 10)
+        return HStack(spacing: 8) {
             Spacer(minLength: 0)
             Button {
                 resetToDefault()
             } label: {
                 HStack(spacing: 4) {
                     Image(systemName: "arrow.counterclockwise")
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.system(size: 12, weight: .semibold))
                     Text("还原")
-                        .font(.system(size: 15, weight: .medium))
+                        .font(.system(size: 14, weight: .medium))
                 }
                 .foregroundColor(Color(hex: 0x7FA8FF))
                 .padding(.horizontal, 10)
-                .frame(height: 38)
+                .frame(height: 34)
             }
             .buttonStyle(PlainButtonStyle())
 
@@ -336,49 +340,51 @@ struct FloatingShortcutLayer: View {
             } label: {
                 HStack(spacing: 4) {
                     Image(systemName: "checkmark")
-                        .font(.system(size: 13, weight: .bold))
+                        .font(.system(size: 12, weight: .bold))
                     Text("完成")
-                        .font(.system(size: 15, weight: .semibold))
+                        .font(.system(size: 14, weight: .semibold))
                 }
                 .foregroundColor(.white)
-                .padding(.horizontal, 16)
-                .frame(height: 38)
+                .padding(.horizontal, 14)
+                .frame(height: 34)
                 .background(fsKeyActive)
-                .clipShape(RoundedRectangle(cornerRadius: 10))
+                .clipShape(RoundedRectangle(cornerRadius: 9))
             }
             .buttonStyle(PlainButtonStyle())
         }
-        .padding(.trailing, 14)
-        .padding(.top, 50)
-        .frame(width: width, alignment: .trailing)
+        .padding(.horizontal, hPad)
+        .frame(width: size.width, alignment: .trailing)
+        .offset(y: barY)
         .zIndex(10)
     }
 
-    private var hintToast: some View {
-        HStack(spacing: 8) {
+    private func hintToast(size: CGSize) -> some View {
+        let m = gridMetrics(width: size.width, height: size.height, count: layoutCount())
+        let toastY = max(m.top - 100, 10)
+        return HStack(spacing: 8) {
             Text("长按拖动快捷键可交换位置哦")
-                .font(.system(size: 14, weight: .medium))
+                .font(.system(size: 13, weight: .medium))
                 .foregroundColor(Color(hex: 0x9EC2FF))
             Button {
                 showHint = false
                 hintWork?.cancel()
             } label: {
                 Image(systemName: "xmark")
-                    .font(.system(size: 11, weight: .bold))
+                    .font(.system(size: 10, weight: .bold))
                     .foregroundColor(.white)
-                    .frame(width: 22, height: 22)
+                    .frame(width: 20, height: 20)
                     .background(Color.black.opacity(0.55))
                     .clipShape(Circle())
             }
             .buttonStyle(PlainButtonStyle())
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
         .background(Color(hex: 0x2A2D33, alpha: 0.96))
-        .clipShape(RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(0.12), lineWidth: 0.8))
+        .clipShape(RoundedRectangle(cornerRadius: 11))
+        .overlay(RoundedRectangle(cornerRadius: 11).stroke(Color.white.opacity(0.12), lineWidth: 0.8))
         .frame(maxWidth: .infinity, alignment: .center)
-        .padding(.top, 104)
+        .offset(y: toastY)
         .zIndex(10)
     }
 

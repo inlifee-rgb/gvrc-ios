@@ -228,7 +228,7 @@ struct SessionScreen: View {
                     editing: $shortcutEditing,
                     addRequested: $shortcutAdd,
                     onEdit: { shortcutEditItem = $0 },
-                    bottomInset: shortcutEditing ? 20 : 118
+                    bottomInset: 118
                 )
                 .ignoresSafeArea()
             }
