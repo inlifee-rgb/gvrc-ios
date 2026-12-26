@@ -78,6 +78,7 @@ struct RootView: View {
         .onAppear {
             model.scan()
             updates.check()
+            AccountCenter.shared.bootstrap()
         }
         .onReceive(updates.$message.compactMap { $0 }) { msg in
             model.showToast(msg)

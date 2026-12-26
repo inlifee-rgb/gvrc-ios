@@ -26,7 +26,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.gvrc.remote.ios
         PRODUCT_NAME: GvrcIOS
-        MARKETING_VERSION: "0.8.33"
+        MARKETING_VERSION: "0.8.34"
         CURRENT_PROJECT_VERSION: "46"
         GENERATE_INFOPLIST_FILE: NO
         INFOPLIST_FILE: GvrcIOS/Info.plist
