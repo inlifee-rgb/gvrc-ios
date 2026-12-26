@@ -3,16 +3,8 @@ import UIKit
 import AVKit
 import UniformTypeIdentifiers
 
-/// 0.8.23：会话切换前的设备快照（失败后可「切回」）。
-private struct SessionSwitchTarget {
-    let cfg: RemoteConfig
-    let name: String
-    let deviceId: String
-}
-
 struct SessionScreen: View {
     let req: SessionRequest
-    @ObservedObject var model: AppModel
     let onExit: () -> Void
 
     @StateObject private var engine: SessionEngine
@@ -31,32 +23,15 @@ struct SessionScreen: View {
     @State private var kbTab = 0      // 0 输入法(inputAccessoryView 页签条) / 1 快捷键 / 2 电脑键盘
     @State private var uiTimer: Timer?
     @StateObject private var pip = PipController()
-    // 0.8.23：切电脑
-    @State private var curName: String
-    @State private var curDeviceId: String
-    @State private var showSwitch = false
-    @State private var backTarget: SessionSwitchTarget?
-    @State private var pendingSwitchToast: String?
-    /// 0.8.24：退出防重入
-    @State private var exiting = false
-    // 0.8.25：悬浮快捷键 + 编辑态
-    @State private var shortcuts: [FloatingShortcut] = FloatingShortcutStore.load()
-    @State private var shortcutEditing = false
-    @State private var shortcutAdd = false
-    /// 0.8.28：编辑态点按某个快捷键 → 进入编辑该快捷键（改按键/名称）
-    @State private var shortcutEditItem: FloatingShortcut?
 
-    init(req: SessionRequest, model: AppModel, onExit: @escaping () -> Void) {
+    init(req: SessionRequest, onExit: @escaping () -> Void) {
         self.req = req
-        _model = ObservedObject(wrappedValue: model)
         self.onExit = onExit
         let e = SessionEngine(cfg: req.cfg)
         _engine = StateObject(wrappedValue: e)
         _ops = StateObject(wrappedValue: OpsState(engine: e))
         _transfer = StateObject(wrappedValue: FileTransferManager(engine: e))
         _audio = StateObject(wrappedValue: AudioChannel(engine: e))
-        _curName = State(initialValue: req.displayName)
-        _curDeviceId = State(initialValue: req.deviceId)
     }
 
     var body: some View {
@@ -75,7 +50,7 @@ struct SessionScreen: View {
                     viewOnly: ops.viewOnly,
                     virtualMouse: ops.virtualMouse,
                     smartMouse: ops.smartMouse,
-                    freeDrag: showKbPanel && !shortcutEditing,
+                    freeDrag: showKbPanel,
                     controller: zoomCtl,
                     onCursor: { nx, ny in
                         ops.lastNx = nx
@@ -86,8 +61,8 @@ struct SessionScreen: View {
             }
             .ignoresSafeArea()
 
-            // 缩放倍率浮标 + 一键还原（仅放大且非快捷键编辑态时显示）
-            if zoomCtl.zoom > 1.01 && !shortcutEditing {
+            // 缩放倍率浮标 + 一键还原（仅放大时显示）
+            if zoomCtl.zoom > 1.01 {
                 VStack {
                     HStack {
                         Spacer(minLength: 0)
@@ -111,7 +86,7 @@ struct SessionScreen: View {
             }
 
             // 鼠标按键浮层（「显示鼠标按键」开启时）
-            if engine.state == .connected && ops.showMouseButtons && !ops.viewOnly && !showKbPanel && !shortcutEditing && ops.panel.isEmpty {
+            if engine.state == .connected && ops.showMouseButtons && !ops.viewOnly && !showKbPanel && ops.panel.isEmpty {
                 HStack {
                     Spacer(minLength: 0)
                     VStack(spacing: 8) {
@@ -134,7 +109,7 @@ struct SessionScreen: View {
             }
 
             // 按键映射浮层（游戏键位 WASD / Space / Shift）
-            if engine.state == .connected && ops.keyMapping && !ops.viewOnly && !showKbPanel && !shortcutEditing && ops.panel.isEmpty {
+            if engine.state == .connected && ops.keyMapping && !ops.viewOnly && !showKbPanel && ops.panel.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
                     Spacer(minLength: 0)
                     GameKeyRow(keys: [("W", 0x57, 0x11), ("Shift", 0xA0, 0x2A)], engine: engine)
@@ -165,30 +140,10 @@ struct SessionScreen: View {
                         VStack(alignment: .leading, spacing: 4) {
                             HStack(spacing: 6) {
                                 statePill
-                                // 0.8.23：设备名 ▾ 变成按钮 → 弹出「切换电脑」面板
-                                Button {
-                                    guard engine.switchingTo == nil else { return }
-                                    ops.lastActivityAt = Date()
-                                    ops.panel = ""
-                                    showKbPanel = false
-                                    shortcutEditing = false
-                                    hideKeyboard()
-                                    showSwitch = true
-                                } label: {
-                                    HStack(spacing: 4) {
-                                        Text(curName)
-                                            .font(.system(size: 15, weight: .semibold))
-                                            .foregroundColor(.white)
-                                            .lineLimit(1)
-                                        Image(systemName: "chevron.down")
-                                            .font(.system(size: 10, weight: .bold))
-                                            .foregroundColor(Color.white.opacity(0.85))
-                                    }
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 10)
-                                    .contentShape(Rectangle())
-                                }
-                                .buttonStyle(PlainButtonStyle())
+                                Text(req.displayName)
+                                    .font(.system(size: 15, weight: .semibold))
+                                    .foregroundColor(.white)
+                                    .lineLimit(1)
                                 if ops.viewOnly {
                                     Text("仅观看")
                                         .font(.system(size: 10, weight: .semibold))
@@ -220,47 +175,26 @@ struct SessionScreen: View {
                 }
             }
 
-            // 0.8.25：悬浮快捷键层（快捷键页激活时常驻；长按或点「编辑」进入抖动编辑态）
-            if engine.state == .connected && ((showKbPanel && kbTab == 1) || shortcutEditing) {
-                FloatingShortcutLayer(
-                    engine: engine,
-                    shortcuts: $shortcuts,
-                    editing: $shortcutEditing,
-                    addRequested: $shortcutAdd,
-                    onEdit: { shortcutEditItem = $0 },
-                    bottomInset: 118
-                )
-                .ignoresSafeArea()
-            }
-
-            // 连接中 / 重新加载 / 切电脑浮层
+            // 连接中 / 重新加载浮层
             if engine.state == .connecting {
                 VStack(spacing: 14) {
                     ProgressView()
                         .progressViewStyle(CircularProgressViewStyle(tint: .white))
                         .scaleEffect(1.2)
-                    Text(connectingLabel)
+                    Text(engine.reloading ? "正在重新加载…" : "正在连接…")
                         .font(.system(size: 14))
                         .foregroundColor(.white)
                 }
-                .padding(.horizontal, 18)
-                .padding(.vertical, 14)
-                .background(engine.switchingTo != nil ? Color(hex: 0x000000, alpha: 0.66) : Color.clear)
-                .cornerRadius(14)
             }
 
             // 失败/断开浮层
             if engine.state == .failed {
                 let authFailed = (engine.failReason ?? "").contains("鉴权失败")
-                let failedTitle: String = {
-                    if backTarget != nil { return "切换到 \(curName) 失败" }
-                    return everConnected ? "连接已断开" : "连接失败"
-                }()
                 VStack(spacing: 0) {
                     Image(systemName: "exclamationmark.triangle")
                         .font(.system(size: 40))
                         .foregroundColor(Color(hex: 0xFF6B6B))
-                    Text(failedTitle)
+                    Text(everConnected ? "连接已断开" : "连接失败")
                         .font(.system(size: 18, weight: .semibold))
                         .foregroundColor(.white)
                         .padding(.top, 10)
@@ -291,19 +225,11 @@ struct SessionScreen: View {
                         .buttonStyle(PrimaryButtonStyle(height: 42, fillWidth: false))
                         .padding(.top, 14)
                     } else {
-                        Button("重试") {
+                        Button("重新连接") {
                             engine.reconnect()
                         }
                         .buttonStyle(PrimaryButtonStyle(height: 42, fillWidth: false))
                         .padding(.top, 20)
-                    }
-                    if let b = backTarget {
-                        Button("切回 \(b.name)") {
-                            switchBack()
-                        }
-                        .buttonStyle(OutlineButtonStyle(height: 42))
-                        .frame(width: 200)
-                        .padding(.top, 10)
                     }
                     Button("返回首页") {
                         exitSession()
@@ -318,7 +244,7 @@ struct SessionScreen: View {
 
             // 二级面板（操作 / 系统快捷操作 / 更多 / 工具 / 安全 / 外设 / 屏幕 / 画质 / 操控指南 / 网络状态）
             // 0.8.12：对齐 UU——只占底部约 55% 屏高、半透明毛玻璃，上半屏透出远端画面，点上半屏空白处关闭。
-            if engine.state == .connected && !ops.panel.isEmpty && !showKbPanel && !shortcutEditing {
+            if engine.state == .connected && !ops.panel.isEmpty && !showKbPanel {
                 GeometryReader { pg in
                     let panelH = ops.panel == "files"
                         ? min(pg.size.height * 0.88, pg.size.height - 62)
@@ -339,7 +265,7 @@ struct SessionScreen: View {
             }
 
             // 底部四按钮栏：展示所有窗口（Win+Tab） / 显示桌面（Win+D） / 键盘 / 操作（贯穿会话内所有页面）
-            if engine.state == .connected && !showKbPanel && !shortcutEditing && toolbarVisible {
+            if engine.state == .connected && !showKbPanel && toolbarVisible {
                 VStack(spacing: 0) {
                     Spacer(minLength: 0)
                     HStack(spacing: 0) {
@@ -391,12 +317,6 @@ struct SessionScreen: View {
                         ZStack(alignment: .bottom) {
                             KeyboardPanel(engine: engine, tab: $kbTab, onClose: {
                                 showKbPanel = false
-                                shortcutEditing = false
-                                hideKeyboard()
-                            }, onEditShortcuts: {
-                                shortcuts = FloatingShortcutStore.load()
-                                showKbPanel = false
-                                shortcutEditing = true
                                 hideKeyboard()
                             })
                             .frame(maxWidth: .infinity)
@@ -406,28 +326,6 @@ struct SessionScreen: View {
                     }
                     .ignoresSafeArea(.container, edges: .bottom)
                     .ignoresSafeArea(.keyboard, edges: .bottom)
-                }
-            }
-
-            // 0.8.23：切换电脑面板（底部浮层；点上半屏空白处关闭）
-            if showSwitch && engine.state != .connecting {
-                ZStack(alignment: .bottom) {
-                    Color.black.opacity(0.3)
-                        .ignoresSafeArea()
-                        .contentShape(Rectangle())
-                        .onTapGesture { showSwitch = false }
-                    SwitchDeviceSheet(
-                        model: model,
-                        transfer: transfer,
-                        cfg: engine.cfg,
-                        currentDeviceId: curDeviceId,
-                        currentName: curName,
-                        onPick: { host, port, mediaPort, name, deviceKey, code in
-                            showSwitch = false
-                            performSwitch(host: host, port: port, mediaPort: mediaPort, name: name, deviceKey: deviceKey, code: code)
-                        },
-                        onClose: { showSwitch = false }
-                    )
                 }
             }
 
@@ -450,61 +348,33 @@ struct SessionScreen: View {
         }
         .statusBar(hidden: true)
         .ignoresSafeArea(.keyboard, edges: .bottom)
-        .sheet(isPresented: $shortcutAdd) {
-            ShortcutAddSheet { item in
-                shortcuts.append(item)
-                FloatingShortcutStore.save(shortcuts)
-            }
-        }
-        .sheet(item: $shortcutEditItem) { item in
-            ShortcutAddSheet(editing: item) { updated in
-                if let i = shortcuts.firstIndex(where: { $0.id == updated.id }) {
-                    shortcuts[i] = updated
-                    FloatingShortcutStore.save(shortcuts)
-                }
-            }
-        }
         .onAppear { setup() }
-        .onChange(of: curName) { ops.currentDeviceName = $0 }
         .onDisappear {
             uiTimer?.invalidate()
             uiTimer = nil
             UIApplication.shared.isIdleTimerDisabled = false
             setKeyboardWindowStyle(.unspecified)
             hideKeyboard()
-            // 0.8.24：先停网络，再释放音频（stopAll 已改为后台队列停 AVAudioEngine，不再卡主线程）
-            engine.stop()
             audio.stopAll()
+            engine.stop()
         }
         .onChange(of: engine.state) { newState in
             if newState == .connected {
                 everConnected = true
                 retryCode = ""
-                // 0.8.3：连接成功后记住验证码，下次直接进入会话（0.8.23：按当前设备 key 保存，切电脑后跟着换）
-                Prefs.saveCode(engine.cfg.password, keys: [curDeviceId, engine.cfg.host])
-                if let switched = pendingSwitchToast {
-                    pendingSwitchToast = nil
-                    backTarget = nil
-                    ops.toast("已切换到 \(switched)")
-                }
+                // 0.8.3：连接成功后记住验证码，下次直接进入会话
+                Prefs.saveCode(engine.cfg.password, keys: [req.deviceId, req.cfg.host])
                 syncHostConfig()
-                // 0.8.35：被控端声音默认关闭，不再连上自动开启；只有用户主动打开才开启
+                // 0.8.37：声音默认关闭，连接时不自动开声音（之前连接即启动 AVAudioEngine 会卡主线程，且声音关不掉）
                 ops.speakerOn = audio.speakerOn
                 if ops.micOn && !audio.micOn { audio.setMic(true) }
-                // 0.8.18：每次连上（含重连）都要按当前开关重发 Audio=31 / Mic=36，
-                // Host 新会话的 AudioOn/MicOn 默认为 false，仅靠本地状态判断会让重连后静默失声
-                audio.resendToHost()
-                // 0.8.20：按持久化会话画质对齐主机实际编码档位（重连后 Host 复位为全局预设）
-                engine.syncVideo(fps: ops.fps, kbps: ops.kbps)
                 if req.initialPanel == "files" {
                     ops.panel = "files"
                 }
             } else if newState == .failed {
-                shortcutEditing = false
-                shortcutAdd = false
                 // 验证码已失效（被控端改了长期验证码）：清掉旧记录，提示重新输入
                 if (engine.failReason ?? "").contains("鉴权失败") {
-                    Prefs.clearCode(keys: [curDeviceId, engine.cfg.host])
+                    Prefs.clearCode(keys: [req.deviceId, req.cfg.host])
                 }
             }
         }
@@ -512,12 +382,8 @@ struct SessionScreen: View {
             if phase == .background {
                 // 程序切到后台：系统会挂起网络，连接随之断开
                 wasBackground = true
-                // 0.8.30：后台释放音频会话，不能占着音频通道把其他 App 的音乐挤到听筒
-                audio.suspendForBackground()
             } else if phase == .active, wasBackground {
                 wasBackground = false
-                // 0.8.30：回前台先恢复音频会话，再重连
-                audio.resumeAfterForeground()
                 // 0.8.3：切回来不退出、不报断开，直接显示「正在重新加载…」并自动重连
                 engine.reconnect()
             }
@@ -581,16 +447,10 @@ struct SessionScreen: View {
 
     // MARK: - 状态与动作
 
-    private var connectingLabel: String {
-        if let name = engine.switchingTo { return "正在切换到 \(name)…" }
-        return engine.reloading ? "正在重新加载…" : "正在连接…"
-    }
-
     private var statusLine: String {
         switch engine.state {
         case .connecting:
-            if let name = engine.switchingTo { return "正在切换到 \(name)…" }
-            return engine.reloading ? "正在重新加载会话…" : "正在连接 \(engine.cfg.host):\(engine.cfg.port) …"
+            return engine.reloading ? "正在重新加载会话…" : "正在连接 \(req.cfg.host):\(req.cfg.port) …"
         case .failed:
             return everConnected ? "已断开" : "连接失败"
         case .connected:
@@ -611,21 +471,12 @@ struct SessionScreen: View {
     private func setup() {
         UIApplication.shared.isIdleTimerDisabled = true
         ops.onExit = { exitSession() }
-        ops.onSwitchDevice = {
-            ops.panel = ""
-            showKbPanel = false
-            hideKeyboard()
-            showSwitch = true
-        }
-        ops.currentDeviceName = curName
         ops.onRotate = { rotateScreen() }
         ops.onPip = { enterPip() }
         ops.onPickFile = { ops.panel = "files" }
-        ops.speakerOn = audio.speakerOn
         ops.onSpeaker = { on in
             audio.setSpeaker(on)
             ops.speakerOn = audio.speakerOn
-            if !audio.message.isEmpty { ops.toast(audio.message) }
         }
         ops.onMic = { on in
             ops.micOn = on
@@ -635,7 +486,6 @@ struct SessionScreen: View {
         }
         ops.onVolume = { v in audio.volume = v }
         engine.onHostNotice = { text in ops.toast(text) }
-        engine.onSessionReset = { transfer.resetForReconnect() }
         engine.onClipboard = { text in
             handleClipboard(text)
         }
@@ -720,48 +570,10 @@ struct SessionScreen: View {
         }
     }
 
-    // MARK: - 0.8.23 切电脑
-
-    /// 会话内直接切换到另一台电脑：保留解码器/音频/画质等设置，只换连接目标。
-    private func performSwitch(host: String, port: UInt16, mediaPort: UInt16, name: String, deviceKey: String, code: String) {
-        let clientName = "GVRC-iOS-" + UIDevice.current.model.replacingOccurrences(of: " ", with: "")
-        let newCfg = RemoteConfig(
-            host: host,
-            port: port,
-            mediaPort: mediaPort,
-            password: code,
-            clientName: clientName,
-            fps: ops.fps,
-            kbps: ops.kbps
-        )
-        // 记下当前连接，切换失败时可一键切回
-        backTarget = SessionSwitchTarget(cfg: engine.cfg, name: curName, deviceId: curDeviceId)
-        model.pushRecent(name: name, id: deviceKey)
-        Prefs.addKnownHost(host)
-        curName = name
-        curDeviceId = deviceKey
-        pendingSwitchToast = name
-        hideKeyboard()
-        engine.switchHost(to: newCfg, name: name)
-    }
-
-    /// 切换失败后撤销本次操作，连回原电脑。
-    private func switchBack() {
-        guard let b = backTarget else { return }
-        backTarget = nil
-        curName = b.name
-        curDeviceId = b.deviceId
-        pendingSwitchToast = b.name
-        engine.switchHost(to: b.cfg, name: b.name)
-    }
-
     private func exitSession() {
-        if exiting { return }
-        exiting = true
         transfer.close()
         hideKeyboard()
-        // 0.8.24：让当前这次点按事件先结束再收起 fullScreenCover，避免在按钮响应中同步拆控制器卡住
-        DispatchQueue.main.async { onExit() }
+        onExit()
     }
 }
 
