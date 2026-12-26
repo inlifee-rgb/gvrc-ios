@@ -102,6 +102,22 @@ final class AppModel: ObservableObject {
                 previews[rec.deviceId] = img
             }
         }
+        AccountCenter.shared.startCloudSync()
+    }
+
+    /// 0.8.38：点击云同步主机 → 输入验证码直连（同一局域网优先走 lanIp）。
+    func connectCloud(_ h: CloudHost) {
+        let target = h.lanIp.isEmpty ? h.hostId : h.lanIp
+        if let saved = Prefs.savedCode(keys: [h.hostId, h.lanIp, target]), !saved.isEmpty {
+            connectByTarget(target, code: saved)
+            return
+        }
+        askCode(
+            title: "连接到 \(h.name)",
+            subtitle: "请输入被控电脑上显示的 6 位验证码；连接成功后会记住，下次无需再输。"
+        ) { [weak self] code in
+            self?.connectByTarget(target, code: code)
+        }
     }
 
     // MARK: - Toast

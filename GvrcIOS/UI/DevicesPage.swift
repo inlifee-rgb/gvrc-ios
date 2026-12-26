@@ -115,7 +115,9 @@ private struct GroupHeader: View {
 
 struct DevicesPage: View {
     @ObservedObject var model: AppModel
+    @ObservedObject private var account = AccountCenter.shared
     @State private var onlineOpen = true
+    @State private var cloudOpen = true
     @State private var offlineOpen = true
 
     private var offline: [RecentDevice] {
@@ -143,6 +145,38 @@ struct DevicesPage: View {
                 }
                 .padding(.top, 14)
                 .padding(.bottom, 10)
+
+                // 0.8.38：同账号云同步设备（Windows 上报 + 桌面壁纸预览）
+                if account.snapshot.isBound || !account.cloudHosts.isEmpty {
+                    GroupHeader(text: "云同步设备 \(account.cloudHosts.count)", open: cloudOpen) {
+                        cloudOpen.toggle()
+                    }
+                    if cloudOpen {
+                        if account.cloudHosts.isEmpty {
+                            WhiteCardBox {
+                                VStack(spacing: 6) {
+                                    Text("正在同步账号下的电脑…")
+                                        .font(.system(size: 13, weight: .semibold))
+                                        .foregroundColor(Theme.ink)
+                                    Text("在 Windows 端登录同一个无限猫账号后，电脑会自动出现在这里。")
+                                        .font(.system(size: 11.5))
+                                        .foregroundColor(Theme.muted)
+                                        .multilineTextAlignment(.center)
+                                }
+                                .padding(.vertical, 18)
+                                .frame(maxWidth: .infinity)
+                            }
+                        } else {
+                            ForEach(account.cloudHosts) { h in
+                                CloudRow(host: h, preview: account.cloudPreview(for: h)) {
+                                    model.connectCloud(h)
+                                }
+                                Spacer().frame(height: 10)
+                            }
+                        }
+                    }
+                    Spacer().frame(height: 6)
+                }
 
                 if model.devices.isEmpty {
                     GroupHeader(text: model.scanning ? "在线设备 0 · 正在扫描…" : "在线设备 0", open: onlineOpen) {
@@ -256,6 +290,7 @@ struct DevicesPage: View {
         }
         .refreshable {
             model.scan()
+            account.refreshCloudHosts()
         }
     }
 
@@ -265,6 +300,71 @@ struct DevicesPage: View {
             return "每 7 秒自动刷新局域网设备 · 最近扫描 \(scanTimeFormatter.string(from: at))"
         }
         return "同一 Wi-Fi 下的电脑会自动出现在这里"
+    }
+}
+
+/// 0.8.38：云同步主机卡片（同账号 Windows 上报，带桌面壁纸预览）
+private struct CloudRow: View {
+    let host: CloudHost
+    var preview: UIImage? = nil
+    let onTap: () -> Void
+
+    var body: some View {
+        Button(action: onTap) {
+            HStack(spacing: 12) {
+                ZStack(alignment: .topLeading) {
+                    if let img = preview {
+                        Image(uiImage: img)
+                            .resizable()
+                            .scaledToFill()
+                            .frame(width: 148, height: 92)
+                            .clipped()
+                    } else {
+                        DeviceThumb(id: host.hostId)
+                            .frame(width: 148, height: 92)
+                    }
+                    HStack(spacing: 4) {
+                        Circle().fill(host.online ? Theme.green : Theme.muted).frame(width: 6, height: 6)
+                        Text(host.online ? "在线" : "离线")
+                            .font(.system(size: 10))
+                            .foregroundColor(.white)
+                    }
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background(Color(hex: 0x000000, alpha: 0.6))
+                    .clipShape(Capsule())
+                    .padding(6)
+                }
+                .frame(width: 148, height: 92)
+
+                VStack(alignment: .leading, spacing: 7) {
+                    Text(host.name)
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundColor(Theme.ink)
+                        .lineLimit(1)
+                    HStack(spacing: 6) {
+                        InfoChip(text: "云同步", icon: "icloud")
+                        if !host.lanIp.isEmpty {
+                            Text(host.lanIp)
+                                .font(.system(size: 11))
+                                .foregroundColor(Theme.muted)
+                                .lineLimit(1)
+                        }
+                    }
+                }
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(Theme.chevron)
+                    .padding(.trailing, 14)
+                    .layoutPriority(1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .frame(height: 92)
+            .background(Theme.card)
+            .clipShape(RoundedRectangle(cornerRadius: 16))
+        }
+        .buttonStyle(PlainButtonStyle())
     }
 }
 

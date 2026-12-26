@@ -436,6 +436,72 @@ enum AccountAPI {
             "code": code
         ], completion: completion)
     }
+
+    /// 0.8.38：同账号云同步主机列表。
+    static func listHosts(token: String, completion: @escaping (Result<[[String: Any]], AccountError>) -> Void) {
+        request("/hosts", method: "GET", token: token, body: nil) { result in
+            switch result {
+            case .success(let data):
+                let arr = data["hosts"] as? [[String: Any]] ?? []
+                completion(.success(arr))
+            case .failure(let err):
+                completion(.failure(err))
+            }
+        }
+    }
+
+    /// 0.8.38：带 Bearer 拉取主机桌面壁纸（previewUrl 形如 /api/v1/hosts/<id>/preview?v=...）。
+    static func fetchPreview(path: String, token: String, completion: @escaping (Data?) -> Void) {
+        guard !path.isEmpty, !token.isEmpty else { completion(nil); return }
+        let urlStr = path.hasPrefix("http") ? path : (baseURL.hasSuffix("/api/v1") ? "https://gvrc-api.dorimi.cn" + path : baseURL + path)
+        guard let url = URL(string: urlStr) else { completion(nil); return }
+        var req = URLRequest(url: url)
+        req.cachePolicy = .useProtocolCachePolicy
+        req.timeoutInterval = 15
+        req.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+        URLSession.shared.dataTask(with: req) { data, resp, _ in
+            if let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode), let d = data, d.count > 100 {
+                completion(d)
+            } else {
+                completion(nil)
+            }
+        }.resume()
+    }
+}
+
+// MARK: - 云同步主机（0.8.38：同账号下 Windows 主机列表 + 桌面壁纸预览）
+struct CloudHost: Identifiable, Equatable {
+    var id: String = ""
+    var hostId: String = ""
+    var name: String = "我的电脑"
+    var platform: String = "windows"
+    var appVersion: String = ""
+    var lanIp: String = ""
+    var controlPort: Int = 21116
+    var mediaPort: Int = 21117
+    var online: Bool = false
+    var lastSeenAt: Int64 = 0
+    var previewUrl: String = ""
+
+    init(dict: [String: Any]) {
+        id = dict["id"] as? String ?? ""
+        hostId = dict["hostId"] as? String ?? ""
+        name = (dict["name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "我的电脑"
+        platform = dict["platform"] as? String ?? "windows"
+        appVersion = dict["appVersion"] as? String ?? ""
+        lanIp = dict["lanIp"] as? String ?? ""
+        controlPort = (dict["controlPort"] as? Int) ?? Int((dict["controlPort"] as? Double) ?? 21116)
+        mediaPort = (dict["mediaPort"] as? Int) ?? Int((dict["mediaPort"] as? Double) ?? 21117)
+        online = dict["online"] as? Bool ?? false
+        lastSeenAt = Int64((dict["lastSeenAt"] as? Int64) ?? Int64((dict["lastSeenAt"] as? Double) ?? 0))
+        previewUrl = dict["previewUrl"] as? String ?? ""
+    }
+
+    var urlKey: String { id + "|" + previewUrl }
+
+    static func == (a: CloudHost, b: CloudHost) -> Bool {
+        return a.id == b.id && a.name == b.name && a.online == b.online && a.lanIp == b.lanIp && a.previewUrl == b.previewUrl && a.appVersion == b.appVersion
+    }
 }
 
 final class AccountCenter: ObservableObject {
@@ -443,6 +509,12 @@ final class AccountCenter: ObservableObject {
 
     @Published private(set) var snapshot: AccountSnapshot
     @Published private(set) var syncing = false
+    /// 0.8.38：账号云同步主机与桌面壁纸预览
+    @Published var cloudHosts: [CloudHost] = []
+    @Published var cloudPreviews: [String: UIImage] = [:]
+    private var cloudTimer: Timer?
+    private var hostingBusy = false
+    private var previewLoading: Set<String> = []
 
     private let d = UserDefaults.standard
     private let kInstall = "gvrc.account.installId"
@@ -530,6 +602,7 @@ final class AccountCenter: ObservableObject {
                     }
                     self.persist(s)
                     self.syncing = false
+                    self.refreshCloudHosts()
                 }
             case .failure:
                 if preferAccess && !self.snapshot.accessToken.isEmpty {
@@ -539,6 +612,67 @@ final class AccountCenter: ObservableObject {
                 }
             }
         }
+    }
+
+    /// 0.8.38：登录/绑定成功后启动云主机轮询（15s），未绑定邮箱时不请求。
+    func startCloudSync() {
+        refreshCloudHosts()
+        if cloudTimer != nil { return }
+        cloudTimer = Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in
+            self?.refreshCloudHosts()
+        }
+        if let t = cloudTimer { RunLoop.main.add(t, forMode: .common) }
+    }
+
+    var cloudToken: String {
+        if !snapshot.accessToken.isEmpty { return snapshot.accessToken }
+        return snapshot.deviceToken
+    }
+
+    /// 0.8.38：拉取 /hosts 并下载每台主机的壁纸预览（带 Bearer）。
+    func refreshCloudHosts() {
+        guard !snapshot.email.isEmpty else {
+            if !cloudHosts.isEmpty { cloudHosts = [] }
+            return
+        }
+        let token = cloudToken
+        guard !token.isEmpty, !hostingBusy else { return }
+        hostingBusy = true
+        AccountAPI.listHosts(token: token) { [weak self] result in
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.hostingBusy = false
+                switch result {
+                case .success(let raw):
+                    let hosts = raw.map { CloudHost(dict: $0) }
+                    if hosts != self.cloudHosts { self.cloudHosts = hosts }
+                    let live = Set(hosts.map { $0.id })
+                    for key in self.cloudPreviews.keys where !live.contains(key) {
+                        self.cloudPreviews.removeValue(forKey: key)
+                    }
+                    for h in hosts {
+                        guard !h.previewUrl.isEmpty else { continue }
+                        let cacheKey = h.urlKey
+                        if self.cloudPreviews[cacheKey] != nil { continue }
+                        if self.previewLoading.contains(cacheKey) { continue }
+                        self.previewLoading.insert(cacheKey)
+                        AccountAPI.fetchPreview(path: h.previewUrl, token: token) { [weak self] data in
+                            DispatchQueue.main.async {
+                                self?.previewLoading.remove(cacheKey)
+                                guard let self = self, let d = data, let img = UIImage(data: d) else { return }
+                                self.cloudPreviews[cacheKey] = img
+                            }
+                        }
+                    }
+                case .failure:
+                    break
+                }
+            }
+        }
+    }
+
+    func cloudPreview(for host: CloudHost) -> UIImage? {
+        return cloudPreviews[host.urlKey]
     }
 
     func ensureDeviceToken(_ completion: @escaping (String?) -> Void) {
@@ -595,6 +729,7 @@ final class AccountCenter: ObservableObject {
                     s.accessToken = data["accessToken"] as? String ?? s.accessToken
                     self.persist(s)
                     self.refreshMe(preferAccess: true)
+                    DispatchQueue.main.async { self.startCloudSync() }
                     completion(.success(()))
                 case .failure(let msg):
                     completion(.failure(AccountError(msg.message)))
