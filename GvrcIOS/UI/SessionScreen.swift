@@ -488,11 +488,8 @@ struct SessionScreen: View {
                     ops.toast("已切换到 \(switched)")
                 }
                 syncHostConfig()
-                // 0.8.14：连上即自动打开被控端声音（对齐 UU）；麦克风按上次设置恢复（需权限）
-                if !audio.speakerOn {
-                    ops.speakerOn = true
-                    audio.setSpeaker(true)
-                }
+                // 0.8.35：被控端声音默认关闭，不再连上自动开启；只有用户主动打开才开启
+                ops.speakerOn = audio.speakerOn
                 if ops.micOn && !audio.micOn { audio.setMic(true) }
                 // 0.8.18：每次连上（含重连）都要按当前开关重发 Audio=31 / Mic=36，
                 // Host 新会话的 AudioOn/MicOn 默认为 false，仅靠本地状态判断会让重连后静默失声
@@ -624,7 +621,12 @@ struct SessionScreen: View {
         ops.onRotate = { rotateScreen() }
         ops.onPip = { enterPip() }
         ops.onPickFile = { ops.panel = "files" }
-        ops.onSpeaker = { on in audio.setSpeaker(on) }
+        ops.speakerOn = audio.speakerOn
+        ops.onSpeaker = { on in
+            audio.setSpeaker(on)
+            ops.speakerOn = audio.speakerOn
+            if !audio.message.isEmpty { ops.toast(audio.message) }
+        }
         ops.onMic = { on in
             ops.micOn = on
             SessionPrefs.micOn = on

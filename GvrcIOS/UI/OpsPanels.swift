@@ -73,7 +73,7 @@ final class OpsState: ObservableObject {
     // 工具 / 外设
     @Published var wowNotify = SessionPrefs.wowNotify
     @Published var micOn = SessionPrefs.micOn
-    @Published var speakerOn = true
+    @Published var speakerOn = false
     @Published var audioVolume: Float = 1.0
     @Published var micQuickBar = SessionPrefs.micQuickBar
     @Published var gamepadId = SessionPrefs.gamepadId
