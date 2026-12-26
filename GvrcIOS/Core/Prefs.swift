@@ -29,11 +29,12 @@ struct QualityPreset: Identifiable {
 }
 
 enum QualityPresets {
-    static let defaultKey = "hd"
+    // 0.8.36：手机默认改为 30fps/8Mbps（均衡）。之前默认 60fps/12Mbps 在 5G/外网/UDP 丢包下很容易堆积卡死。
+    static let defaultKey = "balanced"
     static let all: [QualityPreset] = [
         QualityPreset(key: "smooth", title: "流畅", desc: "30 fps · 4 Mbps · 省流量，适合手机流量/弱网", fps: 30, kbps: 4000),
-        QualityPreset(key: "balanced", title: "均衡", desc: "30 fps · 8 Mbps · 清晰度与流畅度平衡", fps: 30, kbps: 8000),
-        QualityPreset(key: "hd", title: "高清（默认）", desc: "60 fps · 12 Mbps · 高帧率高码率，局域网清晰流畅", fps: 60, kbps: 12000),
+        QualityPreset(key: "balanced", title: "均衡（默认）", desc: "30 fps · 8 Mbps · 清晰度与流畅度平衡，外网更稳", fps: 30, kbps: 8000),
+        QualityPreset(key: "hd", title: "高清", desc: "60 fps · 12 Mbps · 高帧率高码率，局域网清晰流畅", fps: 60, kbps: 12000),
         QualityPreset(key: "uhd", title: "超清 2K", desc: "60 fps · 20 Mbps · 2K/高分屏满血清晰度，局域网首选", fps: 60, kbps: 20000),
         QualityPreset(key: "esports", title: "电竞 90", desc: "90 fps · 12 Mbps · 高帧率低延迟（对齐 Windows 0.29）", fps: 90, kbps: 12000),
         QualityPreset(key: "pro", title: "极速 144", desc: "144 fps · 16 Mbps · 极致响应（源桌面需高刷）", fps: 144, kbps: 16000)
@@ -115,6 +116,15 @@ enum Prefs {
                 d.set(q, forKey: kQuality)
             }
             d.set(true, forKey: migratedKey)
+        }
+        // 0.8.36：把老版本默认迁移出来的 60fps/12Mbps 一次性降到更稳的 30fps/8Mbps，之后用户手动改回高清不再覆盖
+        let balancedKey = "gvrc.qualityV3BalancedMigrated"
+        if !d.bool(forKey: balancedKey) {
+            if q == "hd" {
+                q = "balanced"
+                d.set(q, forKey: kQuality)
+            }
+            d.set(true, forKey: balancedKey)
         }
         // 0.8.20：白名单直接从 QualityPresets.all 派生，避免新增 esports/pro 档位后重启被静默打回默认高清
         if let q = q, QualityPresets.all.contains(where: { $0.key == q }) { return q }
