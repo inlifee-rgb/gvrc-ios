@@ -8,6 +8,8 @@ struct SessionRequest: Identifiable {
     let displayName: String
     let deviceId: String
     var initialPanel: String = ""
+    /// 0.8.39：云中继会话持有隧道，退出会话时关闭
+    var relay: CloudRelayTunnel? = nil
 }
 
 struct DlgField: Identifiable {
@@ -69,6 +71,7 @@ final class AppModel: ObservableObject {
 
     private var toastWork: DispatchWorkItem?
     private var scanBusy = false
+    private var pendingCloudTunnel: CloudRelayTunnel?
 
     init() {
         favorites = Prefs.loadFavorites()
@@ -105,18 +108,66 @@ final class AppModel: ObservableObject {
         AccountCenter.shared.startCloudSync()
     }
 
-    /// 0.8.38：点击云同步主机 → 输入验证码直连（同一局域网优先走 lanIp）。
+    /// 0.8.39：点击云同步主机 → 同 Wi-Fi 已发现则走局域网直连，否则自动走云端中继（不显示也不去连 192 私网 IP）。
     func connectCloud(_ h: CloudHost) {
-        let target = h.lanIp.isEmpty ? h.hostId : h.lanIp
-        if let saved = Prefs.savedCode(keys: [h.hostId, h.lanIp, target]), !saved.isEmpty {
-            connectByTarget(target, code: saved)
+        guard h.online else {
+            showToast("电脑当前离线，请确认电脑端已打开新版无限猫并登录同一账号")
+            return
+        }
+        let name = aliasName(keys: [h.hostId], fallback: h.name.isEmpty ? "我的电脑" : h.name)
+        let codeKeys = [h.hostId, h.lanIp, "127.0.0.1"]
+        if let d = devices.first(where: { $0.announce.deviceId == h.hostId }) {
+            // 同一 Wi-Fi 下已发现本机：直接局域网直连更快
+            if let saved = Prefs.savedCode(keys: codeKeys), !saved.isEmpty {
+                startSession(host: d.address, port: d.announce.controlPort, mediaPort: d.announce.mediaPort,
+                             name: name, idForRecent: h.hostId, code: saved)
+                return
+            }
+            askCode(title: "连接到 \(name)", subtitle: "请输入被控电脑上显示的 6 位验证码；连接成功后会记住，下次无需再输。") { [weak self] code in
+                self?.startSession(host: d.address, port: d.announce.controlPort, mediaPort: d.announce.mediaPort,
+                                   name: name, idForRecent: h.hostId, code: code)
+            }
+            return
+        }
+        let beginRelay: (String) -> Void = { [weak self] code in
+            self?.connectCloudRelay(h, name: name, code: code)
+        }
+        if let saved = Prefs.savedCode(keys: codeKeys), !saved.isEmpty {
+            beginRelay(saved)
             return
         }
         askCode(
-            title: "连接到 \(h.name)",
-            subtitle: "请输入被控电脑上显示的 6 位验证码；连接成功后会记住，下次无需再输。"
-        ) { [weak self] code in
-            self?.connectByTarget(target, code: code)
+            title: "连接到 \(name)",
+            subtitle: "请输入被控电脑上显示的 6 位验证码；将通过云端中继连接，连接成功后会自动记住。"
+        ) { code in
+            beginRelay(code)
+            return nil
+        }
+    }
+
+    /// 0.8.39：建立云端中继隧道（本地回环端口 → WebSocket → 被控电脑），成功后启动会话。
+    private func connectCloudRelay(_ h: CloudHost, name: String, code: String) {
+        let token = AccountCenter.shared.cloudToken
+        guard !token.isEmpty else {
+            showToast("请先登录无限猫账号，再连接云同步设备")
+            return
+        }
+        pendingCloudTunnel?.stop()
+        let tunnel = CloudRelayTunnel(hostId: h.hostId, token: token)
+        pendingCloudTunnel = tunnel
+        showToast("正在建立云端连接…")
+        tunnel.start { [weak self, weak tunnel] result in
+            guard let self = self else { tunnel?.stop(); return }
+            if self.pendingCloudTunnel === tunnel { self.pendingCloudTunnel = nil }
+            switch result {
+            case .success(let eps):
+                self.startSession(host: "127.0.0.1", port: eps.controlPort, mediaPort: eps.mediaPort,
+                                  name: name, idForRecent: h.hostId, code: code, recordRecent: false, relay: tunnel)
+            case .failure(let err):
+                tunnel?.stop()
+                let msg = (err as? LocalizedError)?.errorDescription ?? "无法连接云端中继，请稍后重试"
+                self.showToast(msg)
+            }
         }
     }
 
@@ -329,7 +380,8 @@ final class AppModel: ObservableObject {
         return (nil, Limits.defaultControlPort)
     }
 
-    func startSession(host: String, port: UInt16, mediaPort: UInt16, name: String, idForRecent: String, code: String) {
+    func startSession(host: String, port: UInt16, mediaPort: UInt16, name: String, idForRecent: String, code: String,
+                      recordRecent: Bool = true, relay: CloudRelayTunnel? = nil) {
         let preset = QualityPresets.byKey(quality)
         let cfg = RemoteConfig(
             host: host,
@@ -340,13 +392,15 @@ final class AppModel: ObservableObject {
             fps: preset.fps,
             kbps: preset.kbps
         )
-        pushRecent(name: name, id: idForRecent, host: host)
-        Prefs.addKnownHost(host)
+        if recordRecent {
+            pushRecent(name: name, id: idForRecent, host: host)
+            Prefs.addKnownHost(host)
+        }
         detail = nil
         let panel = pendingInitialPanel
         pendingInitialPanel = ""
         session = SessionRequest(cfg: cfg, displayName: name.isEmpty ? idForRecent : name,
-                                 deviceId: idForRecent, initialPanel: panel)
+                                 deviceId: idForRecent, initialPanel: panel, relay: relay)
     }
 
     func connectByTarget(_ targetRaw: String, code: String, known: DiscoveredDevice? = nil) {

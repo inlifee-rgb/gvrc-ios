@@ -24,6 +24,7 @@
 		BB368342FC336EEFDA91ECBF /* DevicesPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 94F119F8165449B0078D8D76 /* DevicesPage.swift */; };
 		A1B2C3D4E5F60718293A4B5C /* SwitchDeviceSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2C3D4E5F60718293A4B5C6D /* SwitchDeviceSheet.swift */; };
 		FSC0000000000000000000001 /* FloatingShortcuts.swift in Sources */ = {isa = PBXBuildFile; fileRef = FSC0000000000000000000002 /* FloatingShortcuts.swift */; };
+		CLD0000000000000000000001 /* CloudRelay.swift in Sources */ = {isa = PBXBuildFile; fileRef = CLD0000000000000000000002 /* CloudRelay.swift */; };
 		2925CD21646D68021F3DF31B /* Dialogs.swift in Sources */ = {isa = PBXBuildFile; fileRef = 783DA1224C07128A11045EA1 /* Dialogs.swift */; };
 		ECC1AF9B0367960CBC79F252 /* FavoritesPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = A781444ED166975F96702E17 /* FavoritesPage.swift */; };
 		9F2BAB751F85E806CA3A4550 /* KeyboardBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = F480FDACCB9423F27412A800 /* KeyboardBar.swift */; };
@@ -66,6 +67,7 @@
 		94F119F8165449B0078D8D76 /* DevicesPage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DevicesPage.swift; sourceTree = "<group>"; };
 		B2C3D4E5F60718293A4B5C6D /* SwitchDeviceSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SwitchDeviceSheet.swift; sourceTree = "<group>"; };
 		FSC0000000000000000000002 /* FloatingShortcuts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FloatingShortcuts.swift; sourceTree = "<group>"; };
+		CLD0000000000000000000002 /* CloudRelay.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudRelay.swift; sourceTree = "<group>"; };
 		783DA1224C07128A11045EA1 /* Dialogs.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Dialogs.swift; sourceTree = "<group>"; };
 		A781444ED166975F96702E17 /* FavoritesPage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FavoritesPage.swift; sourceTree = "<group>"; };
 		F480FDACCB9423F27412A800 /* KeyboardBar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyboardBar.swift; sourceTree = "<group>"; };
@@ -148,6 +150,7 @@
 				FTM0000000000000000000002 /* FileTransferManager.swift */,
 				AUC0000000000000000000002 /* AudioChannel.swift */,
 				CF40160D4CD53BC7139BD3B4 /* VideoDecoder.swift */,
+				CLD0000000000000000000002 /* CloudRelay.swift */,
 			);
 			path = Core;
 			sourceTree = "<group>";
@@ -270,6 +273,7 @@
 				BB368342FC336EEFDA91ECBF /* DevicesPage.swift in Sources */,
 				A1B2C3D4E5F60718293A4B5C /* SwitchDeviceSheet.swift in Sources */,
 				FSC0000000000000000000001 /* FloatingShortcuts.swift in Sources */,
+				CLD0000000000000000000001 /* CloudRelay.swift in Sources */,
 				2925CD21646D68021F3DF31B /* Dialogs.swift in Sources */,
 				ECC1AF9B0367960CBC79F252 /* FavoritesPage.swift in Sources */,
 				9F2BAB751F85E806CA3A4550 /* KeyboardBar.swift in Sources */,
@@ -350,7 +354,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 49;
+				CURRENT_PROJECT_VERSION = 52;
 				DEVELOPMENT_TEAM = "";
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -360,7 +364,7 @@
 									"$(inherited)",
 									"@executable_path/Frameworks",
 								);
-				MARKETING_VERSION = 0.8.36;
+				MARKETING_VERSION = 0.8.39;
 				PRODUCT_BUNDLE_IDENTIFIER = com.gvrc.remote.ios;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
@@ -375,7 +379,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 49;
+				CURRENT_PROJECT_VERSION = 52;
 				DEVELOPMENT_TEAM = "";
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -385,7 +389,7 @@
 									"$(inherited)",
 									"@executable_path/Frameworks",
 								);
-				MARKETING_VERSION = 0.8.36;
+				MARKETING_VERSION = 0.8.39;
 				PRODUCT_BUNDLE_IDENTIFIER = com.gvrc.remote.ios;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;

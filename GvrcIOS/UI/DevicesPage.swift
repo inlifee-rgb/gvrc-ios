@@ -344,12 +344,11 @@ private struct CloudRow: View {
                         .lineLimit(1)
                     HStack(spacing: 6) {
                         InfoChip(text: "云同步", icon: "icloud")
-                        if !host.lanIp.isEmpty {
-                            Text(host.lanIp)
-                                .font(.system(size: 11))
-                                .foregroundColor(Theme.muted)
-                                .lineLimit(1)
-                        }
+                        // 0.8.39：云端设备走中继，不显示局域网 IP（192.168.x.x 在 5G 下既误导又连不上）
+                        Text(host.online ? (host.appVersion.isEmpty ? "云端在线" : "云端在线 · v" + host.appVersion) : "电脑端离线")
+                            .font(.system(size: 11))
+                            .foregroundColor(Theme.muted)
+                            .lineLimit(1)
                     }
                 }
                 Spacer(minLength: 4)
