@@ -324,11 +324,11 @@ enum SessionPrefs {
 
     // 画质
     static var fps: Int {
-        get { d.object(forKey: "gvrc.s.fps") == nil ? 60 : d.integer(forKey: "gvrc.s.fps") }
+        get { d.object(forKey: "gvrc.s.fps") == nil ? 30 : d.integer(forKey: "gvrc.s.fps") }
         set { d.set(newValue, forKey: "gvrc.s.fps") }
     }
     static var kbps: Int {
-        get { d.object(forKey: "gvrc.s.kbps") == nil ? 12000 : d.integer(forKey: "gvrc.s.kbps") }
+        get { d.object(forKey: "gvrc.s.kbps") == nil ? 8000 : d.integer(forKey: "gvrc.s.kbps") }
         set { d.set(newValue, forKey: "gvrc.s.kbps") }
     }
     static var customBitrate: Bool {

@@ -91,6 +91,12 @@ final class AppModel: ObservableObject {
             if fixedRecent { Prefs.saveRecent(recent) }
         }
         quality = Prefs.loadQuality()
+        // 0.8.37：启动时把「设置里的当前画质档位」同步到实际建连参数。
+        // 之前只更新了 quality 展示，SessionPrefs.fps/kbps 仍残留旧版保存的 60fps/12000kbps，
+        // 导致设置页显示「均衡 30fps·8Mbps」但主机实际仍按 60fps/12Mbps 软件编码（内网打字都卡）。
+        let qPreset = QualityPresets.byKey(quality)
+        SessionPrefs.fps = qPreset.fps
+        SessionPrefs.kbps = qPreset.kbps
         for rec in recent {
             if let img = PreviewStore.shared.wallpaper(rec.deviceId) {
                 previews[rec.deviceId] = img
