@@ -98,13 +98,14 @@ struct FloatingShortcutLayer: View {
 
     // 0.8.28：改成 UU 那样的固定三列宫格 —— 不再允许把浮块自由拖到任意坐标导致互相重叠；
     // 编辑态长按拖动时经过别的格子就实时交换/重排位置，松手落格。
-    private let tileH: CGFloat = 74
-    private let gap: CGFloat = 10
+    // 0.8.30：整体缩小到约一半面积（4 列紧凑宫格），对齐 UU 更轻巧的浮块尺寸。
+    private let tileH: CGFloat = 52
+    private let gap: CGFloat = 8
     private let hPad: CGFloat = 12
-    private let cols = 3
+    private let cols = 4
 
     private func tileW(_ width: CGFloat) -> CGFloat {
-        max(72, (width - hPad * 2 - gap * CGFloat(cols - 1)) / CGFloat(cols))
+        max(58, (width - hPad * 2 - gap * CGFloat(cols - 1)) / CGFloat(cols))
     }
 
     private func layoutCount() -> Int {
@@ -190,44 +191,44 @@ struct FloatingShortcutLayer: View {
         let pos = isDragging ? dragPoint : base
         let lit = flashing == item.id
         ZStack(alignment: .topTrailing) {
-            VStack(spacing: 3) {
+            VStack(spacing: 1) {
                 Text(item.label)
-                    .font(.system(size: 16, weight: .semibold))
+                    .font(.system(size: 13, weight: .semibold))
                     .foregroundColor(fsText)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.62)
+                    .minimumScaleFactor(0.6)
                 Text(item.title)
-                    .font(.system(size: 12))
+                    .font(.system(size: 10))
                     .foregroundColor(fsMuted)
                     .lineLimit(1)
-                    .minimumScaleFactor(0.75)
+                    .minimumScaleFactor(0.7)
             }
-            .padding(.horizontal, 6)
+            .padding(.horizontal, 4)
             .frame(width: tw, height: tileH)
             .background(
-                RoundedRectangle(cornerRadius: 14)
-                    .fill(lit ? Color(hex: 0x3A3F52) : fsTileBg.opacity(0.94))
+                RoundedRectangle(cornerRadius: 10)
+                    .fill(lit ? Color(hex: 0x3A3F52, alpha: 0.78) : fsTileBg.opacity(0.62))
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 14)
-                    .stroke(lit ? fsKeyActive : Color.white.opacity(0.09), lineWidth: lit ? 1.6 : 0.8)
+                RoundedRectangle(cornerRadius: 10)
+                    .stroke(lit ? fsKeyActive : Color.white.opacity(0.14), lineWidth: lit ? 1.4 : 0.7)
             )
-            .shadow(color: Color.black.opacity(isDragging ? 0.45 : 0.28), radius: isDragging ? 12 : 6, x: 0, y: isDragging ? 6 : 3)
+            .shadow(color: Color.black.opacity(isDragging ? 0.42 : 0.24), radius: isDragging ? 9 : 4, x: 0, y: isDragging ? 4 : 2)
 
             if editing {
                 Button {
                     delete(item)
                 } label: {
                     Image(systemName: "minus")
-                        .font(.system(size: 12, weight: .heavy))
+                        .font(.system(size: 10, weight: .heavy))
                         .foregroundColor(.white)
-                        .frame(width: 22, height: 22)
+                        .frame(width: 18, height: 18)
                         .background(Color(hex: 0xFF3B30))
                         .clipShape(Circle())
                         .overlay(Circle().stroke(Color.black.opacity(0.25), lineWidth: 0.6))
                 }
                 .buttonStyle(PlainButtonStyle())
-                .offset(x: 7, y: -7)
+                .offset(x: 6, y: -6)
             }
         }
         .frame(width: tw, height: tileH)
@@ -287,21 +288,21 @@ struct FloatingShortcutLayer: View {
         return Button {
             addRequested = true
         } label: {
-            VStack(spacing: 2) {
+            VStack(spacing: 1) {
                 Image(systemName: "plus")
-                    .font(.system(size: 20, weight: .semibold))
+                    .font(.system(size: 15, weight: .semibold))
                 Text("添加")
-                    .font(.system(size: 13, weight: .medium))
+                    .font(.system(size: 11, weight: .medium))
             }
             .foregroundColor(Color(hex: 0x8FB4FF))
             .frame(width: tw, height: tileH)
             .background(
-                RoundedRectangle(cornerRadius: 14)
-                    .fill(Color(hex: 0x1B2233, alpha: 0.35))
+                RoundedRectangle(cornerRadius: 10)
+                    .fill(Color(hex: 0x1B2233, alpha: 0.30))
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 14)
-                    .strokeBorder(Color(hex: 0x5B8DEF, alpha: 0.92), style: StrokeStyle(lineWidth: 1.5, dash: [6, 4]))
+                RoundedRectangle(cornerRadius: 10)
+                    .strokeBorder(Color(hex: 0x5B8DEF, alpha: 0.92), style: StrokeStyle(lineWidth: 1.3, dash: [5, 3]))
             )
         }
         .buttonStyle(PlainButtonStyle())
