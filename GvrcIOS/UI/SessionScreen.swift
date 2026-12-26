@@ -515,8 +515,12 @@ struct SessionScreen: View {
             if phase == .background {
                 // 程序切到后台：系统会挂起网络，连接随之断开
                 wasBackground = true
+                // 0.8.30：后台释放音频会话，不能占着音频通道把其他 App 的音乐挤到听筒
+                audio.suspendForBackground()
             } else if phase == .active, wasBackground {
                 wasBackground = false
+                // 0.8.30：回前台先恢复音频会话，再重连
+                audio.resumeAfterForeground()
                 // 0.8.3：切回来不退出、不报断开，直接显示「正在重新加载…」并自动重连
                 engine.reconnect()
             }

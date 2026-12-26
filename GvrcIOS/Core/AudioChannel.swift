@@ -81,8 +81,26 @@ final class AudioChannel: ObservableObject {
     }
 
     @discardableResult
-    private func startPlayback() -> Bool {
+    /// 0.8.30：按当前是否需要麦克风选择音频会话类别。
+    /// 之前统一用 .playAndRecord + .voiceChat，会被系统当成「通话」占用音频通道，
+    /// 导致其他 App 的音乐被挤到听筒（后台驻留时尤其明显）。
+    /// 只听被控端声音时改用 .playback + .mixWithOthers：不抢通道、不影响其他 App 用扬声器放歌；
+    /// 开麦时才用 .playAndRecord + .defaultToSpeaker，且不用 voiceChat 模式。
+    private func configureSession() throws {
         let sess = AVAudioSession.sharedInstance()
+        if micOn {
+            try sess.setCategory(.playAndRecord, mode: .default,
+                                 options: [.defaultToSpeaker, .allowBluetooth, .mixWithOthers])
+            try sess.setActive(true)
+            try? sess.overrideOutputAudioPort(.speaker)
+        } else {
+            try sess.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+            try sess.setActive(true)
+            try? sess.overrideOutputAudioPort(.speaker)
+        }
+    }
+
+    private func startPlayback() -> Bool {
         var failure: String?
         queueLock.lock()
         if playbackReady {
@@ -90,9 +108,7 @@ final class AudioChannel: ObservableObject {
             return true
         }
         do {
-            try sess.setCategory(.playAndRecord, mode: .voiceChat,
-                                 options: [.defaultToSpeaker, .allowBluetooth, .mixWithOthers])
-            try sess.setActive(true)
+            try configureSession()
             if !playerAttached {
                 audioEngine.attach(player)
                 audioEngine.connect(player, to: audioEngine.mainMixerNode, format: outFormat)
@@ -177,7 +193,50 @@ final class AudioChannel: ObservableObject {
     func setMic(_ on: Bool) {
         micOn = on
         engine?.setMic(on)
+        if speakerOn {
+            // 0.8.30：开/关麦会切换 playAndRecord / playback 类别，重启一下引擎保证路由生效
+            do {
+                try configureSession()
+                if !audioEngine.isRunning { try audioEngine.start() }
+            } catch {
+                message = "音频通道切换失败：\(error.localizedDescription)"
+            }
+        }
         if on { requestMic() } else { removeMicTap() }
+    }
+
+    /// 0.8.30：切到后台时释放音频会话，避免占着音频通道把其他 App 的歌声挤到听筒。
+    /// 保留 speakerOn/micOn 与 node 连接，回到前台再恢复。
+    func suspendForBackground() {
+        removeMicTap()
+        queueLock.lock()
+        playbackReady = false
+        queued = 0
+        if playerAttached { player.stop(); player.volume = 0 }
+        queueLock.unlock()
+        if audioEngine.isRunning { audioEngine.pause() }
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    }
+
+    /// 0.8.30：回到前台恢复声音通道（与重连后的 resendToHost 配套）。
+    func resumeAfterForeground() {
+        guard speakerOn || micOn else { return }
+        do {
+            try configureSession()
+            if !audioEngine.isRunning { try audioEngine.start() }
+            if speakerOn {
+                queueLock.lock()
+                playbackReady = true
+                queued = 0
+                player.volume = muted ? 0 : volume
+                queueLock.unlock()
+                if !player.isPlaying { player.play() }
+            }
+            if micOn && !micInstalled { requestMic() }
+            resendToHost()
+        } catch {
+            message = "音频恢复失败：\(error.localizedDescription)"
+        }
     }
 
     private func requestMic() {
