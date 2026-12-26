@@ -193,49 +193,83 @@ final class AudioChannel: ObservableObject {
     func setMic(_ on: Bool) {
         micOn = on
         engine?.setMic(on)
-        if speakerOn {
-            // 0.8.30：开/关麦会切换 playAndRecord / playback 类别，重启一下引擎保证路由生效
-            do {
-                try configureSession()
-                if !audioEngine.isRunning { try audioEngine.start() }
-            } catch {
-                message = "音频通道切换失败：\(error.localizedDescription)"
+        // 0.8.32：AVAudioEngine / AVAudioSession 的切换一律放到串行后台队列，禁止在主线程同步 start/pause/改类别，
+        // 否则切前后台或开关麦时主线程会被音频 IO 卡住甚至闪退。之前 0.8.30 在这里同步调用导致卡顿回归。
+        if on {
+            if speakerOn {
+                teardownQueue.async { [weak self] in
+                    guard let self = self, !self.tornDown else { return }
+                    do {
+                        try self.configureSession()
+                        if !self.audioEngine.isRunning { try self.audioEngine.start() }
+                        DispatchQueue.main.async { self.requestMic() }
+                    } catch {
+                        DispatchQueue.main.async { self.message = "音频通道切换失败：\(error.localizedDescription)" }
+                    }
+                }
+            } else {
+                requestMic()
+            }
+        } else {
+            teardownQueue.async { [weak self] in
+                guard let self = self else { return }
+                self.removeMicTap()
+                guard self.speakerOn, !self.tornDown else { return }
+                do {
+                    try self.configureSession()
+                    if !self.audioEngine.isRunning { try self.audioEngine.start() }
+                } catch {
+                    DispatchQueue.main.async { self.message = "音频通道切换失败：\(error.localizedDescription)" }
+                }
             }
         }
-        if on { requestMic() } else { removeMicTap() }
     }
 
     /// 0.8.30：切到后台时释放音频会话，避免占着音频通道把其他 App 的歌声挤到听筒。
-    /// 保留 speakerOn/micOn 与 node 连接，回到前台再恢复。
+    /// 0.8.32：真正的 pause / setActive(false) 放到后台串行队列，主线程只改状态，避免切后台卡死。
     func suspendForBackground() {
-        removeMicTap()
         queueLock.lock()
         playbackReady = false
         queued = 0
         if playerAttached { player.stop(); player.volume = 0 }
         queueLock.unlock()
-        if audioEngine.isRunning { audioEngine.pause() }
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        teardownQueue.async { [weak self] in
+            guard let self = self else { return }
+            self.removeMicTap()
+            self.queueLock.lock()
+            if self.playerAttached { self.player.stop(); self.player.volume = 0 }
+            let running = self.audioEngine.isRunning
+            self.queueLock.unlock()
+            if running { self.audioEngine.pause() }
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        }
     }
 
     /// 0.8.30：回到前台恢复声音通道（与重连后的 resendToHost 配套）。
+    /// 0.8.32：恢复操作同样放到后台队列执行，主线程不再直接操作 AVAudioEngine。
     func resumeAfterForeground() {
         guard speakerOn || micOn else { return }
-        do {
-            try configureSession()
-            if !audioEngine.isRunning { try audioEngine.start() }
-            if speakerOn {
-                queueLock.lock()
-                playbackReady = true
-                queued = 0
-                player.volume = muted ? 0 : volume
-                queueLock.unlock()
-                if !player.isPlaying { player.play() }
+        teardownQueue.async { [weak self] in
+            guard let self = self, !self.tornDown else { return }
+            do {
+                try self.configureSession()
+                self.queueLock.lock()
+                let needRun = self.speakerOn || self.micInstalled
+                if needRun && !self.audioEngine.isRunning { try self.audioEngine.start() }
+                if self.speakerOn {
+                    self.playbackReady = true
+                    self.queued = 0
+                    self.player.volume = self.muted ? 0 : self.volume
+                }
+                self.queueLock.unlock()
+                if self.speakerOn && !self.player.isPlaying { self.player.play() }
+                DispatchQueue.main.async {
+                    if self.micOn && !self.micInstalled { self.requestMic() }
+                    self.resendToHost()
+                }
+            } catch {
+                DispatchQueue.main.async { self.message = "音频恢复失败：\(error.localizedDescription)" }
             }
-            if micOn && !micInstalled { requestMic() }
-            resendToHost()
-        } catch {
-            message = "音频恢复失败：\(error.localizedDescription)"
         }
     }
 

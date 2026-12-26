@@ -18,15 +18,26 @@ struct GvrcIOSApp: App {
 /// 「文件」App → 无限猫远程 → gvrc_crash.log，用于定位拿不到调试器时的线上闪退。
 enum CrashLogger {
     private static var installed = false
+    private static let beatLock = NSLock()
+    private static var lastBeat = Date()
 
     private static var logURL: URL? {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?
             .appendingPathComponent("gvrc_crash.log")
     }
 
+    private static var hangURL: URL? {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("gvrc_hang.log")
+    }
+
     static func install() {
         guard !installed else { return }
         installed = true
+        let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
+        let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?"
+        append("\n===== \(stamp()) APP LAUNCH v\(ver)(\(build)) =====\n")
+        startHangWatchdog()
         // 超过 7 天的旧日志自动清理
         if let u = logURL, let attrs = try? FileManager.default.attributesOfItem(atPath: u.path),
            let date = attrs[.modificationDate] as? Date, Date().timeIntervalSince(date) > 7 * 86400 {
@@ -63,6 +74,56 @@ enum CrashLogger {
     }
 
     /// 信号处理器里只用 POSIX 调用 + 栈上缓冲区，避免堆分配 / 锁。
+    private static func stamp() -> String {
+        let fmt = DateFormatter()
+        fmt.dateFormat = "yyyy-MM-dd HH:mm:ss.SSS"
+        return fmt.string(from: Date())
+    }
+
+    private static func append(_ text: String, to url: URL?) {
+        guard let u = url else { return }
+        let data = Data(text.utf8)
+        if let h = try? FileHandle(forWritingTo: u) {
+            defer { try? h.close() }
+            h.seekToEndOfFile()
+            h.write(data)
+        } else {
+            try? data.write(to: u)
+        }
+    }
+
+    /// 0.8.32：主线程卡顿看门狗。主线程每 0.5s 打一次心跳；后台线程发现超过 3s 没心跳就写一条
+    /// gvrc_hang.log（含版本与时长），用于定位「卡住后被杀 / 闪退」这种拿不到崩溃栈的场景。
+    private static func startHangWatchdog() {
+        markBeat()
+        let q = DispatchQueue(label: "gvrc.hang.watchdog", qos: .utility)
+        q.async {
+            var lastLog = Date.distantPast
+            while true {
+                Thread.sleep(forTimeInterval: 1.0)
+                beatLock.lock()
+                let t = lastBeat
+                beatLock.unlock()
+                let gap = Date().timeIntervalSince(t)
+                if gap > 3.0, Date().timeIntervalSince(lastLog) > 5.0 {
+                    lastLog = Date()
+                    let ver = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
+                    let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? "?"
+                    append("\n===== \(stamp()) HANG main-thread blocked \(String(format: "%.1f", gap))s v\(ver)(\(build)) =====\n", to: hangURL)
+                }
+            }
+        }
+    }
+
+    private static func markBeat() {
+        beatLock.lock()
+        lastBeat = Date()
+        beatLock.unlock()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+            markBeat()
+        }
+    }
+
     private static func appendSignal(_ sig: Int32) {
         guard let path = logURL?.path else { return }
         let fd = path.withCString { open($0, O_WRONLY | O_CREAT | O_APPEND, 0o644) }
