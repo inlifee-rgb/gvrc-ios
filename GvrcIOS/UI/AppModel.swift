@@ -139,9 +139,8 @@ final class AppModel: ObservableObject {
         askCode(
             title: "连接到 \(name)",
             subtitle: "请输入被控电脑上显示的 6 位验证码；将通过云端中继连接，连接成功后会自动记住。"
-        ) { code in
-            beginRelay(code)
-            return nil
+        ) { [weak self] code in
+            self?.connectCloudRelay(h, name: name, code: code)
         }
     }
 
