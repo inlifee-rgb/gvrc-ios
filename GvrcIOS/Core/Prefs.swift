@@ -346,12 +346,17 @@ struct AccountSnapshot: Codable {
     var isBound: Bool { !email.isEmpty }
 }
 
+struct AccountError: Error {
+    let message: String
+    init(_ message: String) { self.message = message }
+}
+
 enum AccountAPI {
     static let baseURL = "https://gvrc-api.dorimi.cn/api/v1"
 
-    private static func request(_ path: String, method: String, token: String?, body: [String: Any]?, completion: @escaping (Result<[String: Any], String>) -> Void) {
+    private static func request(_ path: String, method: String, token: String?, body: [String: Any]?, completion: @escaping (Result<[String: Any], AccountError>) -> Void) {
         guard let url = URL(string: baseURL + path) else {
-            completion(.failure("账号服务地址无效"))
+            completion(.failure(AccountError("账号服务地址无效")))
             return
         }
         var req = URLRequest(url: url)
@@ -368,16 +373,16 @@ enum AccountAPI {
             if let err = err {
                 let ns = err as NSError
                 if ns.domain == NSURLErrorDomain && ns.code == NSURLErrorNotConnectedToInternet {
-                    completion(.failure("当前没有网络，请连接网络后重试"))
+                    completion(.failure(AccountError("当前没有网络，请连接网络后重试")))
                 } else if ns.domain == NSURLErrorDomain && ns.code == NSURLErrorTimedOut {
-                    completion(.failure("连接账号服务超时，请稍后重试"))
+                    completion(.failure(AccountError("连接账号服务超时，请稍后重试")))
                 } else {
-                    completion(.failure("无法连接账号服务，请检查网络后重试"))
+                    completion(.failure(AccountError("无法连接账号服务，请检查网络后重试")))
                 }
                 return
             }
             guard let http = resp as? HTTPURLResponse else {
-                completion(.failure("账号服务响应异常"))
+                completion(.failure(AccountError("账号服务响应异常")))
                 return
             }
             let obj = (try? JSONSerialization.jsonObject(with: data ?? Data())) as? [String: Any] ?? [:]
@@ -385,15 +390,15 @@ enum AccountAPI {
                 completion(.success(obj["data"] as? [String: Any] ?? [:]))
             } else {
                 if http.statusCode == 429 {
-                    completion(.failure((obj["message"] as? String) ?? "发送太频繁，请稍后再试"))
+                    completion(.failure(AccountError((obj["message"] as? String) ?? "发送太频繁，请稍后再试")))
                 } else {
-                    completion(.failure((obj["message"] as? String) ?? "账号服务暂时不可用（\(http.statusCode)）"))
+                    completion(.failure(AccountError((obj["message"] as? String) ?? "账号服务暂时不可用（\(http.statusCode)）")))
                 }
             }
         }.resume()
     }
 
-    static func register(installId: String, completion: @escaping (Result<[String: Any], String>) -> Void) {
+    static func register(installId: String, completion: @escaping (Result<[String: Any], AccountError>) -> Void) {
         let v = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""
         let b = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? ""
         request("/devices/register", method: "POST", token: nil, body: [
@@ -404,18 +409,18 @@ enum AccountAPI {
         ], completion: completion)
     }
 
-    static func me(token: String, completion: @escaping (Result<[String: Any], String>) -> Void) {
+    static func me(token: String, completion: @escaping (Result<[String: Any], AccountError>) -> Void) {
         request("/me", method: "GET", token: token, body: nil, completion: completion)
     }
 
-    static func sendBindCode(email: String, deviceToken: String, completion: @escaping (Result<[String: Any], String>) -> Void) {
+    static func sendBindCode(email: String, deviceToken: String, completion: @escaping (Result<[String: Any], AccountError>) -> Void) {
         request("/auth/email-code", method: "POST", token: deviceToken, body: [
             "email": email,
             "purpose": "bind"
         ], completion: completion)
     }
 
-    static func bindEmail(email: String, code: String, deviceToken: String, completion: @escaping (Result<[String: Any], String>) -> Void) {
+    static func bindEmail(email: String, code: String, deviceToken: String, completion: @escaping (Result<[String: Any], AccountError>) -> Void) {
         request("/auth/bind-email", method: "POST", token: deviceToken, body: [
             "email": email,
             "code": code
@@ -551,20 +556,20 @@ final class AccountCenter: ObservableObject {
     }
 
     /// 绑定邮箱即完成免密登录；若该邮箱已在其他设备存在，服务端会合并到同一账号。
-    func bind(email: String, code: String, completion: @escaping (Result<Void, String>) -> Void) {
+    func bind(email: String, code: String, completion: @escaping (Result<Void, AccountError>) -> Void) {
         let cleanEmail = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let cleanCode = code.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanEmail.isEmpty, cleanEmail.contains("@") else {
-            completion(.failure("请输入正确的邮箱地址"))
+            completion(.failure(AccountError("请输入正确的邮箱地址")))
             return
         }
         guard cleanCode.count == 6 else {
-            completion(.failure("请输入 6 位验证码"))
+            completion(.failure(AccountError("请输入 6 位验证码")))
             return
         }
         ensureDeviceToken { [weak self] token in
             guard let self = self, let token = token else {
-                completion(.failure("设备尚未连接账号服务，请检查网络后重试"))
+                completion(.failure(AccountError("设备尚未连接账号服务，请检查网络后重试")))
                 return
             }
             AccountAPI.bindEmail(email: cleanEmail, code: cleanCode, deviceToken: token) { result in
@@ -582,7 +587,7 @@ final class AccountCenter: ObservableObject {
                     self.refreshMe(preferAccess: true)
                     completion(.success(()))
                 case .failure(let msg):
-                    completion(.failure(msg))
+                    completion(.failure(AccountError(msg.message)))
                 }
             }
         }

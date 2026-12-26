@@ -472,8 +472,8 @@ private struct AccountSheet: View {
                         cooldown = (data["cooldown"] as? Int) ?? 60
                         let mins = ((data["expiresIn"] as? Int) ?? 600) / 60
                         notice = "验证码已发送到 \(e)，\(mins) 分钟内有效"
-                    case .failure(let msg):
-                        error = msg
+                    case .failure(let err):
+                        error = err.message
                     }
                 }
             }
@@ -493,8 +493,8 @@ private struct AccountSheet: View {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) {
                         presentationMode.wrappedValue.dismiss()
                     }
-                case .failure(let msg):
-                    error = msg
+                case .failure(let err):
+                    error = err.message
                 }
             }
         }
