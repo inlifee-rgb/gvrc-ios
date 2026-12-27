@@ -68,10 +68,24 @@ struct RootView: View {
             }
             // 强制更新 / 可选更新覆盖层：启动自动检查后命中版本时盖住整个界面
             if let u = updates.pending {
-                UpdateOverlay(update: u) {
-                    updates.pending = nil
-                }
+                UpdateOverlay(update: u, onLater: {
+                    updates.later(u)
+                }, onSkip: {
+                    updates.skip(u)
+                })
                 .id(u.id)
+            }
+            // 0.8.43：手动检查更新的状态卡片（检查中 / 已是最新 / 检查失败）
+            if let st = updates.checkState, updates.pending == nil {
+                UpdateCheckCard(
+                    state: st,
+                    currentVersion: updates.currentVersion,
+                    onDismiss: { updates.dismissCheckCard() },
+                    onRetry: {
+                        updates.checkState = nil
+                        updates.check(manual: true)
+                    }
+                )
             }
         }
         .preferredColorScheme(.light)

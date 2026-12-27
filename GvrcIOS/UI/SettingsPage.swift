@@ -43,7 +43,7 @@ struct MePage: View {
                 Spacer().frame(height: 18)
                 SectionLabel(text: "关于")
                 GroupCard {
-                    SettingRow(icon: "arrow.down.circle", neutral: false, title: "检查更新", value: "v" + version) {
+                    UpdateSettingRow(version: "v" + version) {
                         UpdateCenter.shared.check(manual: true)
                     }
                     RowDivider(leading: 62)
