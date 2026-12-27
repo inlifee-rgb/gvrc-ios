@@ -10,6 +10,39 @@ private struct SessionSwitchTarget {
     let deviceId: String
 }
 
+private struct SignalBadgeView: View {
+    let level: Int
+    let color: Color
+    let text: String
+    let onTap: () -> Void
+
+    private let barWidths: [CGFloat] = [3, 3, 3, 3]
+    private let barHeights: [CGFloat] = [4, 6.5, 9, 11.5]
+
+    var body: some View {
+        Button(action: onTap) {
+            HStack(spacing: 4) {
+                HStack(alignment: .bottom, spacing: 2) {
+                    ForEach(0..<4, id: \.self) { i in
+                        Capsule()
+                            .fill(i < level ? color : Color.white.opacity(0.22))
+                            .frame(width: barWidths[i], height: barHeights[i])
+                    }
+                }
+                Text(text)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundColor(color)
+                    .monospacedDigit()
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(Color(hex: 0x000000, alpha: 0.42))
+            .clipShape(Capsule())
+        }
+        .buttonStyle(PlainButtonStyle())
+    }
+}
+
 struct SessionScreen: View {
     let req: SessionRequest
     @ObservedObject var model: AppModel
@@ -491,6 +524,8 @@ struct SessionScreen: View {
         }
         .onChange(of: engine.state) { newState in
             if newState == .connected {
+                // 0.8.43：进入远控成功时给一次明确的成功震动反馈，提示已经可以操控
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
                 everConnected = true
                 retryCode = ""
                 // 0.8.3：连接成功后记住验证码，下次直接进入会话（0.8.23：按当前设备 key 保存，切电脑后跟着换）
@@ -602,28 +637,9 @@ struct SessionScreen: View {
     /// 0.8.43：顶部信号强度徽标（4 格）＋实时延迟。点一下打开「网络状态」详情页。
     private var signalBadge: some View {
         let q = signalQuality(engine.stats)
-        return Button {
+        return SignalBadgeView(level: q.level, color: q.color, text: q.text) {
             ops.open("netstat")
-        } label: {
-            HStack(spacing: 4) {
-                HStack(alignment: .bottom, spacing: 2) {
-                    ForEach(0..<4, id: \.self) { i in
-                        RoundedRectangle(cornerRadius: 1)
-                            .fill(i < q.level ? q.color : Color.white.opacity(0.22))
-                            .frame(width: 3, height: CGFloat(4 + i * 2.5))
-                    }
-                }
-                Text(q.text)
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundColor(q.color)
-                    .monospacedDigit()
-            }
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
-            .background(Color(hex: 0x000000, alpha: 0.42))
-            .clipShape(Capsule())
         }
-        .buttonStyle(PlainButtonStyle())
     }
 
     private func signalQuality(_ s: SessionStats) -> (level: Int, color: Color, text: String) {
