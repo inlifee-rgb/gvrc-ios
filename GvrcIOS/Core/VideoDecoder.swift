@@ -24,7 +24,7 @@ final class VideoDecoder {
 
     init() {
         layer = AVSampleBufferDisplayLayer()
-        layer.videoGravity = .resizeAspect
+        layer.videoGravity = .resize   // 0.8.49：视频层与原始像素尺寸 1:1，直接铺满
         layer.backgroundColor = UIColor.black.cgColor
     }
 

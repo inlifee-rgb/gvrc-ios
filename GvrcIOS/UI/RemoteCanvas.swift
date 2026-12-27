@@ -262,27 +262,31 @@ final class RemoteCanvasUIView: UIView {
 
     private func applyTransform() {
         guard contentSize.width > 1 else { return }
-        // 0.8.47：拖动/捏合只改 contentView 的 center 与 transform，固定视频层尺寸。
-        // 旧实现每次触摸事件都改 contentView.bounds（乘 zoom）并重设 AVSampleBufferDisplayLayer.frame，
-        // 放大态（如 4.7×）拖动时每帧都要重排超大图层 → 掉帧、画面像拖影/发黏。
-        // 现在 videoLayer 始终等于基础内容尺寸，由 GPU 对整层做缩放平移，跟手程度对齐系统相册。
+        // 0.8.49：视频层固定按远端原始像素分辨率（如 2560x1440，contentsScale=1）铺设，不再缩到屏幕适配尺寸。
+        // 旧实现 layer.bounds 约 393x221pt（1179px 宽），AVSampleBufferDisplayLayer 先把 2560px 桌面压到 1179px，
+        // 再被外层 transform 放大 4.7x；任务栏小图标经「先缩小再放大」产生摩尔纹，拖动时颜色像鱼鳞闪。
+        // 现在始终直接从 2560x1440 原始纹理采样，缩放/平移仍只改 center+transform，不重排图层。
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         if videoLayer.superlayer !== contentView.layer {
             contentView.layer.addSublayer(videoLayer)
         }
-        if appliedContentSize != contentSize {
-            appliedContentSize = contentSize
+        let renderSize = CGSize(width: max(videoW, 1), height: max(videoH, 1))
+        if appliedContentSize != renderSize {
+            appliedContentSize = renderSize
             contentView.transform = .identity
-            contentView.bounds = CGRect(origin: .zero, size: contentSize)
+            contentView.layer.contentsScale = 1
+            videoLayer.contentsScale = 1
+            contentView.bounds = CGRect(origin: .zero, size: renderSize)
             videoLayer.frame = contentView.layer.bounds
         }
+        let fitScale = contentSize.width / renderSize.width
+        let totalScale = zoom * fitScale
         contentView.center = CGPoint(x: contentCenter.x + pan.width, y: contentCenter.y + pan.height)
-        contentView.transform = CGAffineTransform(scaleX: zoom, y: zoom)
+        contentView.transform = CGAffineTransform(scaleX: totalScale, y: totalScale)
         CATransaction.commit()
         touchView.viewport = TouchViewport(contentSize: contentSize, center: contentCenter, zoom: zoom, pan: pan)
     }
-
     // MARK: 捏合缩放（0.8.9：逐帧增量式——每帧只用「上一帧→这一帧」的缩放增量与当前中点重算，
     // 不再依赖手势开始时的快照，避免锚点漂移/夹取造成的左右甩动回弹）
 
