@@ -100,6 +100,56 @@ final class RemoteCanvasUIView: UIView {
         touchView.onZoomDelta = { [weak self] delta, mid in self?.applyZoom(delta: delta, mid: mid) }
         touchView.onZoomEnded = { [weak self] in self?.endPinch() }
         touchView.onPan = { [weak self] delta in self?.panBy(delta) }
+        touchView.onPanFling = { [weak self] v in self?.startFling(v) }
+        touchView.onTouchDown = { [weak self] in self?.stopFling() }
+    }
+
+    deinit {
+        flingLink?.invalidate()
+    }
+
+    // MARK: 惯性滑行（0.8.44：仿 iOS 相册拖动放大图片——松手按手速继续滑、指数减速，碰边该方向即停）
+
+    private var flingLink: CADisplayLink?
+    private var flingV: CGPoint = .zero
+    private var flingLastTs: CFTimeInterval = 0
+
+    private func startFling(_ v: CGPoint) {
+        guard zoom > 1.01 || freeDrag else { return }
+        stopFling()
+        flingV = v
+        flingLastTs = CACurrentMediaTime()
+        let link = CADisplayLink(target: self, selector: #selector(flingStep(_:)))
+        if #available(iOS 15.0, *) {
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+        }
+        link.add(to: .main, forMode: .common)
+        flingLink = link
+    }
+
+    private func stopFling() {
+        flingLink?.invalidate()
+        flingLink = nil
+        flingV = .zero
+    }
+
+    @objc private func flingStep(_ link: CADisplayLink) {
+        let now = CACurrentMediaTime()
+        let dtMs = max(1, min(40, (now - flingLastTs) * 1000))
+        flingLastTs = now
+        // 与 UIScrollView.DecelerationRate.normal 相同：每毫秒速度 ×0.998
+        let decay = CGFloat(pow(0.998, dtMs))
+        let before = pan
+        pan = clampedPan(CGSize(width: pan.width + flingV.x * CGFloat(dtMs) / 1000,
+                                height: pan.height + flingV.y * CGFloat(dtMs) / 1000), for: zoom)
+        if abs(pan.width - before.width) < 0.01 { flingV.x = 0 }
+        if abs(pan.height - before.height) < 0.01 { flingV.y = 0 }
+        flingV.x *= decay
+        flingV.y *= decay
+        applyTransform()
+        if sqrt(flingV.x * flingV.x + flingV.y * flingV.y) < 20 {
+            stopFling()
+        }
     }
 
     required init?(coder: NSCoder) {
@@ -269,6 +319,7 @@ final class RemoteCanvasUIView: UIView {
     }
 
     func resetZoom() {
+        stopFling()
         pinching = false
         zoom = 1
         pan = .zero
