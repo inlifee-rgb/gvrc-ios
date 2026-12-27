@@ -108,7 +108,38 @@ final class AppModel: ObservableObject {
         AccountCenter.shared.startCloudSync()
     }
 
-    /// 0.8.39：点击云同步主机 → 同 Wi-Fi 已发现则走局域网直连，否则自动走云端中继（不显示也不去连 192 私网 IP）。
+    /// 0.8.42：云同步主机在手机当前局域网内可直达的发现地址（必须同网段，排除 Windows 多网卡报错的 192.168.x.x）。
+    func usableLanDevice(forCloud h: CloudHost) -> DiscoveredDevice? {
+        return devices.first { d in
+            d.announce.deviceId == h.hostId && Discovery.isSameSubnetAsLocal(d.address)
+        }
+    }
+
+    /// 0.8.42：把目标（9 位设备 ID / 旧历史里的 IP 或 IP:端口）对应回云同步主机。
+    private func cloudHost(for target: String) -> CloudHost? {
+        let t = target.trimmingCharacters(in: .whitespacesAndNewlines)
+        var ipPart = t
+        if let i = t.firstIndex(of: ":") { ipPart = String(t[..<i]) }
+        let normalized = DeviceIds.normalize(t)
+        for h in AccountCenter.shared.cloudHosts {
+            if h.hostId == t || (DeviceIds.isValid(t) && normalized == h.hostId) { return h }
+            if !h.lanIp.isEmpty && (h.lanIp == t || h.lanIp == ipPart) { return h }
+        }
+        // 旧版本可能把同一条局域网记录按 192.168.x.x 存进了历史/收藏，且当时云端上报的 IP 已换；
+        // 目标不在手机当前网段且名称与某台云同步设备相同时，归并到该云设备走中继。
+        if !Discovery.isSameSubnetAsLocal(ipPart) {
+            let alias = aliasName(keys: [t, ipPart], fallback: "")
+            if !alias.isEmpty,
+               let matched = AccountCenter.shared.cloudHosts.first(where: {
+                   aliasName(keys: [$0.hostId], fallback: $0.name) == alias
+               }) {
+                return matched
+            }
+        }
+        return nil
+    }
+
+    /// 0.8.42：点击云同步主机 → 同一 Wi-Fi 且地址确实同网段才走局域网直连，否则自动走云端中继（不再拿 192.168.x.x 硬连超时）。
     func connectCloud(_ h: CloudHost) {
         guard h.online else {
             showToast("电脑当前离线，请确认电脑端已打开新版无限猫并登录同一账号")
@@ -116,32 +147,28 @@ final class AppModel: ObservableObject {
         }
         let name = aliasName(keys: [h.hostId], fallback: h.name.isEmpty ? "我的电脑" : h.name)
         let codeKeys = [h.hostId, h.lanIp, "127.0.0.1"]
-        if let d = devices.first(where: { $0.announce.deviceId == h.hostId }) {
-            // 同一 Wi-Fi 下已发现本机：直接局域网直连更快
-            if let saved = Prefs.savedCode(keys: codeKeys), !saved.isEmpty {
-                startSession(host: d.address, port: d.announce.controlPort, mediaPort: d.announce.mediaPort,
-                             name: name, idForRecent: h.hostId, code: saved)
-                return
-            }
-            askCode(title: "连接到 \(name)", subtitle: "请输入被控电脑上显示的 6 位验证码；连接成功后会记住，下次无需再输。") { [weak self] code in
-                self?.startSession(host: d.address, port: d.announce.controlPort, mediaPort: d.announce.mediaPort,
-                                   name: name, idForRecent: h.hostId, code: code)
-            }
-            return
-        }
-        let beginRelay: (String) -> Void = { [weak self] code in
-            self?.connectCloudRelay(h, name: name, code: code)
-        }
+        let useLan = usableLanDevice(forCloud: h) != nil
         if let saved = Prefs.savedCode(keys: codeKeys), !saved.isEmpty {
-            beginRelay(saved)
+            connectCloudWithCode(h, name: name, code: saved)
             return
         }
         askCode(
             title: "连接到 \(name)",
-            subtitle: "请输入被控电脑上显示的 6 位验证码；将通过云端中继连接，连接成功后会自动记住。"
+            subtitle: useLan
+                ? "请输入被控电脑上显示的 6 位验证码；同一 Wi-Fi 下将直接局域网连接，连接成功后会自动记住。"
+                : "请输入被控电脑上显示的 6 位验证码；将通过云端中继连接，连接成功后会自动记住。"
         ) { [weak self] code in
-            self?.connectCloudRelay(h, name: name, code: code)
+            self?.connectCloudWithCode(h, name: name, code: code)
         }
+    }
+
+    private func connectCloudWithCode(_ h: CloudHost, name: String, code: String) {
+        if let d = usableLanDevice(forCloud: h) {
+            startSession(host: d.address, port: d.announce.controlPort, mediaPort: d.announce.mediaPort,
+                         name: name, idForRecent: h.hostId, code: code)
+            return
+        }
+        connectCloudRelay(h, name: name, code: code)
     }
 
     /// 0.8.39：建立云端中继隧道（本地回环端口 → WebSocket → 被控电脑），成功后启动会话。
@@ -407,6 +434,13 @@ final class AppModel: ObservableObject {
         let pwd = code.trimmingCharacters(in: .whitespacesAndNewlines)
         if pwd.isEmpty {
             showToast("请输入验证码")
+            return
+        }
+        // 0.8.42：云同步设备无论从云列表、最近连接、收藏还是旧 IP 记录进入，都统一走云同步路由；
+        // 同一局域网可直达才直连，否则走云端中继，绝不再拿不可达的 192.168.x.x 私网 IP 硬连超时。
+        if let h = cloudHost(for: target), h.online {
+            let nm = aliasName(keys: [h.hostId], fallback: h.name.isEmpty ? "我的电脑" : h.name)
+            connectCloudWithCode(h, name: nm, code: pwd)
             return
         }
         let (ip, port) = parseEndpoint(target)

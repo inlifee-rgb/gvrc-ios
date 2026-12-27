@@ -94,18 +94,47 @@ struct DevicesPage: View {
     @ObservedObject var model: AppModel
     @ObservedObject private var account = AccountCenter.shared
 
+    /// 0.8.42：手机当前 Wi-Fi 网段内可直达的云同步设备 ID。
+    private var usableCloudIds: Set<String> {
+        let ids = Set(account.cloudHosts.map { $0.hostId })
+        return Set(model.devices.filter { ids.contains($0.announce.deviceId) && Discovery.isSameSubnetAsLocal($0.address) }
+            .map { $0.announce.deviceId })
+    }
+
+    /// 0.8.42：只列真正只能走云端的设备；同一局域网已发现的设备并入下方局域网列表，避免「办公电脑」出现两台。
+    private var cloudOnly: [CloudHost] {
+        let local = usableCloudIds
+        return account.cloudHosts.filter { !local.contains($0.hostId) }
+    }
+
+    /// 0.8.42：局域网列表；云同步设备若发现到的是跨网段/错误网卡 IP（如 192.168.31.13），不当作局域网设备展示。
+    private var lanDevices: [DiscoveredDevice] {
+        let ids = Set(account.cloudHosts.map { $0.hostId })
+        return model.devices.filter { dev in
+            if !ids.contains(dev.announce.deviceId) { return true }
+            return Discovery.isSameSubnetAsLocal(dev.address)
+        }
+    }
+
     private var offline: [RecentDevice] {
-        let onlineIds = Set(model.devices.map { $0.announce.deviceId })
-        let onlineAddrs = Set(model.devices.map { $0.address })
+        let onlineIds = Set(lanDevices.map { $0.announce.deviceId })
+        let onlineAddrs = Set(lanDevices.map { $0.address })
+        let cloudIds = Set(account.cloudHosts.map { $0.hostId })
+        let cloudAddrs = Set(account.cloudHosts.map { $0.lanIp }.filter { !$0.isEmpty })
+        let cloudNames = Set(account.cloudHosts.map { model.aliasName(keys: [$0.hostId], fallback: $0.name) })
         return Array(model.recent.filter { rec in
-            if onlineIds.contains(rec.deviceId) { return false }
-            // 历史记录按 IP 存的，这台机器在线时不再重复显示成「离线设备」
-            if !DeviceIds.isValid(rec.deviceId), let h = gvrcHostPart(rec.deviceId), onlineAddrs.contains(h) { return false }
+            if onlineIds.contains(rec.deviceId) || cloudIds.contains(rec.deviceId) { return false }
+            // 历史记录按 IP 存的：这台机器在线、地址归并到云同步设备，或显示名与云设备相同时，不再重复显示成「离线设备」
+            if !DeviceIds.isValid(rec.deviceId), let h = gvrcHostPart(rec.deviceId) {
+                if onlineAddrs.contains(h) || cloudAddrs.contains(h) { return false }
+                let shown = model.aliasName(keys: [rec.deviceId], fallback: rec.name)
+                if !shown.isEmpty && cloudNames.contains(shown) { return false }
+            }
             return true
         }.prefix(5))
     }
 
-    private var showCloud: Bool { account.snapshot.isBound || !account.cloudHosts.isEmpty }
+    private var showCloud: Bool { !cloudOnly.isEmpty || (account.snapshot.isBound && account.cloudHosts.isEmpty) }
 
     private var subtitle: String {
         if model.scanning { return "正在扫描局域网…" }
@@ -128,7 +157,7 @@ struct DevicesPage: View {
 
                 if showCloud { cloudSection }
 
-                if model.devices.isEmpty && !showCloud && offline.isEmpty {
+                if lanDevices.isEmpty && !showCloud && offline.isEmpty {
                     EmptyDevicesView(model: model)
                 } else {
                     lanSection
@@ -150,9 +179,9 @@ struct DevicesPage: View {
     }
 
     @ViewBuilder private var cloudSection: some View {
-        SectionLabel(text: "云同步", count: account.cloudHosts.count)
+        SectionLabel(text: "云同步", count: cloudOnly.count)
         GroupCard {
-            if account.cloudHosts.isEmpty {
+            if cloudOnly.isEmpty {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("正在同步账号下的电脑…")
                         .font(.system(size: 13.5, weight: .semibold))
@@ -166,13 +195,13 @@ struct DevicesPage: View {
                 .padding(.vertical, 14)
                 .frame(maxWidth: .infinity, alignment: .leading)
             } else {
-                ForEach(Array(account.cloudHosts.enumerated()), id: \.element.id) { i, h in
+                ForEach(Array(cloudOnly.enumerated()), id: \.element.id) { i, h in
                     if i > 0 { RowDivider(leading: 96) }
                     DeviceListRow(
                         name: model.aliasName(keys: [h.hostId], fallback: h.name.isEmpty ? "我的电脑" : h.name),
                         image: account.cloudPreview(for: h),
                         state: h.online ? .online : .offline,
-                        meta: h.online ? (h.appVersion.isEmpty ? "云端在线" : "v" + h.appVersion + " · 中继") : "电脑端离线",
+                        meta: h.online ? (h.appVersion.isEmpty ? "云端在线" : "v" + h.appVersion + " · 云端") : "电脑端离线",
                         seedId: h.hostId,
                         cloud: true
                     ) {
@@ -185,9 +214,9 @@ struct DevicesPage: View {
     }
 
     @ViewBuilder private var lanSection: some View {
-        SectionLabel(text: "局域网", count: model.devices.count)
+        SectionLabel(text: "局域网", count: lanDevices.count)
         GroupCard {
-            if model.devices.isEmpty {
+            if lanDevices.isEmpty {
                 HStack(spacing: 8) {
                     if model.scanning { ProgressView().scaleEffect(0.7) }
                     Text(model.scanning ? "正在扫描同一 Wi-Fi 下的电脑…" : "同一 Wi-Fi 下暂未发现电脑")
@@ -206,7 +235,7 @@ struct DevicesPage: View {
                 .padding(.horizontal, 16)
                 .padding(.vertical, 16)
             } else {
-                ForEach(Array(model.devices.enumerated()), id: \.element.id) { i, dev in
+                ForEach(Array(lanDevices.enumerated()), id: \.element.id) { i, dev in
                     if i > 0 { RowDivider(leading: 96) }
                     lanRow(dev)
                 }
@@ -218,13 +247,16 @@ struct DevicesPage: View {
     private func lanRow(_ dev: DiscoveredDevice) -> some View {
         let raw = dev.announce.name.isEmpty ? "未命名设备" : dev.announce.name
         let shown = model.aliasName(keys: [dev.announce.deviceId], fallback: raw)
+        // 0.8.42：同一台云同步设备在同一 Wi-Fi 下只显示这一行，并标明「局域网」区别于远端「云端」。
+        let cloudHost = account.cloudHosts.first { $0.hostId == dev.announce.deviceId }
         return DeviceListRow(
             name: shown,
             image: model.previews[dev.announce.deviceId],
             state: dev.announce.busy ? .busy : .online,
-            meta: dev.address,
+            meta: cloudHost != nil ? (cloudHost!.appVersion.isEmpty ? "局域网 · 已云同步" : "局域网 · v" + cloudHost!.appVersion) : dev.address,
             seedId: dev.announce.deviceId,
-            metaMono: true
+            metaMono: cloudHost == nil,
+            cloud: cloudHost != nil
         ) {
             model.openDevice(dev)
         }

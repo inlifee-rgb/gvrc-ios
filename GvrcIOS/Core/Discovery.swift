@@ -202,6 +202,35 @@ enum Discovery {
         return out
     }
 
+    /// 0.8.42：判断某个 IPv4 是否与手机当前 Wi-Fi/局域网网卡同网段（按 /24 比较）。
+    /// Windows 可能有多张网卡（如 192.168.31.13 以太网 + 192.168.0.104 Wi-Fi），
+    /// 旧发现记录或云端上报的 lanIp 可能不是手机能到达的地址，不能直接拿来直连。
+    static func isSameSubnetAsLocal(_ ip: String) -> Bool {
+        let parts = ip.split(separator: ".").compactMap { Int($0) }
+        guard parts.count == 4, parts.allSatisfy({ $0 >= 0 && $0 <= 255 }) else { return false }
+        let target = (UInt32(parts[0]) << 24) | (UInt32(parts[1]) << 16) | (UInt32(parts[2]) << 8) | UInt32(parts[3])
+        let targetNet = target & 0xFFFFFF00
+        var ifaddr: UnsafeMutablePointer<ifaddrs>?
+        if getifaddrs(&ifaddr) == 0, let first = ifaddr {
+            defer { freeifaddrs(first) }
+            var ptr: UnsafeMutablePointer<ifaddrs>? = first
+            while let cur = ptr {
+                let flags = Int32(bitPattern: cur.pointee.ifa_flags)
+                let name = String(cString: cur.pointee.ifa_name)
+                let isLan = name.hasPrefix("en") || name.hasPrefix("bridge")
+                if isLan && (flags & IFF_UP) != 0 && (flags & IFF_LOOPBACK) == 0,
+                   let sa = cur.pointee.ifa_addr, sa.pointee.sa_family == UInt8(AF_INET) {
+                    let local = sa.withMemoryRebound(to: sockaddr_in.self, capacity: 1) {
+                        UInt32(bigEndian: $0.pointee.sin_addr.s_addr)
+                    }
+                    if (local & 0xFFFFFF00) == targetNet { return true }
+                }
+                ptr = cur.pointee.ifa_next
+            }
+        }
+        return false
+    }
+
     /// 本机活动网卡的 IPv4 网段（/24），供「自动」扫描兜底；模拟器 NAT 下附加宿主机别名 10.0.2.2。
     static func localSubnetSpecs() -> [String] {
         var specs: [String] = []
