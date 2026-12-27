@@ -81,13 +81,16 @@ struct FileTransferPage: View {
             .padding(.horizontal, 14)
             .padding(.bottom, 12)
 
-            // 页签
-            HStack(spacing: 0) {
+            // 页签（UI v2：分段控件）
+            HStack(spacing: 2) {
                 TabChip(title: "传输中\(active.isEmpty ? "" : " \(active.count)")", active: tab == 0) { tab = 0 }
                 TabChip(title: "已接收", active: tab == 1) { tab = 1 }
                 TabChip(title: "已发送", active: tab == 2) { tab = 2 }
                 TabChip(title: "电脑目录", active: tab == 3) { tab = 3; if manager.entries.isEmpty { manager.requestDir(manager.dirPath) } }
             }
+            .padding(3)
+            .background(Glass.field)
+            .cornerRadius(11)
             .padding(.horizontal, 14)
             .padding(.bottom, 8)
 
@@ -347,9 +350,9 @@ private struct EntryButton: View {
                 Text(title).font(.system(size: 11, weight: .medium)).foregroundColor(Glass.ink).lineLimit(1)
             }
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 10)
-            .background(Glass.field)
-            .cornerRadius(12)
+            .padding(.vertical, 12)
+            .background(Glass.card)
+            .cornerRadius(14)
         }
         .buttonStyle(PlainButtonStyle())
     }
@@ -362,11 +365,11 @@ private struct TabChip: View {
     var body: some View {
         Button(action: action) {
             Text(title)
-                .font(.system(size: 13, weight: active ? .semibold : .regular))
-                .foregroundColor(active ? .white : Glass.muted)
+                .font(.system(size: 12.5, weight: active ? .semibold : .regular))
+                .foregroundColor(active ? Glass.ink : Glass.muted)
                 .frame(maxWidth: .infinity)
                 .frame(height: 32)
-                .background(active ? Glass.accent : Glass.field)
+                .background(active ? Color.white.opacity(0.18) : Color.clear)
                 .cornerRadius(9)
         }
         .buttonStyle(PlainButtonStyle())

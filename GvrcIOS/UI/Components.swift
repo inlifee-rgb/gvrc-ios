@@ -302,22 +302,29 @@ struct UuField: View {
     }
 }
 
-/// 主按钮（蓝底白字；禁用时浅蓝）。
+/// 主按钮（主色底白字；禁用时浅紫）。UI v2：大按钮 14pt 圆角，可带图标。
 struct PrimaryButton: View {
     let text: String
     var enabled: Bool = true
     var height: CGFloat = 50
+    var icon: String? = nil
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
-            Text(text)
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundColor(.white)
-                .frame(maxWidth: .infinity)
-                .frame(height: height)
-                .background(enabled ? Theme.accent : Theme.accentDisabled)
-                .cornerRadius(10)
+            HStack(spacing: 8) {
+                if let icon = icon {
+                    Image(systemName: icon)
+                        .font(.system(size: 16, weight: .semibold))
+                }
+                Text(text)
+                    .font(.system(size: height >= 48 ? 16 : 14.5, weight: .semibold))
+            }
+            .foregroundColor(.white)
+            .frame(maxWidth: .infinity)
+            .frame(height: height)
+            .background(enabled ? Theme.accent : Theme.accentDisabled)
+            .cornerRadius(height >= 48 ? 14 : 12)
         }
         .disabled(!enabled)
         .buttonStyle(PlainButtonStyle())
@@ -337,7 +344,7 @@ struct PrimaryButtonStyle: ButtonStyle {
             .frame(maxWidth: fillWidth ? .infinity : nil)
             .frame(height: height)
             .background(Theme.accent.opacity(configuration.isPressed ? 0.85 : 1))
-            .cornerRadius(10)
+            .cornerRadius(12)
     }
 }
 
@@ -347,12 +354,12 @@ struct OutlineButtonStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.system(size: 14, weight: .medium))
+            .font(.system(size: 15, weight: .semibold))
             .foregroundColor(Theme.ink)
             .frame(maxWidth: .infinity)
             .frame(height: height)
             .background(Theme.field)
-            .cornerRadius(10)
+            .cornerRadius(12)
             .opacity(configuration.isPressed ? 0.7 : 1)
     }
 }
@@ -392,5 +399,374 @@ struct IconBox: View {
                 .font(.system(size: iconSize, weight: .medium))
                 .foregroundColor(fg)
         }
+    }
+}
+
+
+// MARK: - UI v2 组件（与 Windows / Android 端 v2 同一套：分组白卡 + 列表行 + 等宽数字）
+
+enum DevState {
+    case online, busy, offline
+
+    var dot: Color {
+        switch self {
+        case .online: return Theme.green
+        case .busy: return Theme.amber
+        case .offline: return Color(hex: 0xA3A2B0)
+        }
+    }
+}
+
+/// 页面大标题 + 副标题 + 右侧图标按钮。
+struct V2Header<Actions: View>: View {
+    let title: String
+    var subtitle: String? = nil
+    let actions: Actions
+
+    init(title: String, subtitle: String? = nil, @ViewBuilder actions: () -> Actions) {
+        self.title = title
+        self.subtitle = subtitle
+        self.actions = actions()
+    }
+
+    var body: some View {
+        HStack(alignment: .bottom, spacing: 8) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title)
+                    .font(.system(size: 28, weight: .bold))
+                    .foregroundColor(Theme.ink)
+                if let s = subtitle, !s.isEmpty {
+                    Text(s)
+                        .font(.system(size: 12.5))
+                        .foregroundColor(Theme.muted)
+                        .lineLimit(1)
+                }
+            }
+            Spacer(minLength: 0)
+            HStack(spacing: 8) { actions }
+                .padding(.bottom, 2)
+        }
+        .padding(.leading, 4)
+        .padding(.top, 14)
+        .padding(.bottom, 14)
+    }
+}
+
+extension V2Header where Actions == EmptyView {
+    init(title: String, subtitle: String? = nil) {
+        self.init(title: title, subtitle: subtitle) { EmptyView() }
+    }
+}
+
+struct HeaderIconButton: View {
+    let systemName: String
+    var primary: Bool = false
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundColor(primary ? .white : Theme.ink)
+                .frame(width: 38, height: 38)
+                .background(primary ? Theme.accent : Theme.card)
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+        }
+        .buttonStyle(PlainButtonStyle())
+    }
+}
+
+/// 分组小标题：灰字 + 数量徽标 + 右侧文字操作。
+struct SectionLabel: View {
+    let text: String
+    var count: Int? = nil
+    var action: String? = nil
+    var onAction: (() -> Void)? = nil
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(text)
+                .font(.system(size: 12.5, weight: .semibold))
+                .foregroundColor(Theme.muted)
+            if let c = count {
+                Text(String(c))
+                    .font(.system(size: 11))
+                    .foregroundColor(Theme.ink2)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 1)
+                    .background(Capsule().fill(Theme.border))
+            }
+            Spacer(minLength: 0)
+            if let a = action, let tap = onAction {
+                Button(action: tap) {
+                    Text(a)
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundColor(Theme.accent)
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 2)
+                }
+                .buttonStyle(PlainButtonStyle())
+            }
+        }
+        .padding(.horizontal, 4)
+        .padding(.top, 2)
+        .padding(.bottom, 8)
+    }
+}
+
+/// 分组白卡（16pt 圆角），里面放列表行。
+struct GroupCard<Content: View>: View {
+    let content: Content
+    init(@ViewBuilder content: () -> Content) { self.content = content() }
+
+    var body: some View {
+        VStack(spacing: 0) { content }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Theme.card)
+            .clipShape(RoundedRectangle(cornerRadius: 16))
+    }
+}
+
+struct RowDivider: View {
+    var leading: CGFloat = 14
+    var body: some View {
+        Rectangle()
+            .fill(Theme.border)
+            .frame(height: 0.5)
+            .padding(.leading, leading)
+    }
+}
+
+struct V2Tag: View {
+    let text: String
+    var bg: Color = Theme.accentSoft
+    var fg: Color = Theme.accent
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 10.5, weight: .medium))
+            .foregroundColor(fg)
+            .lineLimit(1)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 1.5)
+            .background(Capsule().fill(bg))
+    }
+}
+
+struct StateTag: View {
+    let state: DevState
+    var body: some View {
+        switch state {
+        case .online: V2Tag(text: "在线", bg: Theme.greenSoft, fg: Theme.greenText)
+        case .busy: V2Tag(text: "使用中", bg: Theme.amberSoft, fg: Theme.amberText)
+        case .offline: V2Tag(text: "离线", bg: Theme.border, fg: Theme.muted)
+        }
+    }
+}
+
+/// 列表行用的小号渐变占位（按设备 ID 区分色相）。
+struct MiniThumb: View {
+    var id: String = ""
+    private var hue1: Double { id.isEmpty ? 0.72 : Double(PreviewStore.seed(id) % 360) / 360.0 }
+    private var hue2: Double { (hue1 + 0.10).truncatingRemainder(dividingBy: 1.0) }
+
+    var body: some View {
+        ZStack {
+            LinearGradient(
+                gradient: Gradient(colors: [
+                    Color(hue: hue1, saturation: 0.50, brightness: 0.80),
+                    Color(hue: hue2, saturation: 0.55, brightness: 0.52)
+                ]),
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+            Circle().fill(Color.white.opacity(0.24)).frame(width: 30, height: 30)
+        }
+    }
+}
+
+/// 列表行左侧 72×46 桌面预览，右下角叠状态圆点；离线时整体变淡。
+struct DevicePreview: View {
+    let image: UIImage?
+    let state: DevState
+    var seedId: String = ""
+
+    var body: some View {
+        ZStack(alignment: .bottomTrailing) {
+            ZStack {
+                if let img = image {
+                    Image(uiImage: img).resizable().scaledToFill()
+                } else {
+                    MiniThumb(id: seedId)
+                }
+                if state == .offline { Theme.bg.opacity(0.6) }
+            }
+            .frame(width: 72, height: 46)
+            .clipShape(RoundedRectangle(cornerRadius: 9))
+
+            Circle()
+                .fill(state.dot)
+                .frame(width: 8, height: 8)
+                .padding(2)
+                .background(Circle().fill(Color.white))
+                .offset(x: 3, y: 3)
+        }
+        .frame(width: 72, height: 46)
+    }
+}
+
+/// 设备列表行：预览 + 名称 + 状态标签 / 元信息 + 箭头。
+struct DeviceListRow: View {
+    let name: String
+    let image: UIImage?
+    let state: DevState
+    let meta: String
+    var seedId: String = ""
+    var metaMono: Bool = false
+    var showTag: Bool = true
+    var cloud: Bool = false
+    let onTap: () -> Void
+
+    var body: some View {
+        Button(action: onTap) {
+            HStack(spacing: 12) {
+                DevicePreview(image: image, state: state, seedId: seedId)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(name)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundColor(state == .offline ? Theme.ink2 : Theme.ink)
+                        .lineLimit(1)
+                    HStack(spacing: 6) {
+                        if showTag { StateTag(state: state) }
+                        if cloud {
+                            Image(systemName: "icloud")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundColor(Theme.accent)
+                        }
+                        Text(meta)
+                            .font(.system(size: 11.5, design: metaMono ? .monospaced : .default))
+                            .foregroundColor(Theme.muted)
+                            .lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 6)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(Theme.chevron)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 11)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PlainButtonStyle())
+    }
+}
+
+/// 大号等宽输入框：聚焦时白底 + 主色描边。
+struct V2Field: View {
+    let placeholder: String
+    @Binding var text: String
+    var numeric: Bool = false
+    var limit: Int? = nil
+    var filter: ((String) -> String)? = nil
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        ZStack(alignment: .leading) {
+            if text.isEmpty {
+                Text(placeholder)
+                    .font(.system(size: 15))
+                    .foregroundColor(Theme.placeholder)
+            }
+            TextField("", text: Binding(get: { text }, set: { raw in
+                var v = filter?(raw) ?? raw
+                if let limit = limit, v.count > limit { v = String(v.prefix(limit)) }
+                text = v
+            }))
+            .focused($focused)
+            .keyboardType(numeric ? .numberPad : .numbersAndPunctuation)
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            .font(.system(size: 20, weight: .medium, design: .monospaced))
+            .foregroundColor(Theme.ink)
+        }
+        .padding(.horizontal, 14)
+        .frame(height: 52)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(focused ? Theme.card : Theme.field)
+        .overlay(
+            RoundedRectangle(cornerRadius: 13)
+                .stroke(focused ? Theme.accent : Color.clear, lineWidth: 1.5)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: 13))
+        .contentShape(Rectangle())
+        .onTapGesture { focused = true }
+    }
+}
+
+struct SecondaryButtonV2: View {
+    let text: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text(text)
+                .font(.system(size: 14.5, weight: .semibold))
+                .foregroundColor(Theme.ink)
+                .frame(maxWidth: .infinity)
+                .frame(height: 44)
+                .background(Theme.field)
+                .cornerRadius(12)
+        }
+        .buttonStyle(PlainButtonStyle())
+    }
+}
+
+/// 单选圆点（画质选择）。
+struct RadioDot: View {
+    let on: Bool
+    var body: some View {
+        Circle()
+            .strokeBorder(on ? Theme.accent : Color(hex: 0xD6D5E0), lineWidth: on ? 6 : 1.8)
+            .frame(width: 20, height: 20)
+    }
+}
+
+/// 设置行：图标块 + 标题 + 右侧值 + 箭头。
+struct SettingRow: View {
+    let icon: String
+    var neutral: Bool = true
+    let title: String
+    var value: String? = nil
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                Image(systemName: icon)
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundColor(neutral ? Theme.ink2 : Theme.accent)
+                    .frame(width: 36, height: 36)
+                    .background(RoundedRectangle(cornerRadius: 11).fill(neutral ? Theme.line2 : Theme.accentSoft))
+                Text(title)
+                    .font(.system(size: 14.5, weight: .medium))
+                    .foregroundColor(Theme.ink)
+                Spacer(minLength: 6)
+                if let v = value {
+                    Text(v)
+                        .font(.system(size: 13))
+                        .foregroundColor(Theme.muted)
+                        .lineLimit(1)
+                        .frame(maxWidth: 160, alignment: .trailing)
+                }
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(Theme.chevron)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 11)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PlainButtonStyle())
     }
 }

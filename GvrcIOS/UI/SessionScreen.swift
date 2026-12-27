@@ -777,12 +777,13 @@ private struct ToolItem: View {
         Button(action: action) {
             VStack(spacing: 3) {
                 Image(systemName: icon)
-                    .font(.system(size: 19, weight: .medium))
-                    .foregroundColor(active ? Theme.accent : .white)
-                    .frame(height: 24)
+                    .font(.system(size: 18, weight: .medium))
+                    .foregroundColor(active ? Glass.accent : .white)
+                    .frame(width: 48, height: 26)
+                    .background(Capsule().fill(active ? Glass.accentSoft : Color.clear))
                 Text(label)
-                    .font(.system(size: 11))
-                    .foregroundColor(active ? Theme.accent : Color.white.opacity(0.9))
+                    .font(.system(size: 11, weight: active ? .semibold : .regular))
+                    .foregroundColor(active ? Glass.accent : Color.white.opacity(0.9))
             }
             .frame(maxWidth: .infinity)
             .frame(height: 62)

@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 import Combine
 
-/// 「我」页面（UU 风格：本机卡片 + 远程画质 + 关于 + 帮助与反馈）。
+/// 「我」页面（UI v2：账号卡 + 远程画质 + 网络 + 关于）。
 struct MePage: View {
     @ObservedObject var model: AppModel
     @ObservedObject private var account = AccountCenter.shared
@@ -17,271 +17,131 @@ struct MePage: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                PageTitle(title: "我")
+                V2Header(title: "我")
+                accountCard
 
-                // 本机卡片
-                WhiteCardBox {
-                    HStack(spacing: 14) {
-                        ZStack {
-                            Circle()
-                                .fill(Theme.accent)
-                                .frame(width: 52, height: 52)
-                            Image(systemName: "person.fill")
-                                .font(.system(size: 24, weight: .medium))
-                                .foregroundColor(.white)
-                        }
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("本机")
-                                .font(.system(size: 17, weight: .semibold))
-                                .foregroundColor(Theme.ink)
-                            Text("\(UIDevice.current.model) · 无限猫远程 iOS \(version)")
-                                .font(.system(size: 12))
-                                .foregroundColor(Theme.muted)
-                                .lineLimit(1)
-                        }
-                        Spacer(minLength: 4)
-                        HStack(spacing: 4) {
-                            Circle().fill(Theme.green).frame(width: 6, height: 6)
-                            Text("主控端")
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundColor(Theme.greenText)
-                        }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(Theme.greenSoft)
-                        .clipShape(Capsule())
+                Spacer().frame(height: 18)
+                SectionLabel(text: "远程画质")
+                qualityCard
+
+                Spacer().frame(height: 18)
+                SectionLabel(text: "网络")
+                GroupCard {
+                    let subs = Prefs.loadScanSubnets()
+                    SettingRow(icon: "wifi", neutral: true, title: "扫描网段",
+                               value: subs.isEmpty ? "自动" : subs.joined(separator: "，")) {
+                        model.editScanSubnets()
                     }
-                    .padding(16)
                 }
-
-                // 账号与安全
-                Text("账号与安全")
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundColor(Theme.muted)
-                    .padding(.top, 18)
-                    .padding(.bottom, 8)
-
-                WhiteCardBox {
-                    Button {
-                        showAccount = true
-                    } label: {
-                        HStack(spacing: 12) {
-                            ZStack {
-                                RoundedRectangle(cornerRadius: 10)
-                                    .fill(account.snapshot.isBound ? Theme.greenSoft : Color(hex: 0xF2F3F5))
-                                    .frame(width: 38, height: 38)
-                                Image(systemName: account.snapshot.isBound ? "envelope.badge.fill" : "envelope")
-                                    .font(.system(size: 17, weight: .medium))
-                                    .foregroundColor(account.snapshot.isBound ? Theme.greenText : Theme.muted)
-                            }
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(account.snapshot.isBound ? "已绑定邮箱" : "绑定邮箱 / 邮箱登录")
-                                    .font(.system(size: 14, weight: .semibold))
-                                    .foregroundColor(Theme.ink)
-                                Text(account.snapshot.isBound ? account.snapshot.email : "免密码登录，换机可找回账号")
-                                    .font(.system(size: 11))
-                                    .foregroundColor(Theme.muted)
-                                    .lineLimit(1)
-                            }
-                            Spacer(minLength: 4)
-                            if account.snapshot.isBound {
-                                Text("\(account.snapshot.deviceCount) 台设备")
-                                    .font(.system(size: 11))
-                                    .foregroundColor(Theme.muted)
-                            }
-                            Image(systemName: "chevron.right")
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundColor(Theme.chevron)
-                        }
-                        .padding(16)
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(PlainButtonStyle())
-                }
-
-                // 远程画质
-                Text("远程画质")
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundColor(Theme.muted)
-                    .padding(.top, 18)
-                    .padding(.bottom, 8)
-
-                WhiteCardBox {
-                    VStack(spacing: 0) {
-                        ForEach(QualityPresets.all.indices, id: \.self) { index in
-                            let preset = QualityPresets.all[index]
-                            Button {
-                                model.setQuality(preset.key)
-                            } label: {
-                                HStack(spacing: 8) {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(preset.title)
-                                            .font(.system(size: 15, weight: .semibold))
-                                            .foregroundColor(Theme.ink)
-                                        Text(preset.desc)
-                                            .font(.system(size: 11))
-                                            .foregroundColor(Theme.muted)
-                                            .lineSpacing(3)
-                                            .multilineTextAlignment(.leading)
-                                    }
-                                    Spacer(minLength: 4)
-                                    if model.quality == preset.key {
-                                        Image(systemName: "checkmark")
-                                            .font(.system(size: 14, weight: .semibold))
-                                            .foregroundColor(Theme.accent)
-                                    }
-                                }
-                                .padding(.horizontal, 16)
-                                .padding(.vertical, 12)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(PlainButtonStyle())
-
-                            if index != QualityPresets.all.count - 1 {
-                                Rectangle()
-                                    .fill(Theme.border)
-                                    .frame(height: 0.5)
-                                    .padding(.horizontal, 16)
-                            }
-                        }
-                    }
-                    .padding(.vertical, 2)
-                }
-
-                // 局域网扫描
-                Text("局域网扫描")
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundColor(Theme.muted)
-                    .padding(.top, 18)
-                    .padding(.bottom, 8)
-
-                WhiteCardBox {
-                    VStack(alignment: .leading, spacing: 0) {
-                        Button {
-                            model.editScanSubnets()
-                        } label: {
-                            HStack(spacing: 6) {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("扫描网段")
-                                        .font(.system(size: 13))
-                                        .foregroundColor(Theme.ink)
-                                    let subs = Prefs.loadScanSubnets()
-                                    Text(subs.isEmpty ? "自动（广播 + 本机网段 + 历史地址）" : subs.joined(separator: "，"))
-                                        .font(.system(size: 11))
-                                        .foregroundColor(Theme.muted)
-                                        .lineLimit(2)
-                                        .multilineTextAlignment(.leading)
-                                }
-                                Spacer(minLength: 4)
-                                Text("编辑")
-                                    .font(.system(size: 12))
-                                    .foregroundColor(Theme.accent)
-                                Image(systemName: "chevron.right")
-                                    .font(.system(size: 12, weight: .semibold))
-                                    .foregroundColor(Theme.chevron)
-                            }
-                            .padding(.vertical, 12)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(PlainButtonStyle())
-                        Text("模拟器 NAT 模式收不到局域网广播，填写宿主机所在网段（如 192.168.0.0/24）后会自动逐 IP 单播扫描。")
-                            .font(.system(size: 11))
-                            .foregroundColor(Theme.muted)
-                            .lineSpacing(3)
-                            .padding(.bottom, 10)
-                    }
-                    .padding(.horizontal, 16)
-                }
-
-                // 关于
-                Text("关于")
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundColor(Theme.muted)
-                    .padding(.top, 18)
-                    .padding(.bottom, 8)
-
-                WhiteCardBox {
-                    VStack(spacing: 0) {
-                        MeRow(k: "应用名称", v: "无限猫远程（iOS）")
-                        MeRow(k: "版本", v: version)
-                        MeRow(k: "协议", v: "GVRC v1 · 局域网直连")
-                        MeRow(k: "视频解码", v: "H.264 · VideoToolbox 硬件解码")
-                        Button {
-                            UpdateCenter.shared.check(manual: true)
-                        } label: {
-                            HStack(spacing: 4) {
-                                Text("检查更新")
-                                    .font(.system(size: 13))
-                                    .foregroundColor(Theme.ink)
-                                Spacer(minLength: 0)
-                                Text("GitHub Releases")
-                                    .font(.system(size: 12))
-                                    .foregroundColor(Theme.muted)
-                                Image(systemName: "chevron.right")
-                                    .font(.system(size: 12, weight: .semibold))
-                                    .foregroundColor(Theme.chevron)
-                            }
-                            .padding(.vertical, 12)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(PlainButtonStyle())
-                        Button {
-                            model.showHelp()
-                        } label: {
-                            HStack(spacing: 4) {
-                                Text("帮助与反馈")
-                                    .font(.system(size: 13))
-                                    .foregroundColor(Theme.ink)
-                                Spacer(minLength: 0)
-                                Text("查看连接说明")
-                                    .font(.system(size: 12))
-                                    .foregroundColor(Theme.muted)
-                                Image(systemName: "chevron.right")
-                                    .font(.system(size: 12, weight: .semibold))
-                                    .foregroundColor(Theme.chevron)
-                            }
-                            .padding(.vertical, 12)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(PlainButtonStyle())
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 4)
-                }
-
-                Text("无限猫远程（InfinityCat）：自研局域网远程桌面，独立协议与后端，不依赖任何第三方远控服务。当前 iOS 端为主控端（观看画面 + 触控鼠标 + 中文输入 + 文件传输 + 剪贴板同步），连接运行无限猫远程被控端的 Windows 电脑。控制与媒体通道为明文，请仅在可信网络中使用。")
+                Text("跨网段收不到广播时，填写电脑所在网段（如 192.168.0.0/24），会自动逐个 IP 扫描。")
                     .font(.system(size: 11))
-                    .foregroundColor(Theme.muted)
-                    .lineSpacing(4)
+                    .foregroundColor(Theme.faint)
+                    .lineSpacing(3)
                     .padding(.horizontal, 4)
-                    .padding(.top, 12)
-                    .padding(.bottom, 16)
+                    .padding(.top, 7)
+
+                Spacer().frame(height: 18)
+                SectionLabel(text: "关于")
+                GroupCard {
+                    SettingRow(icon: "arrow.down.circle", neutral: false, title: "检查更新", value: "v" + version) {
+                        UpdateCenter.shared.check(manual: true)
+                    }
+                    RowDivider(leading: 62)
+                    SettingRow(icon: "questionmark.circle", neutral: true, title: "帮助与反馈") {
+                        model.showHelp()
+                    }
+                }
+
+                Text("无限猫远程 iOS · 局域网直连 · 请仅在可信网络中使用")
+                    .font(.system(size: 11))
+                    .foregroundColor(Theme.faint)
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 16)
+                    .padding(.bottom, 18)
             }
-            .padding(.horizontal, 20)
+            .padding(.horizontal, 16)
         }
         .sheet(isPresented: $showAccount) {
             AccountSheet()
         }
     }
-}
 
-private struct MeRow: View {
-    let k: String
-    let v: String
-
-    var body: some View {
-        HStack(spacing: 8) {
-            Text(k)
-                .font(.system(size: 13))
-                .foregroundColor(Theme.ink)
-            Spacer(minLength: 0)
-            Text(v)
-                .font(.system(size: 12))
-                .foregroundColor(Theme.muted)
+    /// 账号卡：已登录显示邮箱与同步台数，未登录引导登录。
+    private var accountCard: some View {
+        Button {
+            showAccount = true
+        } label: {
+            HStack(spacing: 13) {
+                Image(systemName: account.snapshot.isBound ? "person.fill" : "envelope.fill")
+                    .font(.system(size: 22, weight: .medium))
+                    .foregroundColor(.white)
+                    .frame(width: 52, height: 52)
+                    .background(
+                        RoundedRectangle(cornerRadius: 15)
+                            .fill(LinearGradient(gradient: Gradient(colors: [Color(hex: 0x8A6BE6), Theme.accent]),
+                                                 startPoint: .topLeading, endPoint: .bottomTrailing))
+                    )
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(account.snapshot.isBound ? account.snapshot.email : "登录 / 绑定邮箱")
+                        .font(.system(size: 16.5, weight: .semibold))
+                        .foregroundColor(Theme.ink)
+                        .lineLimit(1)
+                    Text(account.snapshot.isBound
+                         ? "已同步 \(account.snapshot.deviceCount) 台设备 · 本机 \(UIDevice.current.model)"
+                         : "免密码登录，自动同步账号下的电脑")
+                        .font(.system(size: 12))
+                        .foregroundColor(Theme.muted)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(Theme.chevron)
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Theme.card)
+            .clipShape(RoundedRectangle(cornerRadius: 18))
+            .contentShape(Rectangle())
         }
-        .padding(.vertical, 12)
+        .buttonStyle(PlainButtonStyle())
+    }
+
+    private var qualityCard: some View {
+        GroupCard {
+            ForEach(QualityPresets.all.indices, id: \.self) { index in
+                let preset = QualityPresets.all[index]
+                if index > 0 { RowDivider() }
+                Button {
+                    model.setQuality(preset.key)
+                } label: {
+                    HStack(spacing: 10) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 6) {
+                                Text(preset.title)
+                                    .font(.system(size: 14.5, weight: .medium))
+                                    .foregroundColor(Theme.ink)
+                                if preset.key == "hd" { V2Tag(text: "推荐") }
+                            }
+                            Text(preset.desc)
+                                .font(.system(size: 11.5))
+                                .foregroundColor(Theme.muted)
+                                .lineSpacing(2)
+                                .multilineTextAlignment(.leading)
+                        }
+                        Spacer(minLength: 4)
+                        RadioDot(on: model.quality == preset.key)
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(PlainButtonStyle())
+            }
+        }
     }
 }
+
 
 /// 邮箱验证码免密登录 / 绑定（0.8.34）
 private struct AccountSheet: View {

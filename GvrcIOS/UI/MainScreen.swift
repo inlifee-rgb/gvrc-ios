@@ -132,11 +132,12 @@ private struct UuBottomBar: View {
                     } label: {
                         VStack(spacing: 3) {
                             Image(systemName: item.icon)
-                                .font(.system(size: 21, weight: selected ? .semibold : .regular))
+                                .font(.system(size: 18, weight: selected ? .semibold : .regular))
                                 .foregroundColor(selected ? Theme.accent : Theme.tabIdle)
-                                .frame(height: 26)
+                                .frame(width: 54, height: 28)
+                                .background(Capsule().fill(selected ? Theme.accentSoft : Color.clear))
                             Text(item.label)
-                                .font(.system(size: 11, weight: selected ? .medium : .regular))
+                                .font(.system(size: 11, weight: selected ? .semibold : .regular))
                                 .foregroundColor(selected ? Theme.accent : Theme.tabIdle)
                         }
                         .frame(maxWidth: .infinity)

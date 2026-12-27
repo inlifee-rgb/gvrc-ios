@@ -24,10 +24,10 @@ struct InputDialogView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 ForEach(state.fields) { f in
-                    VStack(alignment: .leading, spacing: 6) {
+                    VStack(alignment: .leading, spacing: 7) {
                         Text(f.label)
-                            .font(.system(size: 12))
-                            .foregroundColor(Theme.muted)
+                            .font(.system(size: 12.5, weight: .semibold))
+                            .foregroundColor(Theme.ink2)
                         TextField(f.placeholder, text: Binding(get: {
                             values[f.key] ?? f.initial
                         }, set: { newValue in
@@ -42,7 +42,7 @@ struct InputDialogView: View {
                         .padding(.horizontal, 14)
                         .frame(height: 48)
                         .background(Theme.field)
-                        .cornerRadius(10)
+                        .cornerRadius(12)
                     }
                 }
                 if let e = error {
@@ -68,9 +68,11 @@ struct InputDialogView: View {
                 }
                 .padding(.top, 4)
             }
-            .padding(18)
+            .padding(.horizontal, 20)
+            .padding(.top, 22)
+            .padding(.bottom, 18)
             .background(Theme.card)
-            .cornerRadius(20)
+            .cornerRadius(22)
             .padding(.horizontal, 24)
         }
     }
@@ -90,9 +92,9 @@ struct ConfirmDialogView: View {
                     .font(.system(size: 18, weight: .bold))
                     .foregroundColor(Theme.ink)
                 Text(state.message)
-                    .font(.system(size: 13))
-                    .foregroundColor(Theme.muted)
-                    .lineSpacing(4)
+                    .font(.system(size: 14))
+                    .foregroundColor(Theme.ink2)
+                    .lineSpacing(5)
                     .fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 10) {
                     Button("取消") { onClose() }
@@ -105,9 +107,11 @@ struct ConfirmDialogView: View {
                 }
                 .padding(.top, 4)
             }
-            .padding(18)
+            .padding(.horizontal, 20)
+            .padding(.top, 22)
+            .padding(.bottom, 18)
             .background(Theme.card)
-            .cornerRadius(20)
+            .cornerRadius(22)
             .padding(.horizontal, 24)
         }
     }
@@ -138,9 +142,11 @@ struct InfoDialogView: View {
                 Button("知道了") { onClose() }
                     .buttonStyle(PrimaryButtonStyle(height: 46))
             }
-            .padding(18)
+            .padding(.horizontal, 20)
+            .padding(.top, 22)
+            .padding(.bottom, 18)
             .background(Theme.card)
-            .cornerRadius(20)
+            .cornerRadius(22)
             .padding(.horizontal, 24)
         }
     }

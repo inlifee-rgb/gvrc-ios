@@ -13,24 +13,24 @@ let opsOrangeSoft = Color(hex: 0xFF8A00, alpha: 0.18)
 let vipGold = Color(hex: 0xEAB45A)
 let vipSoft = Color(hex: 0xE8A33D, alpha: 0.22)
 
-/// 0.8.13：操作面板深色半透明玻璃配色（对齐 UU 半屏操作面板）；
-/// 不透明度提高到 0.90/0.84，仍能透出远端画面轮廓，但背后文字不会再穿透与面板文字重合。
+/// UI v2：会话内深色玻璃配色（操作面板 / 文件传输 / 切换电脑 / 工具栏共用，与 Android 端 Dark* 一致）。
 enum Glass {
-    static let bg = Color(hex: 0x17181B, alpha: 0.97)
-    static let card = Color(hex: 0x26272B, alpha: 0.97)
-    static let field = Color(hex: 0x34363C, alpha: 0.95)
-    static let tile = Color(hex: 0x3A3C42, alpha: 0.96)
-    static let blue = Color(hex: 0x3D7BFF)
-    static let border = Color.white.opacity(0.08)
-    static let ink = Color.white
-    static let muted = Color(hex: 0xA6ABB5)
-    static let chevron = Color(hex: 0x8E95A3)
-    static let accent = Color(hex: 0x9C82FF)
-    static let accentSoft = Color(hex: 0x8B6CFF, alpha: 0.24)
+    static let bg = Color(hex: 0x141419, alpha: 0.94)
+    static let card = Color(hex: 0x25252D)
+    static let field = Color.white.opacity(0.09)
+    static let tile = Color(hex: 0x2E2E37)
+    static let blue = Color(hex: 0x60A5FA)
+    static let border = Color.white.opacity(0.10)
+    static let ink = Color(hex: 0xF4F3F8)
+    static let muted = Color(hex: 0xA3A2B3)
+    static let chevron = Color(hex: 0x6F6E80)
+    static let accent = Color(hex: 0xA698FF)
+    static let accentSoft = Color(hex: 0xA698FF, alpha: 0.20)
     static let green = Color(hex: 0x4ADE80)
-    static let greenSoft = Color(hex: 0x22C55E, alpha: 0.20)
-    static let red = Color(hex: 0xFF6B6B)
-    static let redSoft = Color(hex: 0xF04438, alpha: 0.20)
+    static let greenSoft = Color(hex: 0x22C55E, alpha: 0.14)
+    static let red = Color(hex: 0xFF7A7A)
+    static let redSoft = Color(hex: 0xF04438, alpha: 0.18)
+    static let dialog = Color(hex: 0x1E1E25)
 }
 
 /// 会话内面板与设置状态（由 SessionScreen 持有并传入各面板）。
@@ -482,7 +482,7 @@ private struct ChoiceSheet: View {
             }
             .padding(.horizontal, 16)
             .padding(.bottom, 10)
-            .background(Color(hex: 0x1C1C1E, alpha: 0.98))
+            .background(Glass.dialog)
             .cornerRadius(18)
             .padding(.horizontal, 28)
         }
@@ -535,7 +535,7 @@ private struct ConfirmSheet: View {
                 .padding(.top, 6)
             }
             .padding(18)
-            .background(Color(hex: 0x1C1C1E, alpha: 0.98))
+            .background(Glass.dialog)
             .cornerRadius(18)
             .shadow(color: Color.black.opacity(0.45), radius: 24, y: 8)
             .padding(.horizontal, 28)
@@ -1023,7 +1023,7 @@ struct SecurityPage: View {
                         }
                     }
                     .padding(18)
-                    .background(Color(hex: 0x1C1C1E, alpha: 0.98))
+                    .background(Glass.dialog)
                     .cornerRadius(18)
                     .padding(.horizontal, 28)
                 }

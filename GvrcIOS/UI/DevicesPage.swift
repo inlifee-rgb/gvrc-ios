@@ -88,205 +88,60 @@ struct DeviceTarget: Identifiable {
     }
 }
 
-/// 分组标题：在线设备 N ⌃（可点击折叠，对照 UU「可控设备」页）。
-private struct GroupHeader: View {
-    let text: String
-    let open: Bool
-    let onToggle: () -> Void
-
-    var body: some View {
-        Button(action: onToggle) {
-            HStack(spacing: 3) {
-                Text(text)
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundColor(Theme.muted)
-                Image(systemName: open ? "chevron.up" : "chevron.down")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundColor(Theme.muted)
-                Spacer(minLength: 0)
-            }
-            .padding(.top, 10)
-            .padding(.bottom, 8)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(PlainButtonStyle())
-    }
-}
+// MARK: - 我的设备（UI v2：分组列表）
 
 struct DevicesPage: View {
     @ObservedObject var model: AppModel
     @ObservedObject private var account = AccountCenter.shared
-    @State private var onlineOpen = true
-    @State private var cloudOpen = true
-    @State private var offlineOpen = true
 
     private var offline: [RecentDevice] {
         let onlineIds = Set(model.devices.map { $0.announce.deviceId })
         let onlineAddrs = Set(model.devices.map { $0.address })
         return Array(model.recent.filter { rec in
             if onlineIds.contains(rec.deviceId) { return false }
-            // 0.8.26：历史记录按 IP 存的（以前用 IP / 中继地址连过），这台机器在线时不再重复显示成「离线设备」
+            // 历史记录按 IP 存的，这台机器在线时不再重复显示成「离线设备」
             if !DeviceIds.isValid(rec.deviceId), let h = gvrcHostPart(rec.deviceId), onlineAddrs.contains(h) { return false }
             return true
         }.prefix(5))
     }
 
+    private var showCloud: Bool { account.snapshot.isBound || !account.cloudHosts.isEmpty }
+
+    private var subtitle: String {
+        if model.scanning { return "正在扫描局域网…" }
+        if model.connecting { return "正在查找设备…" }
+        if let at = model.lastScanAt { return "局域网 · 上次扫描 " + scanTimeFormatter.string(from: at) }
+        return "同一 Wi-Fi 下的电脑会自动出现"
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                HStack(alignment: .center, spacing: 8) {
-                    Text("可控设备")
-                        .font(.system(size: 26, weight: .bold))
-                        .foregroundColor(Theme.ink)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    PillButton(text: "全部设备", icon: "desktopcomputer") {
+                V2Header(title: "我的设备", subtitle: subtitle) {
+                    HeaderIconButton(systemName: "arrow.clockwise") {
+                        if !model.scanning { model.scan() }
+                    }
+                    HeaderIconButton(systemName: "plus", primary: true) {
                         model.openManualConnect()
                     }
                 }
-                .padding(.top, 14)
-                .padding(.bottom, 10)
 
-                // 0.8.38：同账号云同步设备（Windows 上报 + 桌面壁纸预览）
-                if account.snapshot.isBound || !account.cloudHosts.isEmpty {
-                    GroupHeader(text: "云同步设备 \(account.cloudHosts.count)", open: cloudOpen) {
-                        cloudOpen.toggle()
-                    }
-                    if cloudOpen {
-                        if account.cloudHosts.isEmpty {
-                            WhiteCardBox {
-                                VStack(spacing: 6) {
-                                    Text("正在同步账号下的电脑…")
-                                        .font(.system(size: 13, weight: .semibold))
-                                        .foregroundColor(Theme.ink)
-                                    Text("在 Windows 端登录同一个无限猫账号后，电脑会自动出现在这里。")
-                                        .font(.system(size: 11.5))
-                                        .foregroundColor(Theme.muted)
-                                        .multilineTextAlignment(.center)
-                                }
-                                .padding(.vertical, 18)
-                                .frame(maxWidth: .infinity)
-                            }
-                        } else {
-                            ForEach(account.cloudHosts) { h in
-                                CloudRow(host: h, preview: account.cloudPreview(for: h)) {
-                                    model.connectCloud(h)
-                                }
-                                Spacer().frame(height: 10)
-                            }
-                        }
-                    }
-                    Spacer().frame(height: 6)
-                }
+                if showCloud { cloudSection }
 
-                if model.devices.isEmpty {
-                    GroupHeader(text: model.scanning ? "在线设备 0 · 正在扫描…" : "在线设备 0", open: onlineOpen) {
-                        onlineOpen.toggle()
-                    }
-                    if onlineOpen {
-                        WhiteCardBox {
-                            VStack(spacing: 0) {
-                                ZStack {
-                                    Circle()
-                                        .fill(Theme.accentSoft)
-                                        .frame(width: 56, height: 56)
-                                    Image(systemName: "desktopcomputer")
-                                        .font(.system(size: 24, weight: .medium))
-                                        .foregroundColor(Theme.accent)
-                                }
-                                Text(model.scanning ? "正在查找同一 Wi-Fi 下的电脑…" : "还没有发现可控电脑")
-                                    .font(.system(size: 15, weight: .semibold))
-                                    .foregroundColor(Theme.ink)
-                                    .padding(.top, 12)
-                                Text("请确认被控电脑已运行无限猫远程并与手机连接同一 Wi-Fi；也可以手动输入 IP 地址连接。")
-                                    .font(.system(size: 12))
-                                    .foregroundColor(Theme.muted)
-                                    .multilineTextAlignment(.center)
-                                    .lineSpacing(4)
-                                    .padding(.top, 6)
-                                HStack(spacing: 10) {
-                                    PillButton(text: model.scanning ? "扫描中…" : "重新扫描", icon: "arrow.clockwise") {
-                                        if !model.scanning { model.scan() }
-                                    }
-                                    PillButton(text: "手动添加", icon: "plus") {
-                                        model.openManualConnect()
-                                    }
-                                }
-                                .padding(.top, 14)
-                            }
-                            .padding(.vertical, 28)
-                            .padding(.horizontal, 20)
-                            .frame(maxWidth: .infinity)
-                        }
-                    }
-                    if model.scanning {
-                        HStack(spacing: 6) {
-                            ProgressView().scaleEffect(0.6)
-                            Text("扫描局域网中…")
-                                .font(.system(size: 12))
-                                .foregroundColor(Theme.muted)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.top, 10)
-                    }
+                if model.devices.isEmpty && !showCloud && offline.isEmpty {
+                    EmptyDevicesView(model: model)
                 } else {
-                    GroupHeader(text: "在线设备 \(model.devices.count)" + (model.connecting ? " · 正在查找…" : ""), open: onlineOpen) {
-                        onlineOpen.toggle()
-                    }
-                    if onlineOpen {
-                        ForEach(model.devices) { dev in
-                            let raw = dev.announce.name.isEmpty ? "未命名设备" : dev.announce.name
-                            let shown = model.aliasName(keys: [dev.announce.deviceId], fallback: raw)
-                            DeviceRow(
-                                device: dev,
-                                preview: model.previews[dev.announce.deviceId],
-                                displayName: shown
-                            ) {
-                                model.openDevice(dev)
-                            }
-                            .contextMenu {
-                                Button {
-                                    model.renameDevice(keys: [dev.announce.deviceId], fallback: raw)
-                                } label: {
-                                    Label("重命名设备", systemImage: "pencil")
-                                }
-                            }
-                            Spacer().frame(height: 10)
-                        }
-                    }
+                    lanSection
+                    if !offline.isEmpty { offlineSection }
+                    Text("同一 Wi-Fi 下的电脑会自动出现 · 每 7 秒刷新 · 长按可重命名")
+                        .font(.system(size: 11))
+                        .foregroundColor(Theme.faint)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: .infinity)
+                        .padding(.bottom, 16)
                 }
-
-                if !offline.isEmpty {
-                    Spacer().frame(height: 6)
-                    GroupHeader(text: "离线设备 \(offline.count)", open: offlineOpen) {
-                        offlineOpen.toggle()
-                    }
-                    if offlineOpen {
-                        ForEach(offline) { rec in
-                            let raw = rec.name.isEmpty ? rec.deviceId : rec.name
-                            let shown = model.aliasName(keys: [rec.deviceId], fallback: raw)
-                            OfflineRow(rec: rec, preview: model.previews[rec.deviceId], displayName: shown) {
-                                model.openRecent(rec)
-                            }
-                            .contextMenu {
-                                Button {
-                                    model.renameDevice(keys: [rec.deviceId], fallback: raw)
-                                } label: {
-                                    Label("重命名设备", systemImage: "pencil")
-                                }
-                            }
-                            Spacer().frame(height: 10)
-                        }
-                    }
-                }
-
-                Spacer().frame(height: 6)
-                Text(footerText)
-                    .font(.system(size: 11))
-                    .foregroundColor(Theme.muted)
-                    .lineSpacing(4)
-                    .padding(.bottom, 16)
             }
-            .padding(.horizontal, 20)
+            .padding(.horizontal, 16)
         }
         .refreshable {
             model.scan()
@@ -294,438 +149,452 @@ struct DevicesPage: View {
         }
     }
 
-    private var footerText: String {
-        if model.scanning { return "同一 Wi-Fi 下的电脑会自动出现在这里" }
-        if let at = model.lastScanAt {
-            return "每 7 秒自动刷新局域网设备 · 最近扫描 \(scanTimeFormatter.string(from: at))"
+    @ViewBuilder private var cloudSection: some View {
+        SectionLabel(text: "云同步", count: account.cloudHosts.count)
+        GroupCard {
+            if account.cloudHosts.isEmpty {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("正在同步账号下的电脑…")
+                        .font(.system(size: 13.5, weight: .semibold))
+                        .foregroundColor(Theme.ink)
+                    Text("在 Windows 端登录同一个无限猫账号后，电脑会自动出现在这里。")
+                        .font(.system(size: 11.5))
+                        .foregroundColor(Theme.muted)
+                        .lineSpacing(3)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                ForEach(Array(account.cloudHosts.enumerated()), id: \.element.id) { i, h in
+                    if i > 0 { RowDivider(leading: 96) }
+                    DeviceListRow(
+                        name: model.aliasName(keys: [h.hostId], fallback: h.name.isEmpty ? "我的电脑" : h.name),
+                        image: account.cloudPreview(for: h),
+                        state: h.online ? .online : .offline,
+                        meta: h.online ? (h.appVersion.isEmpty ? "云端在线" : "v" + h.appVersion + " · 中继") : "电脑端离线",
+                        seedId: h.hostId,
+                        cloud: true
+                    ) {
+                        model.connectCloud(h)
+                    }
+                }
+            }
         }
-        return "同一 Wi-Fi 下的电脑会自动出现在这里"
+        Spacer().frame(height: 18)
+    }
+
+    @ViewBuilder private var lanSection: some View {
+        SectionLabel(text: "局域网", count: model.devices.count)
+        GroupCard {
+            if model.devices.isEmpty {
+                HStack(spacing: 8) {
+                    if model.scanning { ProgressView().scaleEffect(0.7) }
+                    Text(model.scanning ? "正在扫描同一 Wi-Fi 下的电脑…" : "同一 Wi-Fi 下暂未发现电脑")
+                        .font(.system(size: 12.5))
+                        .foregroundColor(Theme.muted)
+                    Spacer(minLength: 0)
+                    Button {
+                        model.openManualConnect()
+                    } label: {
+                        Text("手动添加")
+                            .font(.system(size: 12.5, weight: .medium))
+                            .foregroundColor(Theme.accent)
+                    }
+                    .buttonStyle(PlainButtonStyle())
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 16)
+            } else {
+                ForEach(Array(model.devices.enumerated()), id: \.element.id) { i, dev in
+                    if i > 0 { RowDivider(leading: 96) }
+                    lanRow(dev)
+                }
+            }
+        }
+        Spacer().frame(height: 18)
+    }
+
+    private func lanRow(_ dev: DiscoveredDevice) -> some View {
+        let raw = dev.announce.name.isEmpty ? "未命名设备" : dev.announce.name
+        let shown = model.aliasName(keys: [dev.announce.deviceId], fallback: raw)
+        return DeviceListRow(
+            name: shown,
+            image: model.previews[dev.announce.deviceId],
+            state: dev.announce.busy ? .busy : .online,
+            meta: dev.address,
+            seedId: dev.announce.deviceId,
+            metaMono: true
+        ) {
+            model.openDevice(dev)
+        }
+        .contextMenu {
+            Button {
+                model.renameDevice(keys: [dev.announce.deviceId], fallback: raw)
+            } label: {
+                Label("重命名设备", systemImage: "pencil")
+            }
+        }
+    }
+
+    @ViewBuilder private var offlineSection: some View {
+        let list = offline
+        SectionLabel(text: "最近离线", count: list.count)
+        GroupCard {
+            ForEach(Array(list.enumerated()), id: \.element.id) { i, rec in
+                if i > 0 { RowDivider(leading: 96) }
+                offlineRow(rec)
+            }
+        }
+        Spacer().frame(height: 18)
+    }
+
+    private func offlineRow(_ rec: RecentDevice) -> some View {
+        let raw = rec.name.isEmpty ? rec.deviceId : rec.name
+        let shown = model.aliasName(keys: [rec.deviceId], fallback: raw)
+        let meta = rec.timeUnix > 0 ? "上次连接 " + formatRecentTime(rec.timeUnix) : "曾连接过"
+        return DeviceListRow(
+            name: shown,
+            image: model.previews[rec.deviceId],
+            state: .offline,
+            meta: meta,
+            seedId: rec.deviceId,
+            showTag: false
+        ) {
+            model.openRecent(rec)
+        }
+        .contextMenu {
+            Button {
+                model.renameDevice(keys: [rec.deviceId], fallback: raw)
+            } label: {
+                Label("重命名设备", systemImage: "pencil")
+            }
+        }
     }
 }
 
-/// 0.8.38：云同步主机卡片（同账号 Windows 上报，带桌面壁纸预览）
-private struct CloudRow: View {
-    let host: CloudHost
-    var preview: UIImage? = nil
-    let onTap: () -> Void
+/// 空状态：一句说明 + 两个按钮 + 三步引导。
+private struct EmptyDevicesView: View {
+    @ObservedObject var model: AppModel
 
     var body: some View {
-        Button(action: onTap) {
-            HStack(spacing: 12) {
-                ZStack(alignment: .topLeading) {
-                    if let img = preview {
-                        Image(uiImage: img)
-                            .resizable()
-                            .scaledToFill()
-                            .frame(width: 148, height: 92)
-                            .clipped()
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(spacing: 0) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 20).fill(Theme.accentSoft).frame(width: 64, height: 64)
+                    if model.scanning {
+                        ProgressView().progressViewStyle(CircularProgressViewStyle(tint: Theme.accent)).scaleEffect(1.2)
                     } else {
-                        DeviceThumb(id: host.hostId)
-                            .frame(width: 148, height: 92)
-                    }
-                    HStack(spacing: 4) {
-                        Circle().fill(host.online ? Theme.green : Theme.muted).frame(width: 6, height: 6)
-                        Text(host.online ? "在线" : "离线")
-                            .font(.system(size: 10))
-                            .foregroundColor(.white)
-                    }
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(Color(hex: 0x000000, alpha: 0.6))
-                    .clipShape(Capsule())
-                    .padding(6)
-                }
-                .frame(width: 148, height: 92)
-
-                VStack(alignment: .leading, spacing: 7) {
-                    Text(host.name)
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundColor(Theme.ink)
-                        .lineLimit(1)
-                    HStack(spacing: 6) {
-                        InfoChip(text: "云同步", icon: "icloud")
-                        // 0.8.39：云端设备走中继，不显示局域网 IP（192.168.x.x 在 5G 下既误导又连不上）
-                        Text(host.online ? (host.appVersion.isEmpty ? "云端在线" : "云端在线 · v" + host.appVersion) : "电脑端离线")
-                            .font(.system(size: 11))
-                            .foregroundColor(Theme.muted)
-                            .lineLimit(1)
+                        Image(systemName: "desktopcomputer")
+                            .font(.system(size: 26, weight: .medium))
+                            .foregroundColor(Theme.accent)
                     }
                 }
-                Spacer(minLength: 4)
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundColor(Theme.chevron)
-                    .padding(.trailing, 14)
-                    .layoutPriority(1)
+                Text(model.scanning ? "正在查找电脑…" : "还没有发现电脑")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundColor(Theme.ink)
+                    .padding(.top, 14)
+                Text("确认电脑已运行无限猫远程，并和手机连在同一个 Wi-Fi。")
+                    .font(.system(size: 12.5))
+                    .foregroundColor(Theme.muted)
+                    .multilineTextAlignment(.center)
+                    .lineSpacing(4)
+                    .padding(.top, 6)
+                HStack(spacing: 10) {
+                    SecondaryButtonV2(text: model.scanning ? "扫描中…" : "重新扫描") {
+                        if !model.scanning { model.scan() }
+                    }
+                    PrimaryButton(text: "输入 IP 连接", enabled: true, height: 44) {
+                        model.openManualConnect()
+                    }
+                }
+                .padding(.top, 18)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .frame(height: 92)
+            .padding(.horizontal, 22)
+            .padding(.top, 28)
+            .padding(.bottom, 22)
+            .frame(maxWidth: .infinity)
             .background(Theme.card)
-            .clipShape(RoundedRectangle(cornerRadius: 16))
+            .clipShape(RoundedRectangle(cornerRadius: 18))
+
+            Spacer().frame(height: 20)
+            SectionLabel(text: "怎么添加电脑")
+            VStack(alignment: .leading, spacing: 12) {
+                StepLine(n: 1, text: "在电脑上安装并打开无限猫远程")
+                StepLine(n: 2, text: "电脑和手机登录同一个账号，电脑会出现在「云同步」里")
+                StepLine(n: 3, text: "收不到广播（跨网段）？到「我 › 扫描网段」填写电脑所在网段")
+            }
+            .padding(.horizontal, 6)
+            .padding(.bottom, 16)
         }
-        .buttonStyle(PlainButtonStyle())
     }
 }
 
-/// 设备卡片：左侧 148pt 宽清晰壁纸预览（占卡宽约 41%，对齐 UU）+ 在线胶囊 + 名称 / 「电脑」chip + 箭头。
-private struct DeviceRow: View {
-    let device: DiscoveredDevice
-    var preview: UIImage? = nil
-    /// 0.8.24：显示名（可能是用户重命名后的名字）
-    var displayName: String = ""
-    let onTap: () -> Void
+private struct StepLine: View {
+    let n: Int
+    let text: String
 
     var body: some View {
-        Button(action: onTap) {
-            HStack(spacing: 12) {
-                ZStack(alignment: .topLeading) {
-                    if let img = preview {
-                        Image(uiImage: img)
-                            .resizable()
-                            .scaledToFill()
-                            .frame(width: 148, height: 92)
-                            .clipped()
-                    } else {
-                        DeviceThumb(id: device.announce.deviceId)
-                            .frame(width: 148, height: 92)
-                    }
-                    if device.announce.busy {
-                        HStack(spacing: 4) {
-                            Circle().fill(Theme.amber).frame(width: 6, height: 6)
-                            Text("使用中")
-                                .font(.system(size: 10))
-                                .foregroundColor(.white)
-                        }
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(Color(hex: 0x000000, alpha: 0.6))
-                        .clipShape(Capsule())
-                        .padding(6)
-                    } else {
-                        OnlineBadge(onThumb: true).padding(6)
-                    }
-                }
-                .frame(width: 148, height: 92)
-
-                VStack(alignment: .leading, spacing: 7) {
-                    Text(!displayName.isEmpty ? displayName : (device.announce.name.isEmpty ? "未命名设备" : device.announce.name))
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundColor(Theme.ink)
-                        .lineLimit(1)
-                    InfoChip(text: "电脑", icon: "desktopcomputer")
-                }
-                Spacer(minLength: 4)
-                // 0.8.22：箭头离卡片右缘留出 14pt（原来 2pt 贴在圆角边上，看起来被裁/挤住）
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundColor(Theme.chevron)
-                    .padding(.trailing, 14)
-                    .layoutPriority(1)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .frame(height: 92)
-            .background(Theme.card)
-            .clipShape(RoundedRectangle(cornerRadius: 16))
+        HStack(alignment: .top, spacing: 12) {
+            Text(String(n))
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundColor(Theme.accent)
+                .frame(width: 20, height: 20)
+                .background(Circle().fill(Theme.card))
+                .overlay(Circle().stroke(Theme.accentLine, lineWidth: 1))
+            Text(text)
+                .font(.system(size: 12.5))
+                .foregroundColor(Theme.ink2)
+                .lineSpacing(3)
+                .padding(.top, 1)
         }
-        .buttonStyle(PlainButtonStyle())
     }
 }
 
-private struct OfflineRow: View {
-    let rec: RecentDevice
-    var preview: UIImage? = nil
-    /// 0.8.24：显示名（可能是用户重命名后的名字）
-    var displayName: String = ""
-    let onTap: () -> Void
-
-    var body: some View {
-        Button(action: onTap) {
-            HStack(spacing: 12) {
-                if let img = preview {
-                    // 连过的设备：展示上次连接时的桌面预览屏（与 UU「离线设备」卡片一致）
-                    Image(uiImage: img)
-                        .resizable()
-                        .scaledToFill()
-                        .frame(width: 148, height: 92)
-                        .clipped()
-                } else {
-                    OfflineThumb(id: rec.deviceId)
-                        .frame(width: 148, height: 92)
-                }
-
-                VStack(alignment: .leading, spacing: 7) {
-                    Text(!displayName.isEmpty ? displayName : (rec.name.isEmpty ? rec.deviceId : rec.name))
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundColor(Theme.ink)
-                        .lineLimit(1)
-                    InfoChip(text: "电脑", icon: "desktopcomputer")
-                }
-                Spacer(minLength: 4)
-                // 0.8.22：同 DeviceRow，箭头右移留白，不再贴圆角
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundColor(Theme.chevron)
-                    .padding(.trailing, 14)
-                    .layoutPriority(1)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .frame(height: 92)
-            .background(Theme.card)
-            .clipShape(RoundedRectangle(cornerRadius: 16))
-        }
-        .buttonStyle(PlainButtonStyle())
-    }
-}
-
-// MARK: - 设备详情（UU：预览卡 + 进入桌面 + 文件传输/更多 + 快速启动 + 设备信息）
+// MARK: - 设备详情（UI v2：预览 + 一个主按钮 + 三个操作 + 设备信息）
 
 struct DeviceDetailPage: View {
     @ObservedObject var model: AppModel
     let target: DeviceTarget
 
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                // 顶部返回 + 深色状态胶囊 + 设备名
-                HStack(spacing: 8) {
-                    Button {
-                        model.detail = nil
-                    } label: {
-                        ZStack {
-                            Circle().fill(Color(hex: 0x000000, alpha: 0.45))
-                            Image(systemName: "xmark")
-                                .font(.system(size: 14, weight: .bold))
-                                .foregroundColor(.white)
-                        }
-                        .frame(width: 34, height: 34)
-                        .contentShape(Circle())
-                    }
-                    .buttonStyle(PlainButtonStyle())
+    private var state: DevState {
+        if !target.online { return .offline }
+        return target.busy ? .busy : .online
+    }
 
-                    HStack(spacing: 5) {
-                        Circle()
-                            .fill(!target.online ? Color(hex: 0x9AA1AD) : (target.busy ? Theme.amber : Theme.green))
-                            .frame(width: 6, height: 6)
-                        Text(!target.online ? "离线" : (target.busy ? "使用中" : "在线"))
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundColor(.white)
-                    }
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 5)
-                    .background(Color(hex: 0x1A1D24, alpha: 0.94))
-                    .clipShape(Capsule())
+    private var isFavorite: Bool {
+        model.favorites.contains { $0.deviceId == target.deviceId }
+    }
 
-                    Text(target.name)
-                        .font(.system(size: 22, weight: .bold))
-                        .foregroundColor(Theme.ink)
-                        .lineLimit(1)
-                    Spacer(minLength: 0)
-                }
-                .padding(.top, 6)
-                .padding(.bottom, 10)
-
-                // 预览卡 + 底部两个操作（文件传输 / 更多）
-                VStack(spacing: 0) {
-                    Button {
-                        model.enterDesktop(target: target)
-                    } label: {
-                        ZStack {
-                            if let img = model.previews[target.deviceId] {
-                                Color.clear
-                                    .aspectRatio(16.0 / 9.0, contentMode: .fit)
-                                    .overlay(
-                                        Image(uiImage: img)
-                                            .resizable()
-                                            .scaledToFill()
-                                    )
-                                    .clipped()
-                            } else {
-                                WallpaperPreview(deviceId: target.deviceId)
-                                    .aspectRatio(16.0 / 9.0, contentMode: .fit)
-                            }
-                            if !target.online {
-                                Color(hex: 0x000000, alpha: 0.4)
-                            }
-                            HStack(spacing: 2) {
-                                Text(target.online ? "进入桌面" : "重新连接")
-                                    .font(.system(size: 18, weight: .semibold))
-                                    .foregroundColor(.white)
-                                Image(systemName: "chevron.right")
-                                    .font(.system(size: 14, weight: .semibold))
-                                    .foregroundColor(.white)
-                            }
-                        }
-                    }
-                    .buttonStyle(PlainButtonStyle())
-
-                    HStack(spacing: 0) {
-                        DetailAction(icon: "folder", title: "文件传输") {
-                            model.enterDesktop(target: target, initialPanel: "files")
-                        }
-                        Rectangle()
-                            .fill(Theme.border)
-                            .frame(width: 1, height: 30)
-                        // 0.8.24：重命名设备（本机显示名）
-                        DetailAction(icon: "pencil", title: "重命名") {
-                            // 0.8.26：9 位设备 ID 只写 ID 一个键；只有本来就是按 IP 添加的设备才用 IP 键
-                            var keys = [target.deviceId]
-                            if !DeviceIds.isValid(target.deviceId), let ip = target.ip, !ip.isEmpty { keys.append(ip) }
-                            model.renameDevice(keys: keys, fallback: target.rawName.isEmpty ? target.name : target.rawName)
-                        }
-                        Rectangle()
-                            .fill(Theme.border)
-                            .frame(width: 1, height: 30)
-                        DetailAction(icon: "ellipsis", title: "更多") {
-                            let idText = DeviceIds.isValid(target.deviceId) ? DeviceIds.format(target.deviceId) : target.deviceId
-                            model.showToast("设备 ID \(idText) · \(target.ip ?? "-"):\(target.controlPort) · v\(target.version.isEmpty ? "-" : target.version)")
-                        }
-                    }
-                    .frame(height: 64)
-                }
-                .frame(maxWidth: .infinity)
-                .background(Theme.card)
-                .cornerRadius(20)
-                .clipShape(RoundedRectangle(cornerRadius: 20))
-
-                Spacer().frame(height: 18)
-
-                // 快速启动（四列：远程桌面 / 发送文件 / 收藏设备 / 添加收藏）
-                HStack(alignment: .center, spacing: 8) {
-                    Text("快速启动")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundColor(Theme.ink)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    PillButton(text: "刷新状态", icon: "arrow.clockwise") {
-                        model.scan(silent: true)
-                        model.showToast("已重新扫描局域网设备")
-                    }
-                }
-                Spacer().frame(height: 14)
-                HStack(alignment: .top, spacing: 0) {
-                    QuickTile(label: "远程桌面", icon: "desktopcomputer", tint: Theme.accent) {
-                        model.enterDesktop(target: target)
-                    }
-                    QuickTile(label: "发送文件", icon: "folder", tint: Color(hex: 0x22A06B)) {
-                        model.enterDesktop(target: target, initialPanel: "files")
-                    }
-                    QuickTile(label: "收藏设备", icon: "star.fill", tint: Color(hex: 0xF59E0B)) {
-                        model.openFavoritesTab()
-                    }
-                    QuickTile(label: "添加收藏", icon: "plus", tint: Theme.field, iconTint: Theme.muted, round: true) {
-                        model.addFavoriteFromDetail(target)
-                    }
-                }
-                .frame(maxWidth: .infinity)
-
-                Spacer().frame(height: 18)
-                Text("设备信息")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundColor(Theme.ink)
-                Spacer().frame(height: 10)
-
-                WhiteCardBox {
-                    VStack(spacing: 0) {
-                        DetailRow(k: "设备 ID", v: DeviceIds.isValid(target.deviceId) ? DeviceIds.format(target.deviceId) : target.deviceId)
-                        DetailRow(k: "IP 地址", v: target.ip ?? "-")
-                        DetailRow(k: "控制端口", v: String(target.controlPort))
-                        DetailRow(k: "媒体端口", v: String(target.mediaPort))
-                        DetailRow(k: "版本", v: "v" + (target.version.isEmpty ? "-" : target.version))
-                        DetailRow(k: "状态", v: !target.online ? "离线" : (target.busy ? "使用中" : "在线"))
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 8)
-                }
-
-                Spacer().frame(height: 10)
-                PrimaryButton(text: target.online ? "进入桌面" : "重新连接", enabled: true) {
-                    model.enterDesktop(target: target)
-                }
-                Spacer().frame(height: 20)
-            }
-            .padding(.horizontal, 20)
+    private var subline: String {
+        if let r = model.recent.first(where: { $0.deviceId == target.deviceId }), r.timeUnix > 0 {
+            return "上次连接 " + formatRecentTime(r.timeUnix)
         }
+        if !target.version.isEmpty { return "无限猫远程 v" + target.version }
+        return "长按设备列表也可以重命名"
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Button {
+                    model.detail = nil
+                } label: {
+                    HStack(spacing: 2) {
+                        Image(systemName: "chevron.left")
+                            .font(.system(size: 18, weight: .semibold))
+                        Text("我的设备")
+                            .font(.system(size: 16))
+                    }
+                    .foregroundColor(Theme.accent)
+                    .padding(.vertical, 8)
+                    .padding(.trailing, 8)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(PlainButtonStyle())
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 44)
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    hero
+                    titleRow
+                    Text(subline)
+                        .font(.system(size: 12))
+                        .foregroundColor(Theme.muted)
+                        .padding(.leading, 4)
+                        .padding(.bottom, 16)
+
+                    PrimaryButton(text: target.online ? "进入桌面" : "重新连接", enabled: true, height: 52, icon: "desktopcomputer") {
+                        model.enterDesktop(target: target)
+                    }
+                    actionRow
+                        .padding(.top, 12)
+
+                    Spacer().frame(height: 20)
+                    SectionLabel(text: "设备信息")
+                    infoCard
+                    Spacer().frame(height: 24)
+                }
+                .padding(.horizontal, 16)
+            }
+        }
+        .background(Theme.bg.ignoresSafeArea())
         .onAppear {
             model.loadPreview(target)
         }
     }
-}
 
-private struct DetailAction: View {
-    let icon: String
-    let title: String
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            VStack(spacing: 4) {
-                Image(systemName: icon)
-                    .font(.system(size: 19, weight: .medium))
-                    .foregroundColor(Theme.ink)
-                Text(title)
-                    .font(.system(size: 12))
-                    .foregroundColor(Theme.ink)
+    private var hero: some View {
+        Button {
+            model.enterDesktop(target: target)
+        } label: {
+            ZStack {
+                Color.clear
+                    .aspectRatio(16.0 / 9.0, contentMode: .fit)
+                    .overlay(
+                        Group {
+                            if let img = model.previews[target.deviceId] {
+                                Image(uiImage: img).resizable().scaledToFill()
+                            } else {
+                                WallpaperPreview(deviceId: target.deviceId)
+                            }
+                        }
+                    )
+                    .clipped()
+                if !target.online { Color.black.opacity(0.35) }
             }
-            .frame(maxWidth: .infinity)
-            .frame(height: 64)
-            .contentShape(Rectangle())
+            .overlay(statusChip.padding(12), alignment: .topLeading)
+            .overlay(refreshChip.padding(10), alignment: .bottomTrailing)
+            .clipShape(RoundedRectangle(cornerRadius: 18))
         }
         .buttonStyle(PlainButtonStyle())
     }
+
+    private var statusChip: some View {
+        HStack(spacing: 5) {
+            Circle().fill(state.dot).frame(width: 6, height: 6)
+            Text(state == .online ? "在线 · 可连接" : (state == .busy ? "使用中" : "离线"))
+                .font(.system(size: 11.5))
+                .foregroundColor(.white)
+        }
+        .padding(.leading, 8)
+        .padding(.trailing, 10)
+        .padding(.vertical, 4)
+        .background(Capsule().fill(Color(hex: 0x0F0E16, alpha: 0.55)))
+    }
+
+    private var refreshChip: some View {
+        Button {
+            model.refreshPreviews(forceRemote: true)
+            model.showToast("正在刷新预览…")
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "arrow.clockwise")
+                    .font(.system(size: 11, weight: .semibold))
+                Text("刷新预览")
+                    .font(.system(size: 11.5, weight: .medium))
+            }
+            .foregroundColor(Theme.ink)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(Capsule().fill(Color.white.opacity(0.92)))
+        }
+        .buttonStyle(PlainButtonStyle())
+    }
+
+    private var titleRow: some View {
+        HStack(spacing: 8) {
+            Text(target.name)
+                .font(.system(size: 22, weight: .bold))
+                .foregroundColor(Theme.ink)
+                .lineLimit(1)
+            if target.online {
+                V2Tag(text: "局域网")
+            } else {
+                V2Tag(text: "最近连接", bg: Theme.border, fg: Theme.muted)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.leading, 4)
+        .padding(.top, 16)
+        .padding(.bottom, 4)
+    }
+
+    private var actionRow: some View {
+        HStack(spacing: 10) {
+            ActionTile(icon: "folder", title: "文件传输", tint: Theme.ink) {
+                model.enterDesktop(target: target, initialPanel: "files")
+            }
+            ActionTile(icon: "pencil", title: "重命名", tint: Theme.ink) {
+                // 9 位设备 ID 只写 ID 一个键；只有本来就是按 IP 添加的设备才用 IP 键
+                var keys = [target.deviceId]
+                if !DeviceIds.isValid(target.deviceId), let ip = target.ip, !ip.isEmpty { keys.append(ip) }
+                model.renameDevice(keys: keys, fallback: target.rawName.isEmpty ? target.name : target.rawName)
+            }
+            ActionTile(icon: isFavorite ? "star.fill" : "star", title: isFavorite ? "已收藏" : "收藏",
+                       tint: isFavorite ? Color(hex: 0xF5B301) : Theme.ink) {
+                if isFavorite { model.openFavoritesTab() } else { model.addFavoriteFromDetail(target) }
+            }
+        }
+    }
+
+    private var infoCard: some View {
+        GroupCard {
+            InfoLine(k: "设备 ID",
+                     v: DeviceIds.isValid(target.deviceId) ? DeviceIds.format(target.deviceId) : target.deviceId,
+                     mono: true, strong: true) {
+                UIPasteboard.general.string = target.deviceId
+                model.showToast("已复制设备 ID")
+            }
+            RowDivider()
+            InfoLine(k: "地址", v: target.ip ?? "—", mono: true)
+            RowDivider()
+            InfoLine(k: "端口", v: "控制 \(target.controlPort) · 媒体 \(target.mediaPort)", mono: true)
+            RowDivider()
+            InfoLine(k: "版本", v: target.version.isEmpty ? "—" : "v" + target.version)
+        }
+    }
 }
 
-private struct QuickTile: View {
-    let label: String
+private struct ActionTile: View {
     let icon: String
+    let title: String
     let tint: Color
-    var iconTint: Color = .white
-    var round: Bool = false
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
-            VStack(spacing: 7) {
-                ZStack {
-                    if round {
-                        Circle()
-                            .fill(tint)
-                            .frame(width: 56, height: 56)
-                    } else {
-                        RoundedRectangle(cornerRadius: 16)
-                            .fill(tint)
-                            .frame(width: 56, height: 56)
-                    }
-                    Image(systemName: icon)
-                        .font(.system(size: 24, weight: .medium))
-                        .foregroundColor(iconTint)
-                }
-                Text(label)
+            VStack(spacing: 6) {
+                Image(systemName: icon)
+                    .font(.system(size: 19, weight: .medium))
+                    .foregroundColor(tint)
+                Text(title)
                     .font(.system(size: 12))
-                    .foregroundColor(Theme.ink)
+                    .foregroundColor(Theme.ink2)
                     .lineLimit(1)
             }
             .frame(maxWidth: .infinity)
-            .contentShape(Rectangle())
+            .frame(height: 70)
+            .background(Theme.card)
+            .clipShape(RoundedRectangle(cornerRadius: 14))
         }
         .buttonStyle(PlainButtonStyle())
     }
 }
 
-private struct DetailRow: View {
+private struct InfoLine: View {
     let k: String
     let v: String
+    var mono: Bool = false
+    var strong: Bool = false
+    var onCopy: (() -> Void)? = nil
 
     var body: some View {
-        HStack(spacing: 0) {
+        HStack(spacing: 8) {
             Text(k)
-                .font(.system(size: 13))
+                .font(.system(size: 13.5))
                 .foregroundColor(Theme.muted)
-                .frame(width: 84, alignment: .leading)
-            Text(v)
-                .font(.system(size: 13, weight: .medium))
-                .foregroundColor(Theme.ink)
+                .frame(width: 72, alignment: .leading)
             Spacer(minLength: 0)
+            Text(v)
+                .font(.system(size: strong ? 14.5 : 13.5, weight: strong ? .semibold : .regular, design: mono ? .monospaced : .default))
+                .foregroundColor(Theme.ink)
+                .lineLimit(1)
+            if let copy = onCopy {
+                Button(action: copy) {
+                    Image(systemName: "doc.on.doc")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundColor(Theme.accent)
+                        .frame(width: 28, height: 28)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(PlainButtonStyle())
+            }
         }
-        .padding(.vertical, 11)
+        .padding(.horizontal, 14)
+        .padding(.vertical, onCopy == nil ? 13 : 9)
     }
 }
-
