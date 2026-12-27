@@ -1198,8 +1198,10 @@ struct QualityPage: View {
     let onBack: () -> Void
 
     private func apply(fps: Int, kbps: Int) {
-        let f = ops.isCloudRelay ? min(fps, 15) : fps
-        let k = ops.isCloudRelay ? min(kbps, 1200) : kbps
+        // 0.8.45：云端中继不再强制压到 15 帧 / 1.2Mbps——用户主动选高档位就按用户的来（只提示可能卡顿），
+        // 不为了流畅牺牲清晰度。
+        let f = fps
+        let k = kbps
         ops.fps = f
         ops.kbps = k
         if !ops.isCloudRelay {
@@ -1207,8 +1209,8 @@ struct QualityPage: View {
             SessionPrefs.kbps = k
         }
         ops.engine.setVideo(fps: f, kbps: k)
-        if ops.isCloudRelay && (f != fps || k != kbps) {
-            ops.toast("云端中继已限制为 \(f) 帧 · \(String(format: "%.1f", Double(k) / 1000.0)) Mbps，避免中继积压")
+        if ops.isCloudRelay && k > 2000 {
+            ops.toast("云端中继带宽约 1.5Mbps，\(String(format: "%.1f", Double(k) / 1000.0)) Mbps 可能出现卡顿；卡的话选低一档")
         }
     }
 

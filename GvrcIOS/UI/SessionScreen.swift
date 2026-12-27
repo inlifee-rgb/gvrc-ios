@@ -89,8 +89,10 @@ struct SessionScreen: View {
         if req.relay != nil {
             // 0.8.43：云端中继默认走低码率（ipfrp 基础版实测稳定吞吐约 1.2~1.6Mbps），
             // 否则 8Mbps 媒体流会在单 WebSocket 内积压，画面掉到个位数帧率、延迟飙到数秒。
+            // 0.8.45：1.2Mbps 放大看字太糊——默认提到 1.5Mbps（配合主机 0.35.4 低码率 4 秒 GOP），
+            // 且用户在画质里手动选更高档位不再被强制压回。
             o.fps = 15
-            o.kbps = 1200
+            o.kbps = 1500
             o.qualityPreset = "cloud"
         }
         _ops = StateObject(wrappedValue: o)
