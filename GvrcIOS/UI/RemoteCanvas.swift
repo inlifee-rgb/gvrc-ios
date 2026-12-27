@@ -85,7 +85,9 @@ final class RemoteCanvasUIView: UIView {
         backgroundColor = .black
         clipsToBounds = true
         contentView.backgroundColor = .black
-        contentView.layer.masksToBounds = true
+        // 0.8.48：放大 4.7× 拖动时若 contentView 开 masksToBounds，CoreAnimation 会为裁剪生成离屏合成层，
+        // 每帧重算超大遮罩导致发黏/拖影；子视频层尺寸恒等于自身 bounds 且外层根视图已 clipsToBounds，无需再裁剪。
+        contentView.layer.masksToBounds = false
         addSubview(contentView)
         contentView.layer.addSublayer(videoLayer)
         dotLayer.bounds = CGRect(x: 0, y: 0, width: 24, height: 24)
