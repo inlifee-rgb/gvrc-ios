@@ -74,6 +74,8 @@ final class RemoteCanvasUIView: UIView {
     private var pan: CGSize = .zero
     /// 0.8.10：捏合手势进行中（此时不做 pan 夹取，保证锚点严格跟随两指中点，松手再夹取）
     private var pinching = false
+    /// 上一次写进内容的固定尺寸；平移/缩放时只改 center+transform，不再反复改 bounds 与 videoLayer.frame。
+    private var appliedContentSize = CGSize.zero
 
 
     init(engine: SessionEngine, videoLayer: CALayer) {
@@ -258,18 +260,23 @@ final class RemoteCanvasUIView: UIView {
 
     private func applyTransform() {
         guard contentSize.width > 1 else { return }
-        // 0.8.10 根治：videoLayer 是独立 CALayer（AVSampleBufferDisplayLayer，非 view 宿主层），
-        // 直接改 frame 会触发 Core Animation 默认 0.25s 隐式动画——捏合每帧改尺寸/位置都被动画「追赶」，
-        // 画面滞后、甩动回弹、锚点不在两指之间。所有几何变更必须在关闭隐式动画的事务里同步生效。
+        // 0.8.47：拖动/捏合只改 contentView 的 center 与 transform，固定视频层尺寸。
+        // 旧实现每次触摸事件都改 contentView.bounds（乘 zoom）并重设 AVSampleBufferDisplayLayer.frame，
+        // 放大态（如 4.7×）拖动时每帧都要重排超大图层 → 掉帧、画面像拖影/发黏。
+        // 现在 videoLayer 始终等于基础内容尺寸，由 GPU 对整层做缩放平移，跟手程度对齐系统相册。
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        contentView.transform = .identity
-        contentView.bounds = CGRect(x: 0, y: 0, width: contentSize.width * zoom, height: contentSize.height * zoom)
-        contentView.center = CGPoint(x: contentCenter.x + pan.width, y: contentCenter.y + pan.height)
         if videoLayer.superlayer !== contentView.layer {
             contentView.layer.addSublayer(videoLayer)
         }
-        videoLayer.frame = contentView.bounds
+        if appliedContentSize != contentSize {
+            appliedContentSize = contentSize
+            contentView.transform = .identity
+            contentView.bounds = CGRect(origin: .zero, size: contentSize)
+            videoLayer.frame = contentView.layer.bounds
+        }
+        contentView.center = CGPoint(x: contentCenter.x + pan.width, y: contentCenter.y + pan.height)
+        contentView.transform = CGAffineTransform(scaleX: zoom, y: zoom)
         CATransaction.commit()
         touchView.viewport = TouchViewport(contentSize: contentSize, center: contentCenter, zoom: zoom, pan: pan)
     }
