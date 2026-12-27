@@ -362,7 +362,9 @@ struct AccountError: Error {
 }
 
 enum AccountAPI {
-    static let baseURL = "https://gvrc-api.dorimi.cn/api/v1"
+    /// 只走用户购买的 ipfrp（17.nat0.cn:61625），不再经过阿里云 gvrc-api.dorimi.cn
+    static let origin = "http://17.nat0.cn:61625"
+    static let baseURL = origin + "/api/v1"
 
     private static func request(_ path: String, method: String, token: String?, body: [String: Any]?, completion: @escaping (Result<[String: Any], AccountError>) -> Void) {
         guard let url = URL(string: baseURL + path) else {
@@ -453,7 +455,7 @@ enum AccountAPI {
     /// 0.8.38：带 Bearer 拉取主机桌面壁纸（previewUrl 形如 /api/v1/hosts/<id>/preview?v=...）。
     static func fetchPreview(path: String, token: String, completion: @escaping (Data?) -> Void) {
         guard !path.isEmpty, !token.isEmpty else { completion(nil); return }
-        let urlStr = path.hasPrefix("http") ? path : (baseURL.hasSuffix("/api/v1") ? "https://gvrc-api.dorimi.cn" + path : baseURL + path)
+        let urlStr = path.hasPrefix("http") ? path : (origin + path)
         guard let url = URL(string: urlStr) else { completion(nil); return }
         var req = URLRequest(url: url)
         req.cachePolicy = .useProtocolCachePolicy

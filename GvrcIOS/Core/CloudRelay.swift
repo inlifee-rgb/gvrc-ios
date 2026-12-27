@@ -11,7 +11,8 @@ final class CloudRelayTunnel: NSObject, URLSessionWebSocketDelegate, URLSessionT
         let mediaPort: UInt16
     }
 
-    private static let relayBase = "wss://gvrc-api.dorimi.cn/api/v1/relay/client"
+    // 0.8.41：中继只走用户购买的 ipfrp（17.nat0.cn:61625），不经过阿里云
+    private static let relayBase = "ws://17.nat0.cn:61625/api/v1/relay/client"
 
     private let hostId: String
     private let token: String
