@@ -98,9 +98,12 @@ final class OpsState: ObservableObject {
     @Published var colorMode = SessionPrefs.colorMode
 
     private var noticeWork: DispatchWorkItem?
+    /// 0.8.43：当前会话是否走云端中继（决定画质上限与状态条展示）。
+    let isCloudRelay: Bool
 
-    init(engine: SessionEngine) {
+    init(engine: SessionEngine, isCloudRelay: Bool = false) {
         self.engine = engine
+        self.isCloudRelay = isCloudRelay
     }
 
     func open(_ p: String) {
@@ -1195,11 +1198,18 @@ struct QualityPage: View {
     let onBack: () -> Void
 
     private func apply(fps: Int, kbps: Int) {
-        ops.fps = fps
-        ops.kbps = kbps
-        SessionPrefs.fps = fps
-        SessionPrefs.kbps = kbps
-        ops.engine.setVideo(fps: fps, kbps: kbps)
+        let f = ops.isCloudRelay ? min(fps, 15) : fps
+        let k = ops.isCloudRelay ? min(kbps, 1200) : kbps
+        ops.fps = f
+        ops.kbps = k
+        if !ops.isCloudRelay {
+            SessionPrefs.fps = f
+            SessionPrefs.kbps = k
+        }
+        ops.engine.setVideo(fps: f, kbps: k)
+        if ops.isCloudRelay && (f != fps || k != kbps) {
+            ops.toast("云端中继已限制为 \(f) 帧 · \(String(format: "%.1f", Double(k) / 1000.0)) Mbps，避免中继积压")
+        }
     }
 
     var body: some View {

@@ -52,7 +52,15 @@ struct SessionScreen: View {
         self.onExit = onExit
         let e = SessionEngine(cfg: req.cfg)
         _engine = StateObject(wrappedValue: e)
-        _ops = StateObject(wrappedValue: OpsState(engine: e))
+        let o = OpsState(engine: e, isCloudRelay: req.relay != nil)
+        if req.relay != nil {
+            // 0.8.43：云端中继默认走低码率（ipfrp 基础版实测稳定吞吐约 1.2~1.6Mbps），
+            // 否则 8Mbps 媒体流会在单 WebSocket 内积压，画面掉到个位数帧率、延迟飙到数秒。
+            o.fps = 15
+            o.kbps = 1200
+            o.qualityPreset = "cloud"
+        }
+        _ops = StateObject(wrappedValue: o)
         _transfer = StateObject(wrappedValue: FileTransferManager(engine: e))
         _audio = StateObject(wrappedValue: AudioChannel(engine: e))
         _curName = State(initialValue: req.displayName)
@@ -199,10 +207,15 @@ struct SessionScreen: View {
                                         .clipShape(Capsule())
                                 }
                             }
-                            Text(statusLine)
-                                .font(.system(size: 10))
-                                .foregroundColor(Color.white.opacity(0.82))
-                                .lineLimit(1)
+                            HStack(spacing: 6) {
+                                if engine.state == .connected {
+                                    signalBadge
+                                }
+                                Text(statusLine)
+                                    .font(.system(size: 10))
+                                    .foregroundColor(Color.white.opacity(0.82))
+                                    .lineLimit(1)
+                            }
                         }
                         Spacer(minLength: 0)
                     }
@@ -586,6 +599,65 @@ struct SessionScreen: View {
         return engine.reloading ? "正在重新加载…" : "正在连接…"
     }
 
+    /// 0.8.43：顶部信号强度徽标（4 格）＋实时延迟。点一下打开「网络状态」详情页。
+    private var signalBadge: some View {
+        let q = signalQuality(engine.stats)
+        return Button {
+            ops.open("netstat")
+        } label: {
+            HStack(spacing: 4) {
+                HStack(alignment: .bottom, spacing: 2) {
+                    ForEach(0..<4, id: \.self) { i in
+                        RoundedRectangle(cornerRadius: 1)
+                            .fill(i < q.level ? q.color : Color.white.opacity(0.22))
+                            .frame(width: 3, height: CGFloat(4 + i * 2.5))
+                    }
+                }
+                Text(q.text)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundColor(q.color)
+                    .monospacedDigit()
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(Color(hex: 0x000000, alpha: 0.42))
+            .clipShape(Capsule())
+        }
+        .buttonStyle(PlainButtonStyle())
+    }
+
+    private func signalQuality(_ s: SessionStats) -> (level: Int, color: Color, text: String) {
+        guard engine.state == .connected else { return (0, Color.white.opacity(0.45), "离线") }
+        if s.rttMs <= 0 && s.rxFps <= 0 {
+            return (1, Color(hex: 0xEF4444), "无响应")
+        }
+        var level: Int
+        if s.rttMs <= 0 {
+            level = s.rxFps >= 6 ? 3 : 1
+        } else if s.rttMs <= 200 {
+            level = 4
+        } else if s.rttMs <= 450 {
+            level = 3
+        } else if s.rttMs <= 900 {
+            level = 2
+        } else {
+            level = 1
+        }
+        if s.rxFps == 0 {
+            level = 1
+        } else if s.rxFps < 6 {
+            level = min(level, 2)
+        }
+        let color: Color
+        switch level {
+        case 4: color = Color(hex: 0x22C55E)
+        case 3: color = Color(hex: 0xA3E635)
+        case 2: color = Color(hex: 0xF59E0B)
+        default: color = Color(hex: 0xEF4444)
+        }
+        return (level, color, s.rttMs > 0 ? "\(s.rttMs) ms" : "检测中")
+    }
+
     private var statusLine: String {
         switch engine.state {
         case .connecting:
@@ -596,15 +668,18 @@ struct SessionScreen: View {
         case .connected:
             let s = engine.stats
             let mbps = String(format: "%.1f", s.rxKbps / 1000.0)
-            var out = "已连接"
-            if s.mediaOk { out += " · UDP" }
-            out += " · 接收 \(s.rxFps) fps · \(mbps) Mbps"
-            out += " · RTT \(s.rttMs) ms"
-            if s.hostFps > 0 { out += " · 主机 \(s.hostFps) fps" }
-            if s.lost > 0 { out += " · 丢帧 \(s.lost)" }
-            if s.desktopState == 1 { out += " · 锁屏/登录界面" }
-            else if s.desktopState == 2 { out += " · 其他桌面" }
-            return out
+            var parts: [String] = []
+            if req.relay != nil {
+                parts.append("云端中继")
+            } else if s.mediaOk {
+                parts.append("UDP")
+            }
+            parts.append("\(s.rxFps) fps")
+            parts.append("\(mbps) Mbps")
+            if s.lost > 0 { parts.append("丢帧 \(s.lost)") }
+            if s.desktopState == 1 { parts.append("锁屏/登录界面") }
+            else if s.desktopState == 2 { parts.append("其他桌面") }
+            return parts.joined(separator: " · ")
         }
     }
 
