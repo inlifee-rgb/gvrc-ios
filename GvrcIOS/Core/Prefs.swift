@@ -362,8 +362,8 @@ struct AccountError: Error {
 }
 
 enum AccountAPI {
-    /// 只走用户购买的 ipfrp（17.nat0.cn:61625），不再经过阿里云 gvrc-api.dorimi.cn
-    static let origin = "http://17.nat0.cn:61625"
+    /// 只走用户购买的 ipfrp，HTTPS 经 app.dorimi.cn:61625 加密，不再经过阿里云
+    static let origin = "https://app.dorimi.cn:61625"
     static let baseURL = origin + "/api/v1"
 
     private static func request(_ path: String, method: String, token: String?, body: [String: Any]?, completion: @escaping (Result<[String: Any], AccountError>) -> Void) {
