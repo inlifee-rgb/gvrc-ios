@@ -10,6 +10,15 @@ struct TouchViewport {
     var zoom: CGFloat = 1
     var pan: CGSize = .zero
 
+    // 拖动时可以一直留白到两条边相接。黑色区域仍可拖回画面。
+    func limitedPan(_ proposed: CGSize, in viewport: CGSize) -> CGSize {
+        guard viewport.width > 1, viewport.height > 1 else { return proposed }
+        let halfW = contentSize.width * zoom / 2
+        let halfH = contentSize.height * zoom / 2
+        return CGSize(width: max(-halfW - center.x, min(viewport.width + halfW - center.x, proposed.width)),
+                      height: max(-halfH - center.y, min(viewport.height + halfH - center.y, proposed.height)))
+    }
+
     func contains(_ p: CGPoint) -> Bool {
         abs(p.x - center.x - pan.width) <= contentSize.width * zoom / 2 &&
         abs(p.y - center.y - pan.height) <= contentSize.height * zoom / 2
@@ -43,6 +52,7 @@ struct TouchViewport {
 /// 连续捏合与单指平移全部由 UIKit 直接改 CALayer transform，不触发 SwiftUI 视图树重算，保证跟手丝滑。
 final class ZoomController: ObservableObject {
     @Published var zoom: CGFloat = 1
+    @Published fileprivate(set) var moved = false
     weak var canvas: RemoteCanvasUIView?
 
     func fill() { canvas?.fillViewport() }
@@ -50,6 +60,7 @@ final class ZoomController: ObservableObject {
     func reset() {
         canvas?.resetZoom()
         if zoom != 1 { zoom = 1 }
+        if moved { moved = false }
     }
 
     fileprivate func update(_ z: CGFloat) {
@@ -79,7 +90,7 @@ final class RemoteCanvasUIView: UIView {
     private var contentCenter: CGPoint = .zero
     private var zoom: CGFloat = 1
     private var pan: CGSize = .zero
-    /// 0.8.10：捏合手势进行中（此时不做 pan 夹取，保证锚点严格跟随两指中点，松手再夹取）
+    private var manuallyMoved = false
     private var pinching = false
     /// 上一次写进内容的固定尺寸；平移/缩放时只改 center+transform，不再反复改 bounds 与 videoLayer.frame。
     private var appliedContentSize = CGSize.zero
@@ -111,56 +122,6 @@ final class RemoteCanvasUIView: UIView {
         touchView.onZoomDelta = { [weak self] delta, mid in self?.applyZoom(delta: delta, mid: mid) }
         touchView.onZoomEnded = { [weak self] in self?.endPinch() }
         touchView.onPan = { [weak self] delta in self?.panBy(delta) }
-        touchView.onPanFling = { [weak self] v in self?.startFling(v) }
-        touchView.onTouchDown = { [weak self] in self?.stopFling() }
-    }
-
-    deinit {
-        flingLink?.invalidate()
-    }
-
-    // MARK: 惯性滑行（0.8.44：仿 iOS 相册拖动放大图片——松手按手速继续滑、指数减速，碰边该方向即停）
-
-    private var flingLink: CADisplayLink?
-    private var flingV: CGPoint = .zero
-    private var flingLastTs: CFTimeInterval = 0
-
-    private func startFling(_ v: CGPoint) {
-        guard zoom > 1.01 || freeDrag else { return }
-        stopFling()
-        flingV = v
-        flingLastTs = CACurrentMediaTime()
-        let link = CADisplayLink(target: self, selector: #selector(flingStep(_:)))
-        if #available(iOS 15.0, *) {
-            link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
-        }
-        link.add(to: .main, forMode: .common)
-        flingLink = link
-    }
-
-    private func stopFling() {
-        flingLink?.invalidate()
-        flingLink = nil
-        flingV = .zero
-    }
-
-    @objc private func flingStep(_ link: CADisplayLink) {
-        let now = CACurrentMediaTime()
-        let dtMs = max(1, min(40, (now - flingLastTs) * 1000))
-        flingLastTs = now
-        // 与 UIScrollView.DecelerationRate.normal 相同：每毫秒速度 ×0.998
-        let decay = CGFloat(pow(0.998, dtMs))
-        let before = pan
-        pan = clampedPan(CGSize(width: pan.width + flingV.x * CGFloat(dtMs) / 1000,
-                                height: pan.height + flingV.y * CGFloat(dtMs) / 1000), for: zoom)
-        if abs(pan.width - before.width) < 0.01 { flingV.x = 0 }
-        if abs(pan.height - before.height) < 0.01 { flingV.y = 0 }
-        flingV.x *= decay
-        flingV.y *= decay
-        applyTransform()
-        if sqrt(flingV.x * flingV.x + flingV.y * flingV.y) < 20 {
-            stopFling()
-        }
     }
 
     required init?(coder: NSCoder) {
@@ -182,7 +143,7 @@ final class RemoteCanvasUIView: UIView {
         self.scaleFill = scaleFill
         self.topPad = topPad
         self.freeDrag = freeDrag
-        touchView.freeDrag = freeDrag
+        touchView.freeDrag = freeDrag || manuallyMoved
         touchView.viewOnly = viewOnly
         touchView.virtualMouse = virtualMouse && !viewOnly
         touchView.smartMouse = smartMouse
@@ -212,33 +173,16 @@ final class RemoteCanvasUIView: UIView {
     }
 
     private func clampedPan(_ target: CGSize, for z: CGFloat) -> CGSize {
-        if pinching { return target }
-        let W = max(bounds.width, 1)
-        let H = max(bounds.height, 1)
-        let dispW = contentSize.width * z
-        let dispH = contentSize.height * z
-        if !freeDrag {
-            let mx = max(0, (dispW - W) / 2)
-            let my = max(0, (dispH - max(H - topPad, 1)) / 2)
-            return CGSize(width: max(-mx, min(mx, target.width)),
-                          height: max(-my, min(my, target.height)))
-        }
-        let keep: CGFloat = 36
-        // 纵向：允许一直拖出黑边（至少留 keep 可见）；横向：放大后也允许留边，
-        // 这样手指在画面外黑边区域捏合时锚点不会被 clamp 拉回中心造成"甩一下再回来"。
-        let pMinY = keep - dispH / 2 - contentCenter.y
-        let pMaxY = H - keep + dispH / 2 - contentCenter.y
-        let pMinX: CGFloat
-        let pMaxX: CGFloat
-        if freeDrag && z <= 1.01 && dispW <= W {
-            let minCx = dispW / 2, maxCx = W - dispW / 2
-            pMinX = minCx - contentCenter.x; pMaxX = maxCx - contentCenter.x
-        } else {
-            pMinX = keep - dispW / 2 - contentCenter.x
-            pMaxX = W - keep + dispW / 2 - contentCenter.x
-        }
-        return CGSize(width: max(min(pMinX, pMaxX), min(max(pMinX, pMaxX), target.width)),
-                      height: max(min(pMinY, pMaxY), min(max(pMinY, pMaxY), target.height)))
+        guard z > 1.001 || freeDrag || manuallyMoved || pinching else { return .zero }
+        return TouchViewport(contentSize: contentSize, center: contentCenter, zoom: z)
+            .limitedPan(target, in: bounds.size)
+    }
+
+    private func setMoved(_ value: Bool) {
+        guard value != manuallyMoved else { return }
+        manuallyMoved = value
+        touchView.freeDrag = freeDrag || value
+        zoomController?.moved = value
     }
 
     private func clampPan() {
@@ -297,7 +241,8 @@ final class RemoteCanvasUIView: UIView {
         if abs(z1 - z0) < 0.0001 { return }
         if z1 <= 1.001 {
             zoom = 1
-            pan = freeDrag ? clampedPan(pan, for: 1) : .zero
+            setMoved(false)
+            pan = .zero
             applyTransform()
             return
         }
@@ -314,23 +259,21 @@ final class RemoteCanvasUIView: UIView {
     private func endPinch() {
         guard pinching else { return }
         pinching = false
-        // 放大时夹到画面边缘，只有键盘打开时允许额外拖动。
-        pan = clampedPan(pan, for: zoom)
-        applyTransform()
         zoomController?.update(zoom)
     }
 
     // MARK: 单指平移（容器坐标增量直接加到 pan，1:1 跟手）
 
     private func panBy(_ delta: CGPoint) {
-        guard zoom > 1.01 || freeDrag || pinching else { return }
+        guard zoom > 1.001 || freeDrag || manuallyMoved || pinching else { return }
+        if !pinching && delta != .zero { setMoved(true) }
         pan = clampedPan(CGSize(width: pan.width + delta.x, height: pan.height + delta.y), for: zoom)
         applyTransform()
     }
 
     func fillViewport() {
         guard contentSize.width > 1, contentSize.height > 1 else { return }
-        stopFling()
+        setMoved(false)
         pinching = false
         pan = .zero
         let ratio = max(bounds.width / contentSize.width, (bounds.height - topPad) / contentSize.height)
@@ -340,7 +283,7 @@ final class RemoteCanvasUIView: UIView {
     }
 
     func resetZoom() {
-        stopFling()
+        setMoved(false)
         pinching = false
         zoom = 1
         pan = .zero

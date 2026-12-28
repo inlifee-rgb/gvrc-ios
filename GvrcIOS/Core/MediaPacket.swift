@@ -199,10 +199,10 @@ final class OrderedFrameReceiver {
     private(set) var framesGap: UInt64 = 0
 
     private let windowSlots = 400
-    private let nackIntervalMs: UInt64 = 50
-    private let maxNacksPerFrame = 24
+    private var nackIntervalMs: UInt64 = 50
+    private let maxNacksPerFrame = 12
     private let maxNacksPerRound = 16
-    private let alignedHoldMs: UInt64 = 1200
+    private let alignedHoldMs: UInt64 = 500
     private let keyframeWaitMs: UInt64 = 3500
 
     var needKeyframe: Bool {
@@ -268,9 +268,22 @@ final class OrderedFrameReceiver {
         }
     }
 
+    private func retryDelay(_ sent: Int) -> UInt64 {
+        sent == 1 && nackIntervalMs >= 102 ? 50 : nackIntervalMs
+    }
+
+    private func firstNewerTick() -> UInt64? {
+        var first: UInt64?
+        for slot in slots.values where slot.id > nextId {
+            first = min(first ?? slot.firstTicks, slot.firstTicks)
+        }
+        return first
+    }
+
     /// 收集这一轮需要请求主机重发的缺失分片。
-    func collectNacks(now: UInt64, into output: inout [Msg.NackEntry]) {
+    func collectNacks(now: UInt64, into output: inout [Msg.NackEntry], rttMs: Int = 0) {
         lock.lock(); defer { lock.unlock() }
+        nackIntervalMs = UInt64(min(max(38, rttMs), 188) + 12)
         pruneLocked(now)
         if !slots.isEmpty {
             var ids: [UInt32] = []
@@ -279,10 +292,9 @@ final class OrderedFrameReceiver {
                 if s.complete { continue }
                 if nextId == 0 && (s.flags & MediaPacket.flagKeyframe) == 0 { continue }
                 if s.nackCount >= maxNacksPerFrame { continue }
-                if now &- s.lastNackTicks < nackIntervalMs { continue }
-                // 0.8.19：对齐 Windows 0.25.0 在途宽限，杜绝每帧误发 NACK 触发宿主自适应误降档
-                if now &- s.firstTicks < 20 { continue }
-                if now &- s.lastAddTicks < 20 { continue }
+                if s.nackCount > 0 && now &- s.lastNackTicks < retryDelay(s.nackCount) { continue }
+                let grace: UInt64 = (s.id == nextId && firstNewerTick() != nil) ? 16 : 20
+                if now &- s.firstTicks < grace || now &- s.lastAddTicks < grace { continue }
                 ids.append(s.id)
             }
             ids.sort()
@@ -306,15 +318,15 @@ final class OrderedFrameReceiver {
                 k += 1
             }
         }
-        // 当前该出的那一帧整帧都没见到（全丢）：请主机整帧重发
-        // 0.8.19：20ms → 80ms（帧间隔本身 16.7~41.7ms，20ms 时下一帧还没编码出来，会每帧误报整帧缺失）
-        if nextId != 0 && !slots.isEmpty && slots[nextId] == nil && waitSince != 0 && now &- waitSince >= 80 {
+        // Only newer packets prove that an entire frame is missing.
+        if nextId != 0 && !slots.isEmpty && slots[nextId] == nil,
+           let first = firstNewerTick(), now >= first, now - first >= 16 {
             if missingFrameId != nextId {
                 missingFrameId = nextId
                 missingNackTicks = 0
                 missingNackCount = 0
             }
-            if missingNackCount < 8 && now &- missingNackTicks >= nackIntervalMs {
+            if missingNackCount < 8 && (missingNackCount == 0 || now &- missingNackTicks >= retryDelay(missingNackCount)) {
                 missingNackTicks = now
                 missingNackCount += 1
                 output.append(Msg.NackEntry(frameId: nextId, fragCount: 0, bitmap: []))
@@ -357,7 +369,8 @@ final class OrderedFrameReceiver {
                 framesEmitted += 1
                 return Pumped(result: .frame, au: au, keyframe: key, frameId: cur.id)
             }
-            if cur.nackCount >= maxNacksPerFrame || now &- waitSince > alignedHoldMs + 500 {
+            if (cur.nackCount >= maxNacksPerFrame && now &- cur.lastNackTicks >= nackIntervalMs) ||
+               now &- max(waitSince, cur.firstTicks) > alignedHoldMs + 400 {
                 resetLocked()
                 framesGap += 1
                 return Pumped(result: .gap, au: nil, keyframe: false, frameId: 0)
@@ -365,10 +378,11 @@ final class OrderedFrameReceiver {
             return Pumped(result: .none, au: nil, keyframe: false, frameId: 0)
         }
 
-        // 当前该出的帧一个分片都没见到
-        let newer = slots.keys.contains { $0 > nextId }
-        if !newer { return Pumped(result: .none, au: nil, keyframe: false, frameId: 0) }
-        if now &- waitSince > alignedHoldMs || missingNackCount >= 8 {
+        guard let newerAt = firstNewerTick() else {
+            return Pumped(result: .none, au: nil, keyframe: false, frameId: 0)
+        }
+        if now &- max(waitSince, newerAt) > alignedHoldMs ||
+            (missingNackCount >= 8 && now &- missingNackTicks >= nackIntervalMs) {
             resetLocked()
             framesGap += 1
             return Pumped(result: .gap, au: nil, keyframe: false, frameId: 0)

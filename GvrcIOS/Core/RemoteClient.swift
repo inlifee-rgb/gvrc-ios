@@ -77,6 +77,7 @@ final class RemoteClient {
     struct Listener {
         var onConnected: (HostInfo) -> Void = { _ in }
         var onGap: () -> Void = {}
+        var onVideoPause: (Bool) -> Void = { _ in }
         var onAccessUnit: ([UInt8], Bool) -> Void = { _, _ in }
         var onDisconnected: (String) -> Void = { _ in }
         var onStatsChanged: () -> Void = {}
@@ -293,8 +294,10 @@ final class RemoteClient {
                     _hostFps = Int(st.fps)
                     _hostKbps = st.kbps
                     _hostViewers = Int(st.viewers)
+                    let changed = _videoPaused != st.videoPaused
                     _videoPaused = st.videoPaused
                     statsLock.unlock()
+                    if changed { listener.onVideoPause(st.videoPaused) }
                 }
             case MsgType.clipboard.rawValue:
                 if let text = try? Msg.parseClipboard(f.body), text.count <= 1_000_000 {
@@ -367,8 +370,8 @@ final class RemoteClient {
         var recentAudioSeq = Set<UInt16>()
         while !isClosed {
             // 排空本轮到达的 UDP 包（音频 5ms/包，需及时取走避免缓冲堆积）
-            for _ in 0..<32 {
-                guard let (data, _) = media.receive(timeoutMs: 0), !data.isEmpty else { break }
+            for index in 0..<64 {
+                guard let (data, _) = media.receive(timeoutMs: index == 0 ? 12 : 0), !data.isEmpty else { break }
                 if MediaPacket.isBindAck(data) {
                     statsLock.lock()
                     _mediaPathOk = true
@@ -433,11 +436,14 @@ final class RemoteClient {
                 listener.onAccessUnit(au, p.keyframe)
             }
 
-            // 每 25ms 一轮：收集缺片，经 TCP 控制通道请主机补发
-            if now &- lastNackAt >= 25 {
+            // 每 12ms 一轮：收集缺片，经 TCP 控制通道请主机补发
+            if now &- lastNackAt >= 12 {
                 lastNackAt = now
                 nackBuf.removeAll(keepingCapacity: true)
-                rx.collectNacks(now: now, into: &nackBuf)
+                statsLock.lock()
+                let rtt = _rttMs
+                statsLock.unlock()
+                rx.collectNacks(now: now, into: &nackBuf, rttMs: rtt)
                 if !nackBuf.isEmpty {
                     statsLock.lock()
                     _nackRounds += 1
@@ -452,7 +458,7 @@ final class RemoteClient {
                 lastBind = now
                 media.send(bind, to: cfg.host, port: cfg.mediaPort)
             }
-            usleep(4_000) // 4ms 轮询间隔：音频 5ms/包不堆积，同时不空转烧 CPU
+            // The next poll wakes on the first datagram. Never sleep between full batches.
         }
     }
 

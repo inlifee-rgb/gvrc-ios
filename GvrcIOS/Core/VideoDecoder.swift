@@ -4,6 +4,65 @@ import CoreMedia
 import VideoToolbox
 import UIKit
 
+/// NAL payloads stay in the original array until copied into the final CoreMedia block.
+struct AvcPicture {
+    let source: [UInt8]
+    private(set) var ranges: [Range<Int>] = []
+    private(set) var sps: [UInt8]?
+    private(set) var pps: [UInt8]?
+    private(set) var hasIDR = false
+    private(set) var length = 0
+
+    init?(_ bytes: [UInt8]) {
+        guard !bytes.isEmpty, bytes.count <= 12 * 1024 * 1024 else { return nil }
+        source = bytes
+        var start = -1
+        var zeros = 0
+        var hasSlice = false
+        for index in 0...bytes.count {
+            let isEnd = index == bytes.count
+            if !isEnd && bytes[index] == 0 { zeros += 1; continue }
+            if isEnd || (bytes[index] == 1 && zeros >= 2) {
+                let end = index - zeros
+                if start >= 0 && end > start {
+                    guard ranges.count < 2048 else { return nil }
+                    let type = bytes[start] & 0x1f
+                    if type == 7 || type == 8 {
+                        guard end - start <= 65_535 else { return nil }
+                        if type == 7 { sps = Array(bytes[start..<end]) }
+                        else { pps = Array(bytes[start..<end]) }
+                    }
+                    if type == 5 { hasIDR = true }
+                    if (1...5).contains(type) { hasSlice = true }
+                    ranges.append(start..<end)
+                    length += end - start + 4
+                }
+                start = index + 1
+            }
+            zeros = 0
+        }
+        guard hasSlice else { return nil }
+    }
+
+    func writeAVCC(to dest: UnsafeMutableRawBufferPointer) -> Bool {
+        guard dest.count == length, let base = dest.baseAddress else { return false }
+        return source.withUnsafeBytes { raw -> Bool in
+            guard let bytes = raw.baseAddress else { return false }
+            var offset = 0
+            for range in ranges {
+                let n = range.count
+                dest[offset] = UInt8(truncatingIfNeeded: n >> 24)
+                dest[offset+1] = UInt8(truncatingIfNeeded: n >> 16)
+                dest[offset+2] = UInt8(truncatingIfNeeded: n >> 8)
+                dest[offset+3] = UInt8(truncatingIfNeeded: n)
+                base.advanced(by: offset + 4).copyMemory(from: bytes.advanced(by: range.lowerBound), byteCount: n)
+                offset += n + 4
+            }
+            return offset == length
+        }
+    }
+}
+
 /// H.264 (Annex-B) 硬件解码并显示：AVSampleBufferDisplayLayer + VideoToolbox。
 /// 输入为 GVRC 媒体通道拼好的完整访问单元（AU），首个关键帧带 SPS/PPS（x264 repeat-headers=1），
 /// 从流中提取参数集创建 CMVideoFormatDescription，再把 Annex-B 转成 AVCC（4 字节长度前缀）送显。
@@ -58,26 +117,21 @@ final class VideoDecoder {
             if was444 { onCodecFallback?() } else { onNeedKeyframe?() }
             return
         }
-        if layer.requiresFlushToResumeDecoding {
-            layer.flush()
-        }
-
-        let parsed = VideoDecoder.parseAnnexB(au)
-        if parsed.nals.isEmpty { return }
-        // 切屏、分辨率或 4:4:4 回退时参数集会改变，旧格式不能继续解码新画面。
-        if formatDesc != nil && parsed.nals.contains(where: {
-            ($0.type == 7 && $0.bytes != sps) || ($0.type == 8 && $0.bytes != pps)
-        }) {
+        guard let parsed = AvcPicture(au) else {
             resetDecoderState()
+            onNeedKeyframe?()
+            return
         }
-        for nal in parsed.nals {
-            if nal.type == 7 && sps == nil {
-                sps = nal.bytes
-                // H.264 SPS：NAL 头后第 1 字节是 profile_idc，244 = High 4:4:4 Predictive
-                streamIs444 = nal.bytes.count > 3 && nal.bytes[1] == 244
-            }
-            if nal.type == 8 && pps == nil { pps = nal.bytes }
+        let changed = (parsed.sps != nil && parsed.sps != sps) || (parsed.pps != nil && parsed.pps != pps)
+        if layer.requiresFlushToResumeDecoding || (formatDesc != nil && changed) {
+            resetDecoderState()
+            if !parsed.hasIDR { onNeedKeyframe?(); return }
         }
+        if let bytes = parsed.sps {
+            sps = bytes
+            streamIs444 = bytes.count > 3 && bytes[1] == 244
+        }
+        if let bytes = parsed.pps { pps = bytes }
 
         if formatDesc == nil {
             guard let s = sps, let p = pps else { return }
@@ -99,15 +153,21 @@ final class VideoDecoder {
         }
         guard let fd = formatDesc else { return }
 
-        var avcc = [UInt8]()
-        avcc.reserveCapacity(au.count + parsed.nals.count * 4)
-        for nal in parsed.nals {
-            let len = UInt32(nal.bytes.count)
-            avcc.append(UInt8((len >> 24) & 0xFF))
-            avcc.append(UInt8((len >> 16) & 0xFF))
-            avcc.append(UInt8((len >> 8) & 0xFF))
-            avcc.append(UInt8(len & 0xFF))
-            avcc.append(contentsOf: nal.bytes)
+        // Give the video renderer one short scheduling window on the decode queue.
+        // A sustained backlog must resume from a sync sample rather than skipping references.
+        if !layer.isReadyForMoreMediaData {
+            for _ in 0..<8 {
+                if layer.isReadyForMoreMediaData { break }
+                Thread.sleep(forTimeInterval: 0.001)
+            }
+            if !layer.isReadyForMoreMediaData {
+                if parsed.hasIDR { layer.flush() }
+                else {
+                    resetDecoderState()
+                    onNeedKeyframe?()
+                    return
+                }
+            }
         }
         // 0.8.19：PTS 取 600 timescale 的绝对单调时钟、duration 取相邻帧真实间隔。
         // 过去 pts 每帧 +1 且 duration 固定 1/600 秒（1.67ms），60fps 下 1 秒画面被压进 0.1 秒时间轴；
@@ -116,9 +176,13 @@ final class VideoDecoder {
         pts = max(pts + 1, tick)
         let durationTicks = lastPts > 0 ? max(1, min(pts - lastPts, 600)) : 20
         lastPts = pts
-        guard let sb = VideoDecoder.makeSampleBuffer(avcc: avcc, format: fd, pts: pts,
+        guard let sb = VideoDecoder.makeSampleBuffer(picture: parsed, format: fd, pts: pts,
                                                      durationTicks: durationTicks,
-                                                     isSync: parsed.hasIDR) else { return }
+                                                     isSync: parsed.hasIDR) else {
+            resetDecoderState()
+            onNeedKeyframe?()
+            return
+        }
 
         if layer.status == .failed {
             let was444 = streamIs444
@@ -150,57 +214,6 @@ final class VideoDecoder {
         layer.flushAndRemoveImage()
     }
 
-    // MARK: - Annex-B 解析
-
-    private struct Nal {
-        let type: Int
-        let bytes: [UInt8]
-    }
-
-    private struct Parsed {
-        let nals: [Nal]
-        let hasIDR: Bool
-    }
-
-    private static func startCodeLen(_ au: [UInt8], _ idx: Int) -> Int {
-        let n = au.count
-        if idx + 3 < n && au[idx] == 0 && au[idx + 1] == 0 && au[idx + 2] == 0 && au[idx + 3] == 1 { return 4 }
-        if idx + 2 < n && au[idx] == 0 && au[idx + 1] == 0 && au[idx + 2] == 1 { return 3 }
-        return 0
-    }
-
-    private static func parseAnnexB(_ au: [UInt8]) -> Parsed {
-        var nals: [Nal] = []
-        var hasIDR = false
-        let n = au.count
-        var i = 0
-        while i < n {
-            let sc = startCodeLen(au, i)
-            if sc == 0 {
-                i += 1
-                continue
-            }
-            let nalStart = i + sc
-            if nalStart >= n { break }
-            var j = nalStart + 1
-            var nalEnd = n
-            while j < n {
-                if startCodeLen(au, j) > 0 {
-                    nalEnd = j
-                    break
-                }
-                j += 1
-            }
-            if nalEnd > nalStart {
-                let type = Int(au[nalStart] & 0x1F)
-                nals.append(Nal(type: type, bytes: Array(au[nalStart..<nalEnd])))
-                if type == 5 { hasIDR = true }
-            }
-            i = nalEnd
-        }
-        return Parsed(nals: nals, hasIDR: hasIDR)
-    }
-
     // MARK: - CoreMedia 构造
 
     private static func makeFormatDescription(sps: [UInt8], pps: [UInt8]) -> CMVideoFormatDescription? {
@@ -223,9 +236,9 @@ final class VideoDecoder {
         return status == noErr ? fd : nil
     }
 
-    private static func makeSampleBuffer(avcc: [UInt8], format: CMVideoFormatDescription,
+    private static func makeSampleBuffer(picture: AvcPicture, format: CMVideoFormatDescription,
                                          pts: Int64, durationTicks: Int64, isSync: Bool) -> CMSampleBuffer? {
-        let length = avcc.count
+        let length = picture.length
         if length == 0 { return nil }
         var blockBuffer: CMBlockBuffer?
         let createStatus = CMBlockBufferCreateWithMemoryBlock(
@@ -236,15 +249,16 @@ final class VideoDecoder {
             customBlockSource: nil,
             offsetToData: 0,
             dataLength: length,
-            flags: 0,
+            flags: kCMBlockBufferAssureMemoryNowFlag,
             blockBufferOut: &blockBuffer
         )
         guard createStatus == kCMBlockBufferNoErr, let bb = blockBuffer else { return nil }
-        let copyStatus: OSStatus = avcc.withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> OSStatus in
-            guard let base = raw.baseAddress else { return -1 }
-            return CMBlockBufferReplaceDataBytes(with: base, blockBuffer: bb, offsetIntoDestination: 0, dataLength: length)
-        }
-        guard copyStatus == kCMBlockBufferNoErr else { return nil }
+        var capacity = 0
+        var address: UnsafeMutablePointer<Int8>?
+        guard CMBlockBufferGetDataPointer(bb, atOffset: 0, lengthAtOffsetOut: &capacity,
+                                          totalLengthOut: nil, dataPointerOut: &address) == kCMBlockBufferNoErr,
+              let address = address, capacity >= length,
+              picture.writeAVCC(to: UnsafeMutableRawBufferPointer(start: address, count: length)) else { return nil }
 
         var timing = CMSampleTimingInfo(
             duration: CMTime(value: durationTicks, timescale: 600),

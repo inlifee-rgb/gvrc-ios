@@ -38,11 +38,6 @@ final class RemoteTouchUIView: UIView {
     var onZoomDelta: ((CGFloat, CGPoint) -> Void)?
     var onZoomEnded: (() -> Void)?
     var onPan: ((CGPoint) -> Void)?
-    /// 0.8.44：单指平移松手时回调手速（pt/s），外层据此做惯性滑行；任何手指按下时回调 onTouchDown 立即停住滑行。
-    var onPanFling: ((CGPoint) -> Void)?
-    var onTouchDown: (() -> Void)?
-    /// 最近 ~100ms 的平移采样（时间戳, 位置），用于估算松手速度
-    private var panSamples: [(TimeInterval, CGPoint)] = []
 
     private let slop: CGFloat = 10
     private var downPoint: CGPoint = .zero
@@ -61,8 +56,6 @@ final class RemoteTouchUIView: UIView {
     private var curNy: Float = 0.5
     private var vmMoved: CGFloat = 0
     private var movedSinceDown = false
-    /// 0.8.8：同步记录相机/画面的单指平移增量，双指落下瞬间回滚，避免「先摸到一根手指→先拖一下→再变捏合」造成跳动。
-    private var panAccum: CGSize = .zero
     // 双指手势（捏合缩放 / 平移滚轮）
     private var twoMode: TwoMode = .none
     private var startDist: CGFloat = 1
@@ -166,11 +159,7 @@ final class RemoteTouchUIView: UIView {
         cancelLongPress()
         if mode == .drag {
             sendMouse(lastPoint, buttons: 0)
-        } else if mode == .pan && Date().timeIntervalSince1970 - downAt < 0.16 && (abs(panAccum.width) > 0.5 || abs(panAccum.height) > 0.5) {
-            // 第二根手指落下前单指已拖动的那一点先回滚，捏合起点从双指同时位置算
-            onPan?(CGPoint(x: -panAccum.width, y: -panAccum.height))
         }
-        panAccum = .zero
         onDot?(nil)
         mode = .none
         let t0 = active[0]
@@ -188,8 +177,6 @@ final class RemoteTouchUIView: UIView {
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         onActivity?()
-        onTouchDown?()
-        panSamples.removeAll()
         let active = activeTouches(event, touches)
         if active.count > 2 {
             resetGesture()
@@ -212,10 +199,9 @@ final class RemoteTouchUIView: UIView {
         lastPoint = p
         downAt = Date().timeIntervalSince1970
         scrollAcc = 0
-        panAccum = .zero
         showDotIfNeeded(p)
         beganOnImage = viewport.contains(p)
-        if !viewOnly && beganOnImage && !smartMouse && viewport.zoom <= 1.01 && !freeDrag {
+        if !viewOnly && beganOnImage && !smartMouse && viewport.zoom <= 1.001 && !freeDrag {
             // 游戏模式：按下立即按住左键
             mode = .drag
             sendMouse(p, buttons: 1)
@@ -271,10 +257,7 @@ final class RemoteTouchUIView: UIView {
             let dx = p.x - lastPoint.x
             let dy = p.y - lastPoint.y
             lastPoint = p
-            recordPanSample(t.timestamp, p)
             if dx != 0 || dy != 0 {
-                panAccum.width += dx
-                panAccum.height += dy
                 onPan?(CGPoint(x: dx, y: dy))
             }
             return
@@ -299,11 +282,10 @@ final class RemoteTouchUIView: UIView {
             let dy = p.y - downPoint.y
             if dx * dx + dy * dy > slop * slop {
                 cancelLongPress()
-                if viewport.zoom > 1.01 || freeDrag {
+                if viewport.zoom > 1.001 || freeDrag {
                     // 放大状态下 / 键盘打开时，单指拖动 = 平移画面（键盘模式下 1× 也能把画面拖到任意位置）
                     mode = .pan
-                    panSamples.removeAll()
-                    recordPanSample(t.timestamp, p)
+                    onPan?(CGPoint(x: dx, y: dy))
                 } else if !beganOnImage || viewOnly {
                     mode = .done
                 } else if smartMouse {
@@ -364,8 +346,7 @@ final class RemoteTouchUIView: UIView {
         let p = t.location(in: self)
         switch mode {
         case .pan:
-            recordPanSample(t.timestamp, p)
-            if let v = panReleaseVelocity(now: t.timestamp) { onPanFling?(v) }
+            if p != lastPoint { onPan?(CGPoint(x: p.x - lastPoint.x, y: p.y - lastPoint.y)) }
         case .drag:
             sendMouse(p, buttons: 0)
         case .longArmed where viewport.contains(p):
@@ -393,39 +374,7 @@ final class RemoteTouchUIView: UIView {
         }
         mode = .none
         twoMode = .none
-        panSamples.removeAll()
         onDot?(nil)
-    }
-
-    // MARK: - 惯性速度估算
-
-    private func recordPanSample(_ ts: TimeInterval, _ p: CGPoint) {
-        panSamples.append((ts, p))
-        // 只保留最近 100ms
-        while let first = panSamples.first, ts - first.0 > 0.1, panSamples.count > 2 {
-            panSamples.removeFirst()
-        }
-    }
-
-    /// 松手速度（pt/s）：取最近 ~100ms 首尾位移/时间；若松手前手指已停住（>60ms 没动）或手速太慢则不滑行。
-    private func panReleaseVelocity(now: TimeInterval) -> CGPoint? {
-        guard panSamples.count >= 2, let last = panSamples.last, let first = panSamples.first else { return nil }
-        // 找到最后一次真正有位移的采样时间
-        var lastMoveTs = first.0
-        for i in stride(from: panSamples.count - 1, to: 0, by: -1) {
-            let a = panSamples[i - 1].1, b = panSamples[i].1
-            if abs(a.x - b.x) > 0.5 || abs(a.y - b.y) > 0.5 { lastMoveTs = panSamples[i].0; break }
-        }
-        if now - lastMoveTs > 0.06 { return nil }
-        let dt = last.0 - first.0
-        guard dt > 0.008 else { return nil }
-        var vx = (last.1.x - first.1.x) / CGFloat(dt)
-        var vy = (last.1.y - first.1.y) / CGFloat(dt)
-        let maxV: CGFloat = 6000
-        vx = max(-maxV, min(maxV, vx))
-        vy = max(-maxV, min(maxV, vy))
-        if sqrt(vx * vx + vy * vy) < 120 { return nil }
-        return CGPoint(x: vx, y: vy)
     }
 
     // MARK: - 虚拟鼠标（触控板式）

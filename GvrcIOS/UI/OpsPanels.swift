@@ -1354,6 +1354,7 @@ struct GuidePage: View {
                         OpsDivider()
                         OpsRow(title: "单指滑动", sub: "原始比例下滚动页面，左右滑动可横向滚动表格")
                         OpsDivider()
+                        OpsRow(title: "放大后单指拖动", sub: "松手停在原位，可留出键盘空间，点「还原」复位")
                         OpsRow(title: "长按后拖动", sub: "选择文字或拖动窗口")
                         OpsDivider()
                         OpsRow(title: "双指捏合", sub: "缩放 1× 到 8×，放大后单指移动画面")

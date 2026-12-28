@@ -17,6 +17,33 @@ struct SessionStats {
     var videoPaused = false
 }
 
+/// 只保留一条可独立解码的播放序列。队列本身由会话锁保护。
+struct DecodeBacklog {
+    private var queue: [[UInt8]] = []
+    private(set) var byteCount = 0
+    var count: Int { queue.count }
+    mutating func clear() {
+        queue.removeAll(keepingCapacity: true)
+        byteCount = 0
+    }
+    mutating func offer(_ data: [UInt8], keyframe: Bool) -> Bool {
+        if keyframe { clear() }
+        guard !data.isEmpty, count < 8, data.count <= 12 * 1024 * 1024 - byteCount else {
+            clear()
+            return false
+        }
+        queue.append(data)
+        byteCount += data.count
+        return true
+    }
+    mutating func pop() -> [UInt8]? {
+        guard !queue.isEmpty else { return nil }
+        let data = queue.removeFirst()
+        byteCount -= data.count
+        return data
+    }
+}
+
 /// 会话引擎：RemoteClient（网络）+ VideoDecoder（VideoToolbox）+ AU 队列 + 看门狗。
 /// @Published 状态一律在主线程更新。
 final class SessionEngine: ObservableObject {
@@ -61,7 +88,9 @@ final class SessionEngine: ObservableObject {
     private var awaitingKeyframe = true
     private var awaitingSince: UInt64 = SessionEngine.nowMs()
     private var lastKfRequest: UInt64 = 0
-    private var pendingCount = 0
+    private var pictures = DecodeBacklog()
+    private var drainScheduled = false
+    private var hostPaused = false
     private let decodeQueue = DispatchQueue(label: "gvrc.decoder", qos: .userInitiated)
     private var watchdogTimer: DispatchSourceTimer?
     private var statsTimer: DispatchSourceTimer?
@@ -211,10 +240,12 @@ final class SessionEngine: ObservableObject {
         lock.lock()
         lastMediaAt = 0
         requestedPause = false
+        hostPaused = false
         awaitingKeyframe = true
         awaitingSince = SessionEngine.nowMs()
         lastKfRequest = 0
-        pendingCount = 0
+        pictures.clear()
+        drainScheduled = false
         lock.unlock()
         // 0.8.22：AVSampleBufferDisplayLayer 的 flush / enqueue 必须在同一串行队列上调用。
         // 以前在调用线程（主线程 / 网络线程）直接 flush，与解码队列的 feed 并发操作图层会在退出或二次连接时崩溃。
@@ -222,7 +253,7 @@ final class SessionEngine: ObservableObject {
             guard let self = self, self.isCurrent(gen) else { return }
             self.decoder.onNeedKeyframe = { [weak self] in
                 guard let self = self, self.isCurrent(gen) else { return }
-                self.awaitKeyframe()
+                self.decoderLostSync(generation: gen)
             }
             self.decoder.onCodecFallback = { [weak self] in
                 DispatchQueue.main.async {
@@ -264,6 +295,9 @@ final class SessionEngine: ObservableObject {
             },
             onGap: { [weak self] in
                 if let self = self, self.isCurrent(gen) { self.awaitKeyframe() }
+            },
+            onVideoPause: { [weak self] paused in
+                self?.pausePicture(paused, fromHost: true, generation: gen)
             },
             onAccessUnit: { [weak self] au, keyframe in
                 self?.handleAccessUnit(au, keyframe: keyframe, generation: gen)
@@ -397,10 +431,7 @@ final class SessionEngine: ObservableObject {
         guard !viewOnly || (!value && (key == Msg.cfgMute || key == Msg.cfgPrivacy)) else { return }
         if key == Msg.cfgPrivacy {
             if value { releaseInputs() }
-            requestedPause = value
-            lock.lock()
-            lastMediaAt = SessionEngine.nowMs()
-            lock.unlock()
+            pausePicture(value, fromHost: false, generation: connectionGeneration)
         }
         client?.sendHostConfig(key: key, value: value)
     }
@@ -436,38 +467,80 @@ final class SessionEngine: ObservableObject {
     func setMic(_ enabled: Bool) { client?.setMic(enabled && !viewOnly && !paused) }
     func sendMicPcm(_ pcm: [UInt8]) { if !viewOnly && !paused { client?.sendMicPcm(pcm) } }
 
+    private func pausePicture(_ value: Bool, fromHost: Bool, generation: Int) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !stopped, connGen == generation else { return }
+        let old = hostPaused || requestedPause
+        if fromHost { hostPaused = value } else { requestedPause = value }
+        let now = hostPaused || requestedPause
+        guard old != now else { return }
+        lastMediaAt = SessionEngine.nowMs()
+        decodeEpoch += 1
+        pictures.clear()
+        drainScheduled = false
+        awaitingKeyframe = true
+        awaitingSince = lastMediaAt
+        if now {
+            decodeQueue.async { [weak self] in
+                guard let self = self, self.isCurrent(generation) else { return }
+                self.decoder.resetForReconnect()
+            }
+        } else {
+            requestVideoRefresh(generation)
+        }
+    }
+
+    private func requestVideoRefresh(_ generation: Int) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self, self.isCurrent(generation) else { return }
+            self.client?.requestKeyframe()
+        }
+    }
+
+    private func decoderLostSync(generation: Int) {
+        lock.lock()
+        guard !stopped, connGen == generation else { lock.unlock(); return }
+        pictures.clear()
+        awaitingKeyframe = true
+        awaitingSince = SessionEngine.nowMs()
+        lock.unlock()
+        requestVideoRefresh(generation)
+    }
+
     private func handleAccessUnit(_ au: [UInt8], keyframe: Bool, generation: Int) {
         lock.lock()
-        guard !stopped && connGen == generation else { lock.unlock(); return }
+        defer { lock.unlock() }
+        guard !stopped, connGen == generation, !hostPaused, !requestedPause else { return }
         lastMediaAt = SessionEngine.nowMs()
-        if pendingCount >= 12 {
-            decodeEpoch += 1
-            pendingCount = 0
+        guard keyframe || !awaitingKeyframe else { return }
+        guard pictures.offer(au, keyframe: keyframe) else {
             awaitingKeyframe = true
             awaitingSince = lastMediaAt
+            requestVideoRefresh(generation)
+            return
         }
-        if awaitingKeyframe {
-            if !keyframe {
-                lock.unlock()
-                return
-            }
-            awaitingKeyframe = false
-            awaitingSince = 0
-        }
-        pendingCount += 1
+        awaitingKeyframe = false
+        awaitingSince = 0
+        guard !drainScheduled else { return }
+        drainScheduled = true
         let epoch = decodeEpoch
-        lock.unlock()
-
         decodeQueue.async { [weak self] in
             guard let self = self else { return }
-            self.lock.lock()
-            let valid = !self.stopped && self.decodeEpoch == epoch
-            self.lock.unlock()
-            guard valid else { return }
-            self.decoder.feed(au)
-            self.lock.lock()
-            if self.decodeEpoch == epoch { self.pendingCount = max(0, self.pendingCount - 1) }
-            self.lock.unlock()
+            while true {
+                self.lock.lock()
+                guard !self.stopped, self.connGen == generation, self.decodeEpoch == epoch else {
+                    self.lock.unlock()
+                    return
+                }
+                guard let frame = self.pictures.pop() else {
+                    self.drainScheduled = false
+                    self.lock.unlock()
+                    return
+                }
+                self.lock.unlock()
+                autoreleasepool { self.decoder.feed(frame) }
+            }
         }
     }
 
@@ -483,6 +556,7 @@ final class SessionEngine: ObservableObject {
         RemoteClient.h264444Allowed = false
         print("GVRC 4:4:4 解码失败，自动切回 H.264 4:2:0")
         lock.lock()
+        pictures.clear()
         awaitingKeyframe = true
         awaitingSince = SessionEngine.nowMs()
         lock.unlock()
@@ -559,8 +633,8 @@ final class SessionEngine: ObservableObject {
         s.desktopState = snap.desktopState
         s.videoPaused = snap.videoPaused
         if let inf = snap.info {
-            s.videoW = Int(inf.videoW)
-            s.videoH = Int(inf.videoH)
+            s.videoW = videoW > 0 ? videoW : Int(inf.videoW)
+            s.videoH = videoH > 0 ? videoH : Int(inf.videoH)
             s.hostName = inf.hostName
         }
         stats = s
@@ -575,7 +649,8 @@ final class SessionEngine: ObservableObject {
         client?.close()
         client = nil
         lock.lock()
-        pendingCount = 0
+        pictures.clear()
+        drainScheduled = false
         lock.unlock()
     }
 

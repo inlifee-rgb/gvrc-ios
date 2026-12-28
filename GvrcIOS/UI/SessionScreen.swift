@@ -665,7 +665,7 @@ struct SessionScreen: View {
         let width = CGFloat(engine.videoW > 0 ? engine.videoW : (engine.stats.videoW > 0 ? engine.stats.videoW : 16))
         let height = CGFloat(engine.videoH > 0 ? engine.videoH : (engine.stats.videoH > 0 ? engine.stats.videoH : 9))
         let ratio = (width / max(height, 1)) * max(size.height - (ops.adaptiveSafe ? 52 : 0), 1) / max(size.width, 1)
-        let zoomed = zoomCtl.zoom > 1.01
+        let zoomed = zoomCtl.zoom > 1.001 || zoomCtl.moved
         if engine.state == .connected && !shortcutEditing && !showKbPanel && ops.panel.isEmpty &&
             (zoomed || (toolbarVisible && !ops.scaleFill && max(ratio, 1 / max(ratio, 0.01)) > 1.22)) {
             Button {
