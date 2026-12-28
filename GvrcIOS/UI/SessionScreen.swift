@@ -70,6 +70,7 @@ struct SessionScreen: View {
     @State private var showSwitch = false
     @State private var backTarget: SessionSwitchTarget?
     @State private var pendingSwitchToast: String?
+    @State private var openedInitialPanel = false
     /// 0.8.24：退出防重入
     @State private var exiting = false
     // 0.8.25：悬浮快捷键 + 编辑态
@@ -504,6 +505,9 @@ struct SessionScreen: View {
         .onChange(of: ops.viewOnly) { enabled in
             engine.viewOnly = enabled
             if enabled {
+                transfer.resetForReconnect(viewOnly: true)
+                if ops.panel == "files" { ops.panel = "" }
+                if ops.micOn || audio.micOn { ops.onMic(false) }
                 showKbPanel = false
                 desktopView = false
                 shortcutEditing = false
@@ -518,6 +522,8 @@ struct SessionScreen: View {
             setKeyboardWindowStyle(.unspecified)
             hideKeyboard()
             // 0.8.24：先停网络，再释放音频（stopAll 已改为后台队列停 AVAudioEngine，不再卡主线程）
+            transfer.close()
+            ops.clearSessionActions()
             engine.stop()
             req.relay?.stop()
             audio.stopAll()
@@ -526,6 +532,14 @@ struct SessionScreen: View {
             if newState == .connected {
                 // 0.8.43：进入远控成功时给一次明确的成功震动反馈，提示已经可以操控
                 UINotificationFeedbackGenerator().notificationOccurred(.success)
+                transfer.setPeer(curDeviceId)
+                if (!everConnected || pendingSwitchToast != nil) &&
+                    (pendingSwitchToast != nil || req.recordRecent || (ops.isCloudRelay && DeviceIds.isValid(curDeviceId))) {
+                    let host = ops.isCloudRelay ? nil : engine.cfg.host
+                    model.pushRecent(name: curName, id: curDeviceId, host: host)
+                    if let host = host { Prefs.addKnownHost(host) }
+                }
+                if !ops.isCloudRelay { req.relay?.stop() }
                 everConnected = true
                 retryCode = ""
                 // 0.8.3：连接成功后记住验证码，下次直接进入会话（0.8.23：按当前设备 key 保存，切电脑后跟着换）
@@ -538,14 +552,15 @@ struct SessionScreen: View {
                 syncHostConfig()
                 // 0.8.35：被控端声音默认关闭，不再连上自动开启；只有用户主动打开才开启
                 ops.speakerOn = audio.speakerOn
-                if ops.micOn && !audio.micOn { audio.setMic(true) }
+                if !ops.viewOnly && ops.micOn && !audio.micOn { audio.setMic(true) }
                 // 0.8.18：每次连上（含重连）都要按当前开关重发 Audio=31 / Mic=36，
                 // Host 新会话的 AudioOn/MicOn 默认为 false，仅靠本地状态判断会让重连后静默失声
                 audio.resendToHost()
                 // 0.8.20：按持久化会话画质对齐主机实际编码档位（重连后 Host 复位为全局预设）
                 engine.syncVideo(fps: ops.fps, kbps: ops.kbps)
-                if req.initialPanel == "files" {
-                    ops.panel = "files"
+                if !openedInitialPanel && req.initialPanel == "files" {
+                    openedInitialPanel = true
+                    ops.onPickFile()
                 }
             } else if newState == .failed {
                 shortcutEditing = false
@@ -711,7 +726,7 @@ struct SessionScreen: View {
             let s = engine.stats
             let mbps = String(format: "%.1f", s.rxKbps / 1000.0)
             var parts: [String] = []
-            if req.relay != nil {
+            if ops.isCloudRelay {
                 parts.append("云端中继")
             } else if s.mediaOk {
                 parts.append("UDP")
@@ -737,7 +752,10 @@ struct SessionScreen: View {
         ops.currentDeviceName = curName
         ops.onRotate = { rotateScreen() }
         ops.onPip = { enterPip() }
-        ops.onPickFile = { ops.panel = "files" }
+        ops.onPickFile = {
+            if ops.viewOnly { ops.toast("关闭仅观看后才能传输文件") }
+            else { ops.panel = "files" }
+        }
         ops.speakerOn = audio.speakerOn
         ops.onSpeaker = { on in
             audio.setSpeaker(on)
@@ -745,9 +763,10 @@ struct SessionScreen: View {
             if !audio.message.isEmpty { ops.toast(audio.message) }
         }
         ops.onMic = { on in
-            ops.micOn = on
-            SessionPrefs.micOn = on
-            audio.setMic(on)
+            let allowed = on && !ops.viewOnly
+            ops.micOn = allowed
+            SessionPrefs.micOn = allowed
+            audio.setMic(allowed)
             if !audio.message.isEmpty { ops.toast(audio.message) }
         }
         ops.onVolume = { v in audio.volume = v }
@@ -765,6 +784,7 @@ struct SessionScreen: View {
             }
         }
         engine.viewOnly = ops.viewOnly
+        if ops.viewOnly { ops.micOn = false }
         engine.start()
         // 预览图只在会话退出那一刻由被控端生成模糊快照；会话期间不再轮询预览画面
         // 自动隐藏工具栏（无操作 N 秒后隐藏，触摸画面或点击工具栏重新显示）
@@ -853,8 +873,8 @@ struct SessionScreen: View {
         )
         // 记下当前连接，切换失败时可一键切回
         backTarget = SessionSwitchTarget(cfg: engine.cfg, name: curName, deviceId: curDeviceId)
-        model.pushRecent(name: name, id: deviceKey)
-        Prefs.addKnownHost(host)
+        if ops.micOn { ops.onMic(false) }
+        ops.isCloudRelay = false
         zoomCtl.reset()
         ops.displays = []
         curName = name
@@ -869,6 +889,8 @@ struct SessionScreen: View {
         guard let b = backTarget else { return }
         backTarget = nil
         zoomCtl.reset()
+        ops.displays = []
+        ops.isCloudRelay = req.relay != nil && b.cfg.host == req.cfg.host && b.cfg.port == req.cfg.port
         curName = b.name
         curDeviceId = b.deviceId
         pendingSwitchToast = b.name

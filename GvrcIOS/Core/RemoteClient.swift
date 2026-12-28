@@ -288,7 +288,6 @@ final class RemoteClient {
         let rx = OrderedFrameReceiver()
         var nackBuf: [Msg.NackEntry] = []
         var lastBind = RemoteClient.nowMs()
-        var lastKfWait = lastBind
         var lastNackAt: UInt64 = 0
         var lastAudioSeq: UInt16 = 0
         var audioSeqInit = false
@@ -375,11 +374,7 @@ final class RemoteClient {
                 }
             }
 
-            // 一直等不到关键帧：主机 GOP=1 秒，超过 1.5 秒就再要一次
-            if rx.needKeyframe && now &- lastKfWait > 1500 {
-                lastKfWait = now
-                requestKeyframe()
-            }
+            // 统一由 SessionEngine 根据首帧、画面静默和前后台状态请求关键帧。
             if now &- lastBind > 2000 {
                 lastBind = now
                 media.send(bind, to: cfg.host, port: cfg.mediaPort)
@@ -497,13 +492,16 @@ final class RemoteClient {
     }
 
     /// 同步写入一帧（在后台线程用于文件分片发送，保证顺序与背压）。
-    private func writeFrameSync(_ data: Data) {
-        if isClosed { return }
-        writerQueue.sync {
-            guard !self.isClosed, let conn = self.tcp else { return }
+    private func writeFrameSync(_ data: Data) -> Bool {
+        guard !isClosed else { return false }
+        return writerQueue.sync {
+            guard !self.isClosed, let conn = self.tcp else { return false }
             do {
                 try conn.write(data)
+                return true
             } catch {
+                self.notifyDisconnected()
+                return false
             }
         }
     }
@@ -513,16 +511,16 @@ final class RemoteClient {
     private let micSeqLock = NSLock()
     private var micSeq: UInt16 = 0
 
-    func sendFileOffer(id: UInt32, size: UInt64, name: String, dir: String = "", policy: UInt8 = Msg.filePolicyRename) {
+    func sendFileOffer(id: UInt32, size: UInt64, name: String, dir: String = "", policy: UInt8 = Msg.filePolicyRename) -> Bool {
         writeFrameSync(Data(Wire.frameBytes(type: MsgType.fileOffer.rawValue,
                                             body: Msg.fileOffer(id: id, size: size, name: name, dir: dir, policy: policy))))
     }
 
-    func sendFileChunk(id: UInt32, seq: UInt32, data: [UInt8]) {
+    func sendFileChunk(id: UInt32, seq: UInt32, data: [UInt8]) -> Bool {
         writeFrameSync(Data(Wire.frameBytes(type: MsgType.fileChunk.rawValue, body: Msg.fileChunk(id: id, seq: seq, data: data))))
     }
 
-    func sendFileFinish(id: UInt32) {
+    func sendFileFinish(id: UInt32) -> Bool {
         writeFrameSync(Data(Wire.frameBytes(type: MsgType.fileFinish.rawValue, body: Msg.fileFinish(id: id))))
     }
 
@@ -569,33 +567,6 @@ final class RemoteClient {
         micSeqLock.unlock()
         media.send(MediaPacket.encodeMic(sessionId: sessionId, seq: seq, pcm: pcm),
                    to: cfg.host, port: cfg.mediaPort)
-    }
-
-    /// 发送文件到被控端（阻塞调用线程，请在后台线程调用）。
-    /// 协议：FileOffer(id,size,name,dir,policy) -> FileAccept → 多个 FileChunk(id,seq,≤64KB) -> FileFinish(id)，结果通过 onFileResult 回调。
-    func sendFile(id: UInt32, name: String, size: UInt64, data: Data, progress: (String) -> Void) {
-        let offer = Data(Wire.frameBytes(type: MsgType.fileOffer.rawValue, body: Msg.fileOffer(id: id, size: size, name: name)))
-        writeFrameSync(offer)
-        let chunkSize = Msg.fileChunkMax
-        let total = data.count
-        let count = UInt32((total + chunkSize - 1) / max(chunkSize, 1))
-        var seq: UInt32 = 0
-        var off = 0
-        while off < total && !isClosed {
-            let end = min(off + chunkSize, total)
-            let part = [UInt8](data[off..<end])
-            let frame = Data(Wire.frameBytes(type: MsgType.fileChunk.rawValue, body: Msg.fileChunk(id: id, seq: seq, data: part)))
-            writeFrameSync(frame)
-            off = end
-            seq += 1
-            if seq % 16 == 0 || seq == count {
-                let pct = min(100, Int(Double(off) * 100.0 / Double(max(total, 1))))
-                progress("正在发送文件… \(pct)%")
-            }
-            usleep(1000)
-        }
-        let fin = Data(Wire.frameBytes(type: MsgType.fileFinish.rawValue, body: Msg.fileFinish(id: id)))
-        writeFrameSync(fin)
     }
 
     private func notifyDisconnected() {

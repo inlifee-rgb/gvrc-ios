@@ -99,11 +99,24 @@ final class OpsState: ObservableObject {
 
     private var noticeWork: DispatchWorkItem?
     /// 0.8.43：当前会话是否走云端中继（决定画质上限与状态条展示）。
-    let isCloudRelay: Bool
+    @Published var isCloudRelay: Bool
 
     init(engine: SessionEngine, isCloudRelay: Bool = false) {
         self.engine = engine
         self.isCloudRelay = isCloudRelay
+    }
+
+    func clearSessionActions() {
+        noticeWork?.cancel()
+        noticeWork = nil
+        onExit = {}
+        onSwitchDevice = {}
+        onRotate = {}
+        onPip = {}
+        onPickFile = {}
+        onSpeaker = { _ in }
+        onMic = { _ in }
+        onVolume = { _ in }
     }
 
     func open(_ p: String) {
@@ -881,7 +894,7 @@ struct ToolsPage: View {
                     OpsGroupLabel("文件与窗口")
                     OpsCard {
                         OpsRow(title: "文件传输", sub: "发送照片/文件、浏览并下载被控端文件（PC 端保存至「下载\\GVRC 接收」）", icon: "folder", action: {
-                            ops.panel = "files"
+                            ops.onPickFile()
                         })
                         OpsDivider()
                         OpsRow(title: "小窗模式", sub: "把远程画面缩为悬浮小窗（画中画）", icon: "pip", action: {

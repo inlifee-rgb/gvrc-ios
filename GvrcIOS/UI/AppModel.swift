@@ -10,6 +10,7 @@ struct SessionRequest: Identifiable {
     var initialPanel: String = ""
     /// 0.8.39：云中继会话持有隧道，退出会话时关闭
     var relay: CloudRelayTunnel? = nil
+    var recordRecent = true
 }
 
 struct DlgField: Identifiable {
@@ -424,15 +425,11 @@ final class AppModel: ObservableObject {
             fps: relay == nil ? preset.fps : 15,
             kbps: relay == nil ? preset.kbps : 1500
         )
-        if recordRecent {
-            pushRecent(name: name, id: idForRecent, host: host)
-            Prefs.addKnownHost(host)
-        }
         detail = nil
         let panel = pendingInitialPanel
         pendingInitialPanel = ""
         session = SessionRequest(cfg: cfg, displayName: name.isEmpty ? idForRecent : name,
-                                 deviceId: idForRecent, initialPanel: panel, relay: relay)
+                                 deviceId: idForRecent, initialPanel: panel, relay: relay, recordRecent: recordRecent)
     }
 
     func connectByTarget(_ targetRaw: String, code: String, known: DiscoveredDevice? = nil) {

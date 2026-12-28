@@ -1,6 +1,6 @@
 import Foundation
 import Combine
-import UIKit
+import CryptoKit
 
 // MARK: - 0.8.14：双向真文件传输（对齐 UU 远程 / REA rpc_file_transfer.proto）
 
@@ -47,44 +47,77 @@ struct UploadItem {
 final class FileTransferManager: ObservableObject {
     @Published private(set) var records: [TransferRecord] = []
     @Published private(set) var entries: [RemoteEntry] = []
-    @Published var dirPath: String = ""
-    @Published var dirMessage: String = ""
+    @Published var dirPath = ""
+    @Published var dirMessage = ""
     @Published var busyDir = false
 
+    // 连接、取消和暂停属于单次任务。旧任务只能访问它发起时的连接。
+    private final class Job {
+        let id: UInt32
+        let client: RemoteClient
+        let condition = NSCondition()
+        var active = true
+        var paused = false
+        var accepted: UInt64?
+        var finishing = false
+        var lastProgress = SessionEngine.nowMs()
+        let part: URL?
+        let name: String
+        let size: UInt64
+        // 以下字段只在 ioQueue 访问。
+        var file: FileHandle?
+        var seq: UInt32 = 0
+        var received: UInt64 = 0
+        var lastUI: UInt64 = 0
+
+        init(_ id: UInt32, _ client: RemoteClient, name: String, size: UInt64, part: URL? = nil) {
+            self.id = id
+            self.client = client
+            self.name = name
+            self.size = size
+            self.part = part
+        }
+
+        func synced<T>(_ block: () -> T) -> T {
+            condition.lock()
+            defer { condition.unlock() }
+            return block()
+        }
+
+        func ready() -> Bool {
+            synced {
+                while active && paused { condition.wait() }
+                return active
+            }
+        }
+
+        func awaitAccept() -> UInt64? {
+            synced {
+                let deadline = Date().addingTimeInterval(25)
+                while active && accepted == nil && condition.wait(until: deadline) {}
+                return active ? accepted : nil
+            }
+        }
+    }
+
     private weak var engine: SessionEngine?
-    private let cond = NSCondition()
-    private var accepts: [UInt32: UInt64] = [:]
-    private let lock = NSLock()
-    private var paused = Set<UInt32>()
-    private var cancelled = Set<UInt32>()
-    private let stateLock = NSLock()
-    private var handles: [UInt32: FileHandle] = [:]
-    private var partUrls: [UInt32: URL] = [:]
-    private var targetNames: [UInt32: String] = [:]
-    private var targetPaths: [UInt32: String] = [:]
-    private var targetSizes: [UInt32: UInt64] = [:]
-    private var downloadIds = Set<UInt32>()
-    private var nextReqId: UInt32 = 1
-    /// 0.8.17：进度节流按传输 id 独立计时，避免多文件并发时共享时间戳导致部分记录进度饥饿。
-    private var lastUiAt: [UInt32: UInt64] = [:]
-    /// 0.8.17：下载写盘单队列（FIFO 保序）；上传改独立并发队列，杜绝长等待/暂停堵死下载落盘。
+    private let registry = NSLock()
+    private var jobs: [UInt32: Job] = [:]
+    private var nextID = UInt32.random(in: 1...0x1FFF_FFFF)
+    private var nextReqId: UInt32 = 0
+    private var pendingDir: UInt32?
+    private var closed = false
+    private(set) var peer = UUID().uuidString
     private let ioQueue = DispatchQueue(label: "gvrc.fileio", qos: .utility)
-    private let uploadQueue = DispatchQueue(label: "gvrc.fileupload", qos: .utility, attributes: .concurrent)
-    private let uploadGate = DispatchSemaphore(value: 3)
-    private let recordsLock = NSLock()
+    private let writeSlots = DispatchSemaphore(value: 32)
+    private let uploadQueue: OperationQueue = {
+        let q = OperationQueue()
+        q.name = "gvrc.upload"
+        q.qualityOfService = .utility
+        q.maxConcurrentOperationCount = 3
+        return q
+    }()
 
-    private func withState<T>(_ block: () -> T) -> T {
-        stateLock.lock(); defer { stateLock.unlock() }
-        return block()
-    }
-
-    /// 0.8.17：records 供非主线程控制方法读取时的安全快照。
-    private func snapshotRecords() -> [TransferRecord] {
-        recordsLock.lock(); defer { recordsLock.unlock() }
-        return records
-    }
-
-    /// 本机下载落盘目录（Documents/GVRC 接收），可通过系统「文件」App 查看并分享。
     static var receiveDirectory: URL {
         let base = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         let dir = base.appendingPathComponent("GVRC 接收", isDirectory: true)
@@ -92,7 +125,6 @@ final class FileTransferManager: ObservableObject {
         return dir
     }
 
-    /// 0.8.16：PHPicker 临时导出文件落点，传完即删，不占相册/文档内存。
     static var tempDirectory: URL {
         let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
         let dir = base.appendingPathComponent("GVRC Upload", isDirectory: true)
@@ -102,434 +134,418 @@ final class FileTransferManager: ObservableObject {
 
     init(engine: SessionEngine) {
         self.engine = engine
-        engine.onFileAccept = { [weak self] id, value in self?.handleAccept(id: id, value: value) }
-        engine.onFileChunk = { [weak self] id, seq, data in self?.handleChunk(id: id, seq: seq, data: data) }
-        engine.onFileFinish = { [weak self] id in self?.handleFinish(id: id) }
+        engine.onFileAccept = { [weak self] id, value in self?.handleAccept(id, value) }
+        engine.onFileChunk = { [weak self] id, seq, data in self?.handleChunk(id, seq, data) }
+        engine.onFileFinish = { [weak self] id in self?.handleFinish(id) }
+        engine.onFileResult = { [weak self] id, ok, msg in self?.onFileResult(id: id, ok: ok, message: msg) }
         engine.onDirList = { [weak self] reqId, ok, msg, path, list in
-            self?.handleDirList(ok: ok, msg: msg, path: path, list: list)
-        }
-        engine.onFileResult = { [weak self] id, ok, msg in
-            // 上传方向：Host 落盘结果，按 id 精确匹配（多文件并发不串台）
-            self?.onFileResult(id: id, ok: ok, message: msg)
+            self?.handleDirList(reqId: reqId, ok: ok, msg: msg, path: path, list: list)
         }
     }
 
-    deinit {
-        withState {
-            handles.values.forEach { try? $0.close() }
-            handles.removeAll()
-        }
+    func setPeer(_ id: String) {
+        // 只有已确认的设备 ID 可跨会话复用断点。回环端口、临时地址不具备设备身份。
+        peer = id.utf8.count == 9 && id.utf8.allSatisfy { (48...57).contains($0) } ? id : UUID().uuidString
     }
 
-    // MARK: - 状态更新（一律主线程，recordsLock 保护跨线程快照）
-
-    private func update(_ id: UInt32, _ block: @escaping (inout TransferRecord) -> Void) {
-        DispatchQueue.main.async {
-            self.recordsLock.lock(); defer { self.recordsLock.unlock() }
-            guard let idx = self.records.firstIndex(where: { $0.id == id }) else { return }
-            block(&self.records[idx])
+    private func client() -> RemoteClient? {
+        guard !closed, let c = engine?.transferClient() else {
+            dirMessage = engine?.viewOnly == true ? "仅观看时不能传输文件" : "连接未就绪，请重连后再试"
+            return nil
         }
+        return c
     }
 
-    /// 同步插入记录：保证上传/下载任务派发前记录已存在，避免首条 update 丢失。
+    private func job(_ id: UInt32) -> Job? {
+        registry.lock(); defer { registry.unlock() }
+        return jobs[id]
+    }
+
+    private func register(_ client: RemoteClient, name: String, size: UInt64, part: URL? = nil) -> Job? {
+        registry.lock(); defer { registry.unlock() }
+        if let part = part, jobs.values.contains(where: { $0.part == part }) { return nil }
+        nextID = nextID % 0x3FFF_FFFF + 1
+        let id = nextID | (part == nil ? 0 : 0x4000_0000)
+        let j = Job(id, client, name: name, size: size, part: part)
+        jobs[id] = j
+        return j
+    }
+
+    // 从注册表取走任务即取得唯一的收尾权，迟到的拒绝、进度或成功不再覆盖终态。
+    private func take(_ j: Job) -> Bool {
+        registry.lock()
+        guard jobs[j.id] === j else { registry.unlock(); return false }
+        jobs.removeValue(forKey: j.id)
+        registry.unlock()
+        j.synced {
+            j.active = false
+            j.condition.broadcast()
+        }
+        return true
+    }
+
     private func addRecord(_ r: TransferRecord) {
-        if !Thread.isMainThread {
-            DispatchQueue.main.sync { self.addRecord(r) }
-            return
-        }
-        recordsLock.lock(); defer { recordsLock.unlock() }
         records.insert(r, at: 0)
-        if records.count > 120 { records.removeLast(records.count - 120) }
+        if records.count > 120, let idx = records.lastIndex(where: { [.done, .failed, .cancelled].contains($0.state) }) {
+            records.remove(at: idx)
+        }
     }
 
-    private func isPaused(_ id: UInt32) -> Bool {
-        lock.lock(); defer { lock.unlock() }
-        return paused.contains(id)
-    }
-    private func isCancelled(_ id: UInt32) -> Bool {
-        lock.lock(); defer { lock.unlock() }
-        return cancelled.contains(id)
+    private func update(_ j: Job, _ block: @escaping (inout TransferRecord) -> Void) {
+        DispatchQueue.main.async {
+            guard let idx = self.records.firstIndex(where: { $0.id == j.id }),
+                  ![.done, .failed, .cancelled].contains(self.records[idx].state) else { return }
+            var record = self.records[idx]
+            block(&record)
+            if j.synced({ j.active && j.paused }) {
+                record.state = .paused
+                record.message = "已暂停"
+            }
+            self.records[idx] = record
+        }
     }
 
-    // MARK: - 上传（本机 -> 被控端）
+    private func fail(_ j: Job, _ text: String, cancel: Bool = true, discard: Bool = false, state: TransferState = .failed) {
+        guard take(j) else { return }
+        if cancel { j.client.sendFileCancel(id: j.id) }
+        if let part = j.part {
+            ioQueue.async {
+                try? j.file?.close()
+                j.file = nil
+                if discard { try? FileManager.default.removeItem(at: part) }
+            }
+        }
+        update(j) { $0.state = state; $0.message = text }
+    }
 
-    /// 0.8.16：流式上传（相册/文档统一给文件 URL，绝不整文件读进内存）。
-    func upload(sources: [UploadItem]) {
-        guard let eng = engine else {
-            sources.filter { $0.temp }.forEach { try? FileManager.default.removeItem(at: $0.url) }
+    private func watch(_ j: Job) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self, weak j] in
+            guard let self = self, let j = j, self.job(j.id) === j else { return }
+            let expired = j.synced { !j.paused && SessionEngine.nowMs() &- j.lastProgress >= 30_000 }
+            if expired { self.fail(j, "等待传输确认超时，请重试") }
+            else { self.watch(j) }
+        }
+    }
+
+    func upload(sources: [UploadItem], selectedPeer: String? = nil) {
+        guard selectedPeer == nil || selectedPeer == peer, let c = client() else {
+            if let old = selectedPeer, old != peer { dirMessage = "已切换设备，请重新选择文件" }
+            for f in sources where f.temp { try? FileManager.default.removeItem(at: f.url) }
             return
         }
-        for (idx, f) in sources.enumerated() {
-            let size = (try? FileManager.default.attributesOfItem(atPath: f.url.path)[.size] as? NSNumber)?.uint64Value ?? 0
-            // 0.8.17：上传 id 用 [1, 0x3FFFFFFF]，下载用 [0x40000000, 0x7FFFFFFF]，方向空间永不重叠
-            let id = UInt32.random(in: 1...0x3FFFFFFF)
-            let rec = TransferRecord(id: id, name: f.name, size: size,
-                                     dir: .send, state: .waiting, message: "等待被控端确认…",
-                                     remotePath: "下载\\GVRC 接收")
-            addRecord(rec)
-            withState { self.targetNames[id] = f.name }
-            let delay = Double(idx) * 0.15
-            // 0.8.17：上传跑独立并发队列（最多 3 个在途），下载 ioQueue 永不被等待/暂停轮询阻塞
-            uploadQueue.async { [weak self] in
-                guard let self = self else {
-                    if f.temp { try? FileManager.default.removeItem(at: f.url) }
-                    return
+        for f in sources {
+            guard let attrs = try? FileManager.default.attributesOfItem(atPath: f.url.path),
+                  let length = attrs[.size] as? NSNumber, attrs[.type] as? FileAttributeType == .typeRegular,
+                  let j = register(c, name: f.name, size: length.uint64Value) else {
+                dirMessage = "文件不可读，请重新选择"
+                if f.temp { try? FileManager.default.removeItem(at: f.url) }
+                continue
+            }
+            addRecord(TransferRecord(id: j.id, name: f.name, size: j.size, dir: .send,
+                                     message: "等待被控端确认…", remotePath: "下载\\GVRC 接收"))
+            uploadQueue.addOperation { [weak self] in
+                defer { if f.temp { try? FileManager.default.removeItem(at: f.url) } }
+                self?.sendOne(j, url: f.url)
+            }
+        }
+    }
+
+    private func sendOne(_ j: Job, url: URL) {
+        guard j.ready() else { return }
+        guard j.size <= 8 * 1024 * 1024 * 1024 else { fail(j, "文件超过 8 GB 上限", cancel: false); return }
+        do {
+            let file = try FileHandle(forReadingFrom: url)
+            defer { try? file.close() }
+            guard j.ready() else { return }
+            guard j.client.sendFileOffer(id: j.id, size: j.size, name: j.name) else {
+                fail(j, "连接已中断，发送请求失败", cancel: false); return
+            }
+            guard let from = j.awaitAccept() else { fail(j, "被控端未确认接收（超时）"); return }
+            guard from <= j.size else { fail(j, "被控端断点无效，请重发"); return }
+            if from > 0 { try file.seek(toOffset: from) }
+            update(j) { $0.state = .running; $0.got = from; $0.message = "正在发送…" }
+            var off = from
+            var seq: UInt32 = 0
+            var lastUI: UInt64 = 0
+            while off < j.size {
+                guard j.ready() else { return }
+                let want = Int(min(UInt64(Msg.fileChunkMax), j.size - off))
+                guard let part = try file.read(upToCount: want), !part.isEmpty else {
+                    fail(j, "读取不完整，文件可能已变更"); return
                 }
-                self.uploadGate.wait()
-                defer { self.uploadGate.signal() }
-                if delay > 0 { Thread.sleep(forTimeInterval: delay) }
-                self.sendOne(id: id, name: f.name, size: size, url: f.url, temp: f.temp, engine: eng)
+                guard j.ready() else { return }
+                guard j.client.sendFileChunk(id: j.id, seq: seq, data: [UInt8](part)) else {
+                    fail(j, "连接中断，发送分片失败"); return
+                }
+                off += UInt64(part.count)
+                seq &+= 1
+                let now = SessionEngine.nowMs()
+                if now &- lastUI >= 120 {
+                    lastUI = now
+                    update(j) { [off] in $0.got = off; $0.message = "正在发送… \(off * 100 / max(1, j.size))%" }
+                }
             }
-        }
+            guard j.ready() else { return }
+            j.synced { j.finishing = true; j.paused = false; j.lastProgress = SessionEngine.nowMs() }
+            guard j.client.sendFileFinish(id: j.id) else { fail(j, "未能发送完成确认"); return }
+            update(j) { $0.got = j.size; $0.message = "已发送，等待被控端保存…" }
+            watch(j)
+        } catch { fail(j, "无法读取所选文件，请重新选择") }
     }
 
-    private func sendOne(id: UInt32, name: String, size: UInt64, url: URL, temp: Bool, engine: SessionEngine) {
-        defer { if temp { try? FileManager.default.removeItem(at: url) } }
-        guard let fh = try? FileHandle(forReadingFrom: url) else {
-            update(id) { $0.state = .failed; $0.message = "无法读取所选文件" }
-            return
-        }
-        defer { try? fh.close() }
-        engine.sendFileOffer(id: id, size: size, name: name)
-        update(id) { $0.state = .waiting; $0.message = "等待被控端确认…" }
-
-        // 等 FileAccept(id, resumeFrom)；最多等 25 秒
-        cond.lock()
-        var resume: UInt64? = nil
-        let deadline = Date().addingTimeInterval(25)
-        while accepts[id] == nil && !isCancelled(id) && Date() < deadline {
-            if !cond.wait(until: deadline) { break }
-        }
-        resume = accepts.removeValue(forKey: id)
-        cond.unlock()
-
-        if isCancelled(id) {
-            update(id) { $0.state = .cancelled; $0.message = "已取消" }
-            return
-        }
-        guard let from = resume else {
-            update(id) { $0.state = .failed; $0.message = "被控端未确认接收（超时）" }
-            return
-        }
-        if from >= size {
-            engine.sendFileFinish(id: id)
-            update(id) { $0.state = .running; $0.got = size; $0.message = "断点已存在，等待落盘确认…" }
-            return
-        }
-        if from > 0 { try? fh.seek(toOffset: from) }
-
-        update(id) { $0.state = .running; $0.got = from; $0.message = "正在发送…" }
-        let chunk = UInt64(Msg.fileChunkMax)
-        var off = from
-        var seq: UInt32 = 0
-        var lastPct = -1
-        while off < size {
-            if isCancelled(id) {
-                engine.sendFileCancel(id: id)
-                update(id) { $0.state = .cancelled; $0.message = "已取消" }
-                return
-            }
-            while isPaused(id) && !isCancelled(id) {
-                Thread.sleep(forTimeInterval: 0.08)
-            }
-            if isCancelled(id) {
-                engine.sendFileCancel(id: id)
-                update(id) { $0.state = .cancelled; $0.message = "已取消" }
-                return
-            }
-            let want = Int(min(chunk, size - off))
-            guard let part = try? fh.read(upToCount: want), !part.isEmpty else {
-                engine.sendFileCancel(id: id)
-                update(id) { $0.state = .failed; $0.message = "读取本机文件失败" }
-                return
-            }
-            engine.sendFileChunk(id: id, seq: seq, data: [UInt8](part))
-            off += UInt64(part.count)
-            seq += 1
-            let pct = Int(Double(off) * 100.0 / Double(max(size, 1)))
-            if pct != lastPct && (pct % 5 == 0 || pct == 100) {
-                lastPct = pct
-                update(id) { $0.got = off; $0.message = "正在发送… \(pct)%" }
-            }
-            Thread.sleep(forTimeInterval: 0.001)
-        }
-        engine.sendFileFinish(id: id)
-        update(id) { $0.got = size; $0.message = "已发送，等待被控端落盘…" }
-    }
-
-    /// 0.8.16：按 id 精确匹配 Host 的 FileDone，避免多文件并发结果串台。
     func onFileResult(id: UInt32, ok: Bool, message: String) {
-        DispatchQueue.main.async { self.dirMessage = message }
-        update(id) { $0.state = ok ? .done : .failed; $0.message = message }
+        guard let j = job(id) else { return }
+        if !ok { fail(j, message.isEmpty ? "被控端拒绝传输" : message, cancel: false); return }
+        guard j.part == nil, j.synced({ j.finishing }), take(j) else { return }
+        update(j) { $0.state = .done; $0.got = j.size; $0.message = message.isEmpty ? "已发送" : message }
     }
 
-    // MARK: - 远程目录浏览 / 目录管理
-
-    func requestDir(_ path: String = "") {
-        guard let eng = engine else { return }
+    private func beginDirectoryRequest(_ send: (RemoteClient, UInt32) -> Void) {
+        guard let c = client() else { return }
+        nextReqId &+= 1
+        let id = nextReqId
+        pendingDir = id
         busyDir = true
         dirMessage = ""
-        eng.requestDirList(reqId: nextReqId, path: path)
-        nextReqId = nextReqId &+ 1
+        send(c, id)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in
+            guard let self = self, self.pendingDir == id else { return }
+            self.pendingDir = nil
+            self.busyDir = false
+            self.dirMessage = "目录响应超时，请刷新"
+        }
     }
 
-    func goUp() {
-        guard !dirPath.isEmpty else { return }
-        let parts = dirPath.split(separator: "\\").map(String.init)
-        let parent = parts.count > 1 ? parts.dropLast().joined(separator: "\\") : ""
-        requestDir(parent)
+    func requestDir(_ path: String = "") {
+        beginDirectoryRequest { $0.requestDirList(reqId: $1, path: path) }
     }
+
+    private func parent(_ path: String) -> String {
+        let parts = path.split(separator: "\\").map(String.init)
+        return parts.count > 1 ? parts.dropLast().joined(separator: "\\") : ""
+    }
+
+    func goUp() { if !dirPath.isEmpty { requestDir(parent(dirPath)) } }
 
     func mkdir(_ name: String) {
-        guard !name.isEmpty, let eng = engine else { return }
-        eng.sendDirOp(reqId: nextReqId, op: Msg.dirOpMkdir, path: dirPath, newName: name)
-        nextReqId = nextReqId &+ 1
+        guard !name.isEmpty, !dirPath.isEmpty else { return }
+        beginDirectoryRequest { $0.sendDirOp(reqId: $1, op: Msg.dirOpMkdir, path: dirPath, newName: name) }
     }
 
     func rename(_ entry: RemoteEntry, to newName: String) {
-        guard !newName.isEmpty, let eng = engine else { return }
-        eng.sendDirOp(reqId: nextReqId, op: Msg.dirOpRename, path: entry.path, newName: newName)
-        nextReqId = nextReqId &+ 1
+        guard !newName.isEmpty, entry.name != "..", entries.contains(where: { $0.path == entry.path }) else { return }
+        beginDirectoryRequest { $0.sendDirOp(reqId: $1, op: Msg.dirOpRename, path: entry.path, newName: newName) }
     }
 
     func delete(_ entry: RemoteEntry) {
-        guard let eng = engine else { return }
-        eng.sendDirOp(reqId: nextReqId, op: Msg.dirOpDelete, path: entry.path)
-        nextReqId = nextReqId &+ 1
+        guard entry.name != "..", entries.contains(where: { $0.path == entry.path }) else { return }
+        beginDirectoryRequest { $0.sendDirOp(reqId: $1, op: Msg.dirOpDelete, path: entry.path) }
     }
 
-    private func handleDirList(ok: Bool, msg: String, path: String, list: [Msg.RemoteDirEntry]) {
-        DispatchQueue.main.async {
-            self.busyDir = false
-            self.dirPath = path
-            self.dirMessage = ok ? (list.isEmpty ? "此目录为空" : "") : (msg.isEmpty ? "目录读取失败" : msg)
-            var out: [RemoteEntry] = []
-            if !path.isEmpty {
-                let parts = path.split(separator: "\\").map(String.init)
-                let parent = parts.count > 1 ? parts.dropLast().joined(separator: "\\") : ""
-                out.append(RemoteEntry(name: "..", path: parent, isDir: true, size: 0, mtime: 0))
-            }
-            for e in list {
-                let full = path.isEmpty ? e.name : (path.hasSuffix("\\") ? path + e.name : path + "\\" + e.name)
-                out.append(RemoteEntry(name: e.name, path: full, isDir: e.isDir, size: e.size, mtime: e.mtime))
-            }
-            out.sort { a, b in
-                if a.name == ".." { return b.name != ".." }
-                if b.name == ".." { return false }
-                if a.isDir != b.isDir { return a.isDir }
-                return a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending
-            }
-            self.entries = out
+    private static func validName(_ name: String) -> Bool {
+        !name.isEmpty && name != "." && name != ".." && !name.contains("/") && !name.contains("\\") &&
+            !name.contains(":") && !name.contains("\0") && name.utf8.count <= 255
+    }
+
+    private func handleDirList(reqId: UInt32, ok: Bool, msg: String, path: String, list: [Msg.RemoteDirEntry]) {
+        guard reqId == pendingDir else { return }
+        pendingDir = nil
+        busyDir = false
+        dirMessage = msg.isEmpty ? (ok ? (list.isEmpty ? "此目录为空" : "") : "目录读取失败") : msg
+        if !ok && path.isEmpty { return }
+        dirPath = path
+        var out: [RemoteEntry] = []
+        if !path.isEmpty { out.append(RemoteEntry(name: "..", path: parent(path), isDir: true, size: 0, mtime: 0)) }
+        for e in list where Self.validName(e.name) {
+            let full = path.isEmpty ? e.name : (path.hasSuffix("\\") ? path + e.name : path + "\\" + e.name)
+            out.append(RemoteEntry(name: e.name, path: full, isDir: e.isDir, size: e.size, mtime: e.mtime))
         }
+        out.sort { a, b in
+            if a.name == ".." { return b.name != ".." }
+            if b.name == ".." { return false }
+            if a.isDir != b.isDir { return a.isDir }
+            return a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending
+        }
+        entries = out
     }
 
-    // MARK: - 下载（被控端 -> 本机）
+    private func partialURL(for entry: RemoteEntry) -> URL {
+        let stamp = entry.mtime > 0 ? String(entry.mtime) : UUID().uuidString
+        let key = "\(peer)\0\(entry.path)\0\(entry.size)\0\(stamp)"
+        let tag = SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined()
+        return Self.tempDirectory.appendingPathComponent("recv-" + tag + ".gvrcpart")
+    }
 
     func download(_ entry: RemoteEntry) {
-        guard !entry.isDir, let eng = engine else { return }
-        // 0.8.17：下载 id 用 [0x40000000, 0x7FFFFFFF]，与上传方向互斥
-        let id = 0x40000000 | UInt32.random(in: 1...0x3FFFFFFF)
-        let safeName = entry.name.isEmpty ? "file.bin" : entry.name
-        let dir = FileTransferManager.receiveDirectory
-        let part = dir.appendingPathComponent(safeName + ".gvrcpart")
-        let final = dir.appendingPathComponent(safeName)
-        var offset: UInt64 = 0
-        if FileManager.default.fileExists(atPath: part.path),
-           let attr = try? FileManager.default.attributesOfItem(atPath: part.path),
-           let n = attr[.size] as? NSNumber {
-            offset = n.uint64Value
+        guard !entry.isDir, let c = client() else { return }
+        guard Self.validName(entry.name), entry.size <= 8 * 1024 * 1024 * 1024 else {
+            dirMessage = "文件名无效或文件超过 8 GB"; return
         }
-        withState {
-            self.downloadIds.insert(id)
-            self.targetNames[id] = safeName
-            self.targetPaths[id] = entry.path
-            self.partUrls[id] = part
+        let part = partialURL(for: entry)
+        guard let j = register(c, name: entry.name, size: entry.size, part: part) else {
+            dirMessage = "该文件正在接收中"; return
         }
-        addRecord(TransferRecord(id: id, name: safeName, size: 0, got: offset,
-                                 dir: .receive, state: .waiting, message: "请求被控端文件…",
-                                 remotePath: entry.path, localPath: final.path))
-        eng.requestDownload(id: id, fromOffset: offset, path: entry.path)
+        addRecord(TransferRecord(id: j.id, name: entry.name, size: entry.size, dir: .receive,
+                                 message: "请求被控端文件…", remotePath: entry.path))
+        ioQueue.async {
+            guard j.synced({ j.active }) else { return }
+            let fm = FileManager.default
+            if let attr = try? fm.attributesOfItem(atPath: part.path) {
+                guard attr[.type] as? FileAttributeType == .typeRegular else {
+                    self.fail(j, "临时文件异常", cancel: false); return
+                }
+                let offset = (attr[.size] as? NSNumber)?.uint64Value ?? 0
+                if offset > j.size { try? fm.removeItem(at: part) }
+                else { j.received = offset }
+            }
+            self.update(j) { [offset = j.received] in $0.got = offset }
+            guard j.synced({ j.active }) else { return }
+            c.requestDownload(id: j.id, fromOffset: j.received, path: entry.path)
+            self.watch(j)
+        }
     }
 
-    private func handleAccept(id: UInt32, value: UInt64) {
-        // 0.8.17：id 高位标志 + downloadIds 双重判定方向，杜绝上传/下载确认串台
-        if (id & 0x40000000) != 0 || withState({ self.downloadIds.contains(id) }) {
-            // 下载方向：FileAccept 的 value 是「文件总大小」；打开句柄入 ioQueue，和后续 chunk 严格保序
-            withState { self.targetSizes[id] = value }
-            let part = withState { () -> URL in
-                let p = self.partUrls[id] ?? FileTransferManager.receiveDirectory
-                    .appendingPathComponent((self.targetNames[id] ?? "file.bin") + ".gvrcpart")
-                self.partUrls[id] = p
-                return p
-            }
-            ioQueue.async {
+    private func handleAccept(_ id: UInt32, _ value: UInt64) {
+        guard let j = job(id) else { return }
+        let first = j.synced { () -> Bool in
+            guard j.active && j.accepted == nil else { return false }
+            j.accepted = value
+            j.lastProgress = SessionEngine.nowMs()
+            j.condition.broadcast()
+            return true
+        }
+        guard first, let part = j.part else { return }
+        guard value == j.size else { fail(j, "电脑上的文件大小已变，请刷新后重试", discard: true); return }
+        ioQueue.async {
+            guard j.synced({ j.active }) else { return }
+            do {
                 if !FileManager.default.fileExists(atPath: part.path) {
-                    FileManager.default.createFile(atPath: part.path, contents: nil)
+                    try Data().write(to: part, options: .withoutOverwriting)
                 }
-                if let fh = try? FileHandle(forWritingTo: part) {
-                    fh.seekToEndOfFile()
-                    self.withState { self.handles[id] = fh }
-                    self.update(id) { $0.size = value; $0.state = .running; $0.message = "正在接收…" }
-                } else {
-                    self.engine?.sendFileCancel(id: id)
-                    self.update(id) { $0.state = .failed; $0.message = "本机创建文件失败" }
-                }
-            }
-        } else {
-            // 上传方向：广播唤醒等待中的 sendOne，避免单播唤醒错 id 后其余等待者白等超时
-            cond.lock()
-            accepts[id] = value
-            cond.broadcast()
-            cond.unlock()
+                let fh = try FileHandle(forWritingTo: part)
+                j.file = fh
+                guard try fh.seekToEnd() == j.received else { self.fail(j, "本地断点已变更", discard: true); return }
+                if j.synced({ j.paused }) { j.client.sendFilePause(id: id, paused: true) }
+                self.update(j) { $0.state = .running; $0.message = "正在接收…" }
+            } catch { self.fail(j, "无法创建接收文件，请检查存储空间") }
         }
     }
 
-    private func handleChunk(id: UInt32, seq: UInt32, data: [UInt8]) {
-        // 单队列异步写，不阻塞控制循环；与 handleAccept/handleFinish/cancel 严格 FIFO
+    private func handleChunk(_ id: UInt32, _ seq: UInt32, _ data: [UInt8]) {
+        guard let j = job(id), j.part != nil else { return }
+        guard !data.isEmpty, data.count <= Msg.fileChunkMax else { fail(j, "分片长度错误", discard: true); return }
+        guard writeSlots.wait(timeout: .now() + 2) == .success else {
+            fail(j, "存储写入过慢，已保留断点"); return
+        }
         ioQueue.async {
-            guard let fh = self.withState({ self.handles[id] }) else { return }
-            do {
-                try fh.write(contentsOf: Data(data))
-            } catch {
-                // 0.8.17：写盘失败显式取消并回报，不再静默丢分片后误判「大小不一致」
-                _ = self.withState { self.handles.removeValue(forKey: id) }
-                try? fh.close()
-                self.engine?.sendFileCancel(id: id)
-                self.update(id) { $0.state = .failed; $0.message = "写盘失败：\(error.localizedDescription)" }
-                return
+            defer { self.writeSlots.signal() }
+            guard j.synced({ j.active }) else { return }
+            guard let file = j.file, seq == j.seq, j.received + UInt64(data.count) <= j.size else {
+                self.fail(j, "数据分片异常，请重新下载", discard: true); return
             }
-            let got = (try? fh.offset()) ?? 0
-            let total = self.withState({ self.targetSizes[id] ?? 0 })
+            do { try file.write(contentsOf: Data(data)) }
+            catch { self.fail(j, "写入失败，请检查存储空间", discard: true); return }
+            j.received += UInt64(data.count)
+            j.seq &+= 1
             let now = SessionEngine.nowMs()
-            let prev = self.withState { self.lastUiAt[id] ?? 0 }
-            if now &- prev >= 120 {
-                self.withState { self.lastUiAt[id] = now }
-                self.update(id) {
-                    $0.got = UInt64(got)
-                    if total > 0 { $0.message = "正在接收… \(min(100, Int(Double(got) * 100 / Double(total))))%" }
+            j.synced { j.lastProgress = now }
+            if now &- j.lastUI >= 120 {
+                j.lastUI = now
+                self.update(j) { [got = j.received] in
+                    $0.got = got
+                    $0.message = "正在接收… \(got * 100 / max(1, j.size))%"
                 }
             }
         }
     }
 
-    /// 0.8.17：下载收尾后清理按 id 累积的字典条目，避免长会话内存持续增长。
-    private func cleanupDownload(_ id: UInt32) {
-        withState {
-            self.partUrls.removeValue(forKey: id)
-            self.targetNames.removeValue(forKey: id)
-            self.targetPaths.removeValue(forKey: id)
-            self.targetSizes.removeValue(forKey: id)
-            self.lastUiAt.removeValue(forKey: id)
-            self.downloadIds.remove(id)
-        }
-        lock.lock(); cancelled.remove(id); paused.remove(id); lock.unlock()
-    }
-
-    private func handleFinish(id: UInt32) {
-        ioQueue.async {
-            defer { self.cleanupDownload(id) }
-            let fh = self.withState { self.handles.removeValue(forKey: id) }
-            try? fh?.close()
-            guard let part = self.withState({ self.partUrls[id] }),
-                  let name = self.withState({ self.targetNames[id] }) else { return }
-            let final = part.deletingLastPathComponent().appendingPathComponent(name)
-            let got = (try? FileManager.default.attributesOfItem(atPath: part.path)[.size] as? NSNumber)?.uint64Value ?? 0
-            let total = self.withState({ self.targetSizes[id] ?? got })
-            if got != total {
-                try? FileManager.default.removeItem(at: part)
-                self.engine?.sendFileDone(id: id, ok: false, message: "大小不一致（收到 \(got)，应为 \(total)）")
-                self.update(id) { $0.state = .failed; $0.message = "大小不一致（\(got)/\(total)）" }
-                return
-            }
-            if FileManager.default.fileExists(atPath: final.path) {
-                try? FileManager.default.removeItem(at: final)
-            }
+    private func publish(_ part: URL, name: String) throws -> URL {
+        let base = Self.receiveDirectory
+        let stem = (name as NSString).deletingPathExtension
+        let ext = (name as NSString).pathExtension
+        let suffix = ext.isEmpty ? "" : "." + ext
+        for i in 0...9999 {
+            let candidate = i == 0 ? name : "\(stem) (\(i))\(suffix)"
+            let dest = base.appendingPathComponent(candidate)
+            if FileManager.default.fileExists(atPath: dest.path) { continue }
             do {
-                try FileManager.default.moveItem(at: part, to: final)
-                self.engine?.sendFileDone(id: id, ok: true, message: final.path)
-                self.update(id) { $0.state = .done; $0.got = got; $0.localPath = final.path; $0.message = "已保存到「GVRC 接收」" }
+                try FileManager.default.moveItem(at: part, to: dest)
+                return dest
+            } catch let error as CocoaError where error.code == .fileWriteFileExists { continue }
+        }
+        throw CocoaError(.fileWriteFileExists)
+    }
+
+    private func handleFinish(_ id: UInt32) {
+        guard let j = job(id), let part = j.part else { return }
+        ioQueue.async {
+            guard self.take(j) else { return }
+            let fh = j.file
+            j.file = nil
+            do {
+                try fh?.close()
+                guard fh != nil, j.received == j.size,
+                      let len = try FileManager.default.attributesOfItem(atPath: part.path)[.size] as? NSNumber,
+                      len.uint64Value == j.size else {
+                    try? FileManager.default.removeItem(at: part)
+                    j.client.sendFileDone(id: id, ok: false, message: "文件长度不符")
+                    self.update(j) { $0.state = .failed; $0.message = "文件不完整，请重新下载" }
+                    return
+                }
+                let dest = try self.publish(part, name: j.name)
+                j.client.sendFileDone(id: id, ok: true, message: dest.lastPathComponent)
+                self.update(j) {
+                    $0.state = .done; $0.got = j.size; $0.localPath = dest.path
+                    $0.message = "已保存为 \(dest.lastPathComponent)"
+                }
             } catch {
-                self.engine?.sendFileDone(id: id, ok: false, message: "落盘失败：\(error.localizedDescription)")
-                self.update(id) { $0.state = .failed; $0.message = "落盘失败：\(error.localizedDescription)" }
+                j.client.sendFileDone(id: id, ok: false, message: "本地保存失败")
+                self.update(j) { $0.state = .failed; $0.message = "保存失败，原有文件未变更" }
             }
         }
     }
 
-    // MARK: - 传输控制
-
-    func pause(_ id: UInt32) {
-        guard let r = snapshotRecords().first(where: { $0.id == id }) else { return }
-        lock.lock()
-        if r.dir == .send { paused.insert(id) }
-        lock.unlock()
-        if r.dir == .receive { engine?.sendFilePause(id: id, paused: true) }
-        update(id) { $0.state = .paused; $0.message = "已暂停" }
+    private func setPaused(_ id: UInt32, _ paused: Bool) {
+        guard let j = job(id) else { return }
+        let changed = j.synced { () -> Bool in
+            guard j.active && !j.finishing && j.paused != paused else { return false }
+            j.paused = paused
+            j.lastProgress = SessionEngine.nowMs()
+            j.condition.broadcast()
+            return true
+        }
+        if !changed { return }
+        if j.part != nil { j.client.sendFilePause(id: id, paused: paused) }
+        update(j) {
+            $0.state = paused ? .paused : .running
+            $0.message = paused ? "已暂停" : "继续传输…"
+        }
     }
 
-    func resume(_ id: UInt32) {
-        guard let r = snapshotRecords().first(where: { $0.id == id }) else { return }
-        lock.lock(); paused.remove(id); lock.unlock()
-        if r.dir == .receive { engine?.sendFilePause(id: id, paused: false) }
-        update(id) { $0.state = .running; $0.message = "继续传输…" }
-    }
-
+    func pause(_ id: UInt32) { setPaused(id, true) }
+    func resume(_ id: UInt32) { setPaused(id, false) }
     func cancel(_ id: UInt32) {
-        guard snapshotRecords().contains(where: { $0.id == id }) else { return }
-        lock.lock(); cancelled.insert(id); paused.remove(id); lock.unlock()
-        engine?.sendFileCancel(id: id)
-        cond.lock(); cond.broadcast(); cond.unlock()
-        ioQueue.async {
-            if let fh = self.withState({ self.handles.removeValue(forKey: id) }) { try? fh.close() }
-            if let part = self.withState({ self.partUrls[id] }) { try? FileManager.default.removeItem(at: part) }
-        }
-        update(id) { $0.state = .cancelled; $0.message = "已取消" }
+        if let j = job(id) { fail(j, "已取消", discard: true, state: .cancelled) }
     }
 
-    /// 0.8.18：会话重连/断开时清理旧会话的在途传输。
-    /// Host 断开会关闭并清空 session.Files（保留非空 .gvrcpart 断点），旧 id 永不会再收到确认；
-    /// 不清理会让上传等待满 25s 超时、下载卡在「正在接收…」且残留 FileHandle。
-    func resetForReconnect() {
-        let stale = snapshotRecords().filter {
-            $0.state == .waiting || $0.state == .running || $0.state == .paused
+    func resetForReconnect(viewOnly: Bool = false) {
+        registry.lock()
+        let stale = Array(jobs.values)
+        registry.unlock()
+        for j in stale {
+            fail(j, viewOnly ? "已切换为仅观看" : "连接已断开，请重新发起传输", cancel: viewOnly)
         }
-        let staleIds = Set(stale.map { $0.id })
-        lock.lock()
-        cancelled.formUnion(staleIds)
-        paused.subtract(staleIds)
-        lock.unlock()
-        cond.lock()
-        for id in staleIds { accepts.removeValue(forKey: id) }
-        cond.broadcast()
-        cond.unlock()
-        // 保留下载 .gvrcpart 残片，便于重发同一文件时从断点续传；只关句柄与字典
-        ioQueue.async {
-            self.withState {
-                self.handles.values.forEach { try? $0.close() }
-                self.handles.removeAll()
-                self.partUrls.removeAll()
-                self.targetNames.removeAll()
-                self.targetPaths.removeAll()
-                self.targetSizes.removeAll()
-                self.lastUiAt.removeAll()
-                self.downloadIds.removeAll()
-            }
-        }
-        for id in staleIds {
-            update(id) { $0.state = .failed; $0.message = "会话已重连，此传输已终止，请重新发送/下载（断点已保留）" }
-        }
+        pendingDir = nil
+        busyDir = false
+        entries = []
+        dirPath = ""
+        dirMessage = ""
     }
 
-    /// 会话结束时的清理：关掉所有未完成的文件句柄，唤醒上传等待并标记取消。
     func close() {
-        ioQueue.async {
-            self.withState {
-                self.handles.values.forEach { try? $0.close() }
-                self.handles.removeAll()
-                self.lastUiAt.removeAll()
-            }
-        }
-        let active = snapshotRecords().filter { $0.state == .running || $0.state == .waiting }.map { $0.id }
-        lock.lock(); cancelled.formUnion(active); lock.unlock()
-        cond.lock(); cond.broadcast(); cond.unlock()
+        guard !closed else { return }
+        closed = true
+        resetForReconnect()
+        engine = nil
     }
 }

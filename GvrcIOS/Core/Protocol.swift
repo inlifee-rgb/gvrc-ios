@@ -387,7 +387,7 @@ enum Msg {
 
     /// 文件分片：body = [u32 id][u32 seq][raw bytes]（不带长度，剩余字节即分片数据）
     static func fileChunk(id: UInt32, seq: UInt32, data: [UInt8]) -> [UInt8] {
-        var w = BodyWriter(capacity: 8 + data.count)
+        let w = BodyWriter(capacity: 8 + data.count)
         w.u32(id)
         w.u32(seq)
         w.raw(data)

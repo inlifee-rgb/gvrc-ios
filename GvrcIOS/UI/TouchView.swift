@@ -20,9 +20,11 @@ final class RemoteTouchUIView: UIView {
     }
 
     private let engine: SessionEngine
-    var viewOnly = false
+    var viewOnly = false {
+        willSet { if newValue != viewOnly { resetGesture() } }
+    }
     var virtualMouse = false {
-        didSet { if oldValue && !virtualMouse { onDot?(nil) } }
+        willSet { if newValue != virtualMouse { resetGesture() } }
     }
     var smartMouse = true
     /// 0.8.4：键盘/输入面板打开时为 true —— 单指滑动改为拖动整块远端画面（轻点仍是点击）。
@@ -59,7 +61,6 @@ final class RemoteTouchUIView: UIView {
     private var curNy: Float = 0.5
     private var vmMoved: CGFloat = 0
     private var movedSinceDown = false
-    private var twoFingerTap = false
     /// 0.8.8：同步记录相机/画面的单指平移增量，双指落下瞬间回滚，避免「先摸到一根手指→先拖一下→再变捏合」造成跳动。
     private var panAccum: CGSize = .zero
     // 双指手势（捏合缩放 / 平移滚轮）
@@ -191,16 +192,17 @@ final class RemoteTouchUIView: UIView {
         panSamples.removeAll()
         let active = activeTouches(event, touches)
         if active.count > 2 {
-            if twoMode == .pinch { onZoomEnded?() }
-            cancelLongPress()
+            resetGesture()
             twoMode = .done
             return
         }
         if active.count == 2 {
+            if twoMode == .pinch { onZoomEnded?() }
+            if twoMode == .done { return }
             beginTwo(active)
             return
         }
-        if virtualMouse {
+        if virtualMouse && !viewOnly {
             onVirtualBegan(touches, all: Array(event?.allTouches ?? touches))
             return
         }
@@ -251,13 +253,13 @@ final class RemoteTouchUIView: UIView {
                 if pdx != 0 || pdy != 0 { onPan?(CGPoint(x: pdx, y: pdy)) }
                 if prevDist > 1 && dist > 1 { onZoomDelta?(dist / prevDist, m) }
                 prevDist = dist
-            } else if twoMode == .scroll {
+            } else if twoMode == .scroll && (virtualMouse || viewport.contains(startMid)) {
                 scroll(m)
             }
             prevMid = m
             return
         }
-        if virtualMouse {
+        if virtualMouse && !viewOnly {
             onVirtualMoved(touches, all: active)
             return
         }
@@ -346,7 +348,7 @@ final class RemoteTouchUIView: UIView {
             if !virtualMouse && activeTouches(event, touches).isEmpty { onDot?(nil) }
             return
         }
-        if virtualMouse {
+        if virtualMouse && !viewOnly {
             onVirtualEnded(touches, with: event)
             return
         }
@@ -380,6 +382,10 @@ final class RemoteTouchUIView: UIView {
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+        resetGesture()
+    }
+
+    private func resetGesture() {
         cancelLongPress()
         if twoMode == .pinch { onZoomEnded?() }
         if mode == .drag {
@@ -387,7 +393,8 @@ final class RemoteTouchUIView: UIView {
         }
         mode = .none
         twoMode = .none
-        if !virtualMouse { onDot?(nil) }
+        panSamples.removeAll()
+        onDot?(nil)
     }
 
     // MARK: - 惯性速度估算
@@ -430,7 +437,6 @@ final class RemoteTouchUIView: UIView {
         lastPoint = p
         downAt = Date().timeIntervalSince1970
         movedSinceDown = false
-        twoFingerTap = false
         vmMoved = 0
         mode = .pending
         onDot?(viewport.screenPoint(nx: curNx, ny: curNy))
@@ -463,17 +469,10 @@ final class RemoteTouchUIView: UIView {
             return
         }
         let now = Date().timeIntervalSince1970
-        if twoFingerTap {
-            // 双指轻点 = 右键；双指滑动过则不触发
-            if !movedSinceDown {
-                engine.sendMouse(curNx, curNy, buttons: 2)
-                engine.sendMouse(curNx, curNy, buttons: 0)
-            }
-        } else if mode == .pending && !movedSinceDown && now - downAt < 0.4 {
+        if !viewOnly && mode == .pending && !movedSinceDown && now - downAt < 0.4 {
             engine.sendMouse(curNx, curNy, buttons: 1)
             engine.sendMouse(curNx, curNy, buttons: 0)
         }
-        twoFingerTap = false
         movedSinceDown = false
         vmMoved = 0
         mode = .none

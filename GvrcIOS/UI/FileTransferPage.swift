@@ -20,6 +20,7 @@ struct FileTransferPage: View {
     @State private var showDirDialog = false
     @State private var dirAction: DirAction = .mkdir
     @State private var renameTarget: RemoteEntry? = nil
+    @State private var deleteTarget: RemoteEntry?
     @State private var shareUrl: URL? = nil
 
     enum DirAction { case mkdir, rename }
@@ -62,14 +63,16 @@ struct FileTransferPage: View {
             HStack(spacing: 8) {
                 EntryButton(title: "发送照片&视频", icon: "photo.on.rectangle.angled", tint: Glass.accent) {
                     // 0.8.21：直接从顶层控制器 present 系统选择器，不再塞进 SwiftUI .sheet（避免 host proxy 释放闪退）
+                    let peer = manager.peer
                     SystemPickerHost.present(kind: .photos, onPick: { items in
-                        manager.upload(sources: items)
+                        manager.upload(sources: items, selectedPeer: peer)
                         tab = 0
                     }, onCancel: {})
                 }
                 EntryButton(title: "发送文件", icon: "doc.fill", tint: Glass.green) {
+                    let peer = manager.peer
                     SystemPickerHost.present(kind: .files, onPick: { items in
-                        manager.upload(sources: items)
+                        manager.upload(sources: items, selectedPeer: peer)
                         tab = 0
                     }, onCancel: {})
                 }
@@ -139,6 +142,14 @@ struct FileTransferPage: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
+        }
+        .alert("从电脑永久删除？", isPresented: Binding(
+            get: { deleteTarget != nil }, set: { if !$0 { deleteTarget = nil } }
+        ), presenting: deleteTarget) { item in
+            Button("取消", role: .cancel) {}
+            Button("永久删除", role: .destructive) { manager.delete(item) }
+        } message: { item in
+            Text(item.isDir ? "将删除「\(item.name)」及其中所有内容，无法撤销。" : "将删除「\(item.name)」，无法撤销。")
         }
         .alert("目录操作", isPresented: $showDirDialog) {
             TextField(dirAction == .mkdir ? "新文件夹名" : "新名称", text: $dirInput)
@@ -299,7 +310,7 @@ struct FileTransferPage: View {
                                 if e.name != ".." {
                                     Menu {
                                         Button("重命名") { dirAction = .rename; renameTarget = e; dirInput = e.name; showDirDialog = true }
-                                        Button("删除", role: .destructive) { manager.delete(e) }
+                                        Button("删除", role: .destructive) { deleteTarget = e }
                                     } label: {
                                         Image(systemName: "ellipsis.circle").font(.system(size: 15)).foregroundColor(Glass.muted)
                                             .frame(width: 28, height: 28)

@@ -72,7 +72,19 @@ final class SessionEngine: ObservableObject {
     private var canRecover = false
     private var backgrounded = false
     private var recovery: DispatchWorkItem?
-    var viewOnly = false
+    private var heldMouse: (Float, Float)?
+    private var heldKeys: [UInt32: (UInt16, UInt16, UInt8)] = [:]
+    var viewOnly = false {
+        didSet { if viewOnly && !oldValue { releaseInputs() } }
+    }
+
+    // 只释放本会话还按住的键。换连接时丢弃本地状态，不能把松键事件发给下一台电脑。
+    func releaseInputs() {
+        if let (x, y) = heldMouse { client?.sendMouse(nx: x, ny: y, buttons: 0) }
+        for (vk, scan, flags) in heldKeys.values { client?.sendKey(vk: vk, scan: scan, flags: flags) }
+        heldMouse = nil
+        heldKeys.removeAll()
+    }
 
     private func isCurrent(_ gen: Int) -> Bool {
         lock.lock()
@@ -81,6 +93,8 @@ final class SessionEngine: ObservableObject {
     }
 
     private func invalidateConnection() {
+        heldMouse = nil
+        heldKeys.removeAll()
         lock.lock()
         connGen += 1
         decodeEpoch += 1
@@ -117,13 +131,22 @@ final class SessionEngine: ObservableObject {
     }
 
     func suspendRecovery() {
+        releaseInputs()
         backgrounded = true
         recovery?.cancel()
     }
 
     func resumeConnection() {
+        guard backgrounded, !isStopped else { return }
         backgrounded = false
         if state == .connected {
+            // 被系统挂起的时间不计为无画面的时长，给恢复后的连接完整的收帧窗口。
+            let now = SessionEngine.nowMs()
+            lock.lock()
+            lastMediaAt = now
+            if awaitingKeyframe { awaitingSince = now }
+            lastKfRequest = now
+            lock.unlock()
             client?.requestKeyframe()
         } else if canRecover && (state == .failed || recovery != nil) {
             reconnect()
@@ -244,7 +267,8 @@ final class SessionEngine: ObservableObject {
                 DispatchQueue.main.async { if let self = self, self.isCurrent(gen) { self.onClipboard?(text) } }
             },
             onFileResult: { [weak self] id, ok, msg in
-                DispatchQueue.main.async { if let self = self, self.isCurrent(gen) { self.onFileResult?(id, ok, msg) } }
+                guard let self = self, self.isCurrent(gen) else { return }
+                self.onFileResult?(id, ok, msg)
             },
             onFileAccept: { [weak self] id, val in
                 guard let self = self, self.isCurrent(gen) else { return }
@@ -297,11 +321,18 @@ final class SessionEngine: ObservableObject {
 
     func sendMouse(_ nx: Float, _ ny: Float, buttons: UInt8, wheel: Int16 = 0) {
         guard !viewOnly else { return }
+        heldMouse = buttons & 7 == 0 ? nil : (nx, ny)
         client?.sendMouse(nx: nx, ny: ny, buttons: buttons, wheel: wheel)
     }
 
     func sendKey(_ vk: UInt16, _ scan: UInt16, _ flags: UInt8) {
         guard !viewOnly else { return }
+        let key = UInt32(vk) << 16 | UInt32(scan)
+        if flags & Msg.keyDown != 0 {
+            heldKeys[key] = (vk, scan, flags & ~Msg.keyDown)
+        } else {
+            heldKeys.removeValue(forKey: key)
+        }
         client?.sendKey(vk: vk, scan: scan, flags: flags)
     }
 
@@ -311,6 +342,8 @@ final class SessionEngine: ObservableObject {
 
     /// 会话中切换画质。
     func setVideo(fps: Int, kbps: Int) {
+        cfg.fps = fps
+        cfg.kbps = kbps
         client?.sendVideo(fps: fps, kbps: kbps)
     }
 
@@ -363,34 +396,23 @@ final class SessionEngine: ObservableObject {
 
     /// 切换被控端采集显示器。
     func setDisplay(index: Int) {
+        guard !viewOnly else { return }
+        releaseInputs()
         client?.setDisplay(index: index)
     }
 
 
     // MARK: - 0.8.14：双向文件传输 / 目录 / 声音通道转发
 
-    func sendFileOffer(id: UInt32, size: UInt64, name: String, dir: String = "", policy: UInt8 = Msg.filePolicyRename) {
-        client?.sendFileOffer(id: id, size: size, name: name, dir: dir, policy: policy)
+    // 任务保留发起时的连接。后台上传线程不能动态拿到另一台电脑的 client。
+    func transferClient() -> RemoteClient? {
+        guard !viewOnly, state == .connected, let client = client, client.snapshot().connected else { return nil }
+        return client
     }
-    func sendFileChunk(id: UInt32, seq: UInt32, data: [UInt8]) {
-        client?.sendFileChunk(id: id, seq: seq, data: data)
-    }
-    func sendFileFinish(id: UInt32) { client?.sendFileFinish(id: id) }
-    func sendFileCancel(id: UInt32) { client?.sendFileCancel(id: id) }
-    func sendFilePause(id: UInt32, paused: Bool) { client?.sendFilePause(id: id, paused: paused) }
-    func sendFileDone(id: UInt32, ok: Bool, message: String) {
-        client?.sendFileDone(id: id, ok: ok, message: message)
-    }
-    func requestDirList(reqId: UInt32, path: String) { client?.requestDirList(reqId: reqId, path: path) }
-    func sendDirOp(reqId: UInt32, op: UInt8, path: String, newName: String = "") {
-        client?.sendDirOp(reqId: reqId, op: op, path: path, newName: newName)
-    }
-    func requestDownload(id: UInt32, fromOffset: UInt64, path: String) {
-        client?.requestDownload(id: id, fromOffset: fromOffset, path: path)
-    }
+
     func setAudio(_ enabled: Bool) { client?.setAudio(enabled) }
-    func setMic(_ enabled: Bool) { client?.setMic(enabled) }
-    func sendMicPcm(_ pcm: [UInt8]) { client?.sendMicPcm(pcm) }
+    func setMic(_ enabled: Bool) { client?.setMic(enabled && !viewOnly) }
+    func sendMicPcm(_ pcm: [UInt8]) { if !viewOnly { client?.sendMicPcm(pcm) } }
 
     private func handleAccessUnit(_ au: [UInt8], keyframe: Bool, generation: Int) {
         lock.lock()
@@ -535,6 +557,15 @@ final class SessionEngine: ObservableObject {
         stopped = true
         lock.unlock()
         invalidateConnection()
+        onSessionReset = nil
+        onClipboard = nil
+        onHostNotice = nil
+        onDisplays = nil
+        onFileResult = nil
+        onFileAccept = nil
+        onFileChunk = nil
+        onFileFinish = nil
+        onDirList = nil
         let dec = decoder
         decodeQueue.async {
             dec.release()
