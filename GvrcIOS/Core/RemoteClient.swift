@@ -520,8 +520,8 @@ final class RemoteClient {
         writeFrameSync(Data(Wire.frameBytes(type: MsgType.fileChunk.rawValue, body: Msg.fileChunk(id: id, seq: seq, data: data))))
     }
 
-    func sendFileFinish(id: UInt32) -> Bool {
-        writeFrameSync(Data(Wire.frameBytes(type: MsgType.fileFinish.rawValue, body: Msg.fileFinish(id: id))))
+    func sendFileFinish(id: UInt32, prefix: [UInt8]) -> Bool {
+        writeFrameSync(Data(Wire.frameBytes(type: MsgType.fileFinish.rawValue, body: Msg.fileFinish(id: id, prefix: prefix))))
     }
 
     func sendFileCancel(id: UInt32) {
@@ -544,8 +544,8 @@ final class RemoteClient {
         sendFrame(type: MsgType.dirOp.rawValue, body: Msg.dirOp(reqId: reqId, op: op, path: path, newName: newName))
     }
 
-    func requestDownload(id: UInt32, fromOffset: UInt64, path: String) {
-        sendFrame(type: MsgType.downloadReq.rawValue, body: Msg.downloadReq(id: id, fromOffset: fromOffset, path: path))
+    func requestDownload(id: UInt32, fromOffset: UInt64, path: String, prefix: [UInt8]) {
+        sendFrame(type: MsgType.downloadReq.rawValue, body: Msg.downloadReq(id: id, fromOffset: fromOffset, path: path, prefix: prefix))
     }
 
     /// 声音转发开关（Host 用 WASAPI loopback 推 GVA1 包）。

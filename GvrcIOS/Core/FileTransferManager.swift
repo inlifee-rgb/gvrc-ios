@@ -110,6 +110,7 @@ final class FileTransferManager: ObservableObject {
     private(set) var peer = UUID().uuidString
     private let ioQueue = DispatchQueue(label: "gvrc.fileio", qos: .utility)
     private let writeSlots = DispatchSemaphore(value: 32)
+    private let verifyQueue = DispatchQueue(label: "gvrc.verify", qos: .utility)
     private let uploadQueue: OperationQueue = {
         let q = OperationQueue()
         q.name = "gvrc.upload"
@@ -250,6 +251,22 @@ final class FileTransferManager: ObservableObject {
         }
     }
 
+    private func readPrefix(_ j: Job, _ file: FileHandle, _ offset: UInt64) throws -> [UInt8] {
+        if offset == 0 { return [] }
+        update(j) { $0.message = "正在校验断点…" }
+        var hash = SHA256()
+        var left = offset
+        while left > 0 {
+            let want = Int(min(UInt64(Msg.fileChunkMax), left))
+            guard j.ready(), let part = try file.read(upToCount: want), !part.isEmpty else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            hash.update(data: part)
+            left -= UInt64(part.count)
+        }
+        return Array(hash.finalize())
+    }
+
     private func sendOne(_ j: Job, url: URL) {
         guard j.ready() else { return }
         guard j.size <= 8 * 1024 * 1024 * 1024 else { fail(j, "文件超过 8 GB 上限", cancel: false); return }
@@ -262,7 +279,7 @@ final class FileTransferManager: ObservableObject {
             }
             guard let from = j.awaitAccept() else { fail(j, "被控端未确认接收（超时）"); return }
             guard from <= j.size else { fail(j, "被控端断点无效，请重发"); return }
-            if from > 0 { try file.seek(toOffset: from) }
+            let prefix = try readPrefix(j, file, from)
             update(j) { $0.state = .running; $0.got = from; $0.message = "正在发送…" }
             var off = from
             var seq: UInt32 = 0
@@ -287,7 +304,7 @@ final class FileTransferManager: ObservableObject {
             }
             guard j.ready() else { return }
             j.synced { j.finishing = true; j.paused = false; j.lastProgress = SessionEngine.nowMs() }
-            guard j.client.sendFileFinish(id: j.id) else { fail(j, "未能发送完成确认"); return }
+            guard j.client.sendFileFinish(id: j.id, prefix: prefix) else { fail(j, "未能发送完成确认"); return }
             update(j) { $0.got = j.size; $0.message = "已发送，等待被控端保存…" }
             watch(j)
         } catch { fail(j, "无法读取所选文件，请重新选择") }
@@ -295,7 +312,10 @@ final class FileTransferManager: ObservableObject {
 
     func onFileResult(id: UInt32, ok: Bool, message: String) {
         guard let j = job(id) else { return }
-        if !ok { fail(j, message.isEmpty ? "被控端拒绝传输" : message, cancel: false); return }
+        if !ok {
+            fail(j, message.isEmpty ? "被控端拒绝传输" : message, cancel: false, discard: message.hasSuffix("断点内容已变化，请重新传输"))
+            return
+        }
         guard j.part == nil, j.synced({ j.finishing }), take(j) else { return }
         update(j) { $0.state = .done; $0.got = j.size; $0.message = message.isEmpty ? "已发送" : message }
     }
@@ -400,8 +420,19 @@ final class FileTransferManager: ObservableObject {
             }
             self.update(j) { [offset = j.received] in $0.got = offset }
             guard j.synced({ j.active }) else { return }
-            c.requestDownload(id: j.id, fromOffset: j.received, path: entry.path)
-            self.watch(j)
+            self.verifyQueue.async { [offset = j.received] in
+                do {
+                    var proof: [UInt8] = []
+                    if offset > 0 {
+                        let fh = try FileHandle(forReadingFrom: part)
+                        defer { try? fh.close() }
+                        proof = try self.readPrefix(j, fh, offset)
+                    }
+                    guard j.synced({ j.lastProgress = SessionEngine.nowMs(); return j.active }) else { return }
+                    c.requestDownload(id: j.id, fromOffset: offset, path: entry.path, prefix: proof)
+                    self.watch(j)
+                } catch { self.fail(j, "读取断点失败，请重新下载", cancel: false, discard: true) }
+            }
         }
     }
 

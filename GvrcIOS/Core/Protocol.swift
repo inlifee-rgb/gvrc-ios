@@ -373,7 +373,7 @@ enum Msg {
 
     /// FileOffer：body = [u32 id][u64 size][str name][str dir][u8 policy]
     static func fileOffer(id: UInt32, size: UInt64, name: String, dir: String = "", policy: UInt8 = filePolicyRename) -> [UInt8] {
-        BodyWriter().u32(id).u64(size).str(name).str(dir).u8(policy).toBytes()
+        BodyWriter().u32(id).u64(size).str(name).str(dir).u8(policy).raw(Array("GVF1".utf8)).toBytes()
     }
 
     /// FileAccept：上传方向 [u32 id][u64 resumeFrom]；下载方向 resumeFrom = 文件总大小
@@ -403,8 +403,8 @@ enum Msg {
     }
 
     /// 文件发送结束：body = [u32 id]
-    static func fileFinish(id: UInt32) -> [UInt8] {
-        BodyWriter().u32(id).toBytes()
+    static func fileFinish(id: UInt32, prefix: [UInt8] = []) -> [UInt8] {
+        BodyWriter().u32(id).raw(prefix).toBytes()
     }
 
     static func parseFileFinish(_ body: [UInt8]) throws -> UInt32 {
@@ -483,8 +483,8 @@ enum Msg {
         BodyWriter().u32(reqId).u8(op).str(path).str(newName).toBytes()
     }
 
-    static func downloadReq(id: UInt32, fromOffset: UInt64, path: String) -> [UInt8] {
-        BodyWriter().u32(id).u64(fromOffset).str(path).toBytes()
+    static func downloadReq(id: UInt32, fromOffset: UInt64, path: String, prefix: [UInt8] = []) -> [UInt8] {
+        BodyWriter().u32(id).u64(fromOffset).str(path).raw(prefix).toBytes()
     }
 
     // MARK: - 声音 / 麦克风通道开关
