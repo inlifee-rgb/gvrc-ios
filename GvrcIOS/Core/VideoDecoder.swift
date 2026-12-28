@@ -10,6 +10,8 @@ import UIKit
 final class VideoDecoder {
     let layer: AVSampleBufferDisplayLayer
     var onNeedKeyframe: (() -> Void)?
+    /// 0.8.51：4:4:4 真彩流解码失败时回调，由会话层切回 4:2:0 并请求关键帧。
+    var onCodecFallback: (() -> Void)?
     var onVideoSize: ((Int, Int) -> Void)?
 
     private var formatDesc: CMVideoFormatDescription?
@@ -21,6 +23,7 @@ final class VideoDecoder {
     private var lastPts: Int64 = 0
     private var released = false
     private var needsFlush = false
+    private var streamIs444 = false
 
     init() {
         layer = AVSampleBufferDisplayLayer()
@@ -44,12 +47,20 @@ final class VideoDecoder {
         // 重连后从 0 重新计数会让新帧被判「迟到」而整段丢弃；只重置帧间隔基准
         lastPts = 0
         needsFlush = false
+        streamIs444 = false
     }
 
     /// 喂入一个完整访问单元（Annex-B）。在解码线程调用。
     func feed(_ au: [UInt8]) {
         if released { return }
-        if layer.status == .failed || needsFlush {
+        if layer.status == .failed {
+            let was444 = streamIs444
+            print("GVRC VideoDecoder failed status=\(layer.status.rawValue) error=\(String(describing: layer.error)) 444=\(was444)")
+            resetDecoderState()
+            if was444 { onCodecFallback?() } else { onNeedKeyframe?() }
+            return
+        }
+        if needsFlush {
             resetDecoderState()
             onNeedKeyframe?()
         }
@@ -60,7 +71,11 @@ final class VideoDecoder {
         let parsed = VideoDecoder.parseAnnexB(au)
         if parsed.nals.isEmpty { return }
         for nal in parsed.nals {
-            if nal.type == 7 && sps == nil { sps = nal.bytes }
+            if nal.type == 7 && sps == nil {
+                sps = nal.bytes
+                // H.264 SPS：NAL 头后第 1 字节是 profile_idc，244 = High 4:4:4 Predictive
+                streamIs444 = nal.bytes.count > 3 && nal.bytes[1] == 244
+            }
             if nal.type == 8 && pps == nil { pps = nal.bytes }
         }
 
@@ -107,8 +122,10 @@ final class VideoDecoder {
         }
         layer.enqueue(sb)
         if layer.status == .failed {
-            needsFlush = true
-            onNeedKeyframe?()
+            let was444 = streamIs444
+            print("GVRC VideoDecoder enqueue failed error=\(String(describing: layer.error)) 444=\(was444)")
+            resetDecoderState()
+            if was444 { onCodecFallback?() } else { onNeedKeyframe?() }
         }
     }
 

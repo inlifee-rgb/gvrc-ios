@@ -337,6 +337,10 @@ enum Msg {
         BodyWriter().u16(UInt16(max(0, min(fps, 240)))).u32(UInt32(max(0, kbps))).toBytes()
     }
 
+    static func setCodec(_ codec: UInt8) -> [UInt8] {
+        BodyWriter().u8(codec).toBytes()
+    }
+
     static func mouse(nx: Float, ny: Float, buttons: UInt8, wheel: Int16) -> [UInt8] {
         BodyWriter().f32(nx).f32(ny).u8(buttons).i16(wheel).toBytes()
     }

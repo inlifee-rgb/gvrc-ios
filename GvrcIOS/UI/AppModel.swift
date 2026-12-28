@@ -414,7 +414,7 @@ final class AppModel: ObservableObject {
             port: port,
             mediaPort: mediaPort,
             password: code,
-            clientName: "GVRC-iOS-" + UIDevice.current.model.replacingOccurrences(of: " ", with: ""),
+            clientName: "GVRC-iOS-" + UIDevice.current.model.replacingOccurrences(of: " ", with: "") + "-v" + (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"),
             fps: preset.fps,
             kbps: preset.kbps
         )

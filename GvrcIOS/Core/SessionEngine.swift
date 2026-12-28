@@ -76,6 +76,7 @@ final class SessionEngine: ObservableObject {
         started = true
 
         decoder.onNeedKeyframe = { [weak self] in self?.awaitKeyframe() }
+        decoder.onCodecFallback = { [weak self] in self?.fallbackFrom444() }
         decoder.onVideoSize = { [weak self] w, h in
             DispatchQueue.main.async {
                 self?.videoW = w
@@ -342,6 +343,18 @@ final class SessionEngine: ObservableObject {
         let s = stopped
         lock.unlock()
         return s
+    }
+
+    /// 0.8.51：当前设备解不了 H.264 High 4:4:4 时，记住结果并让主机立刻切回 4:2:0 真兼容流。
+    private func fallbackFrom444() {
+        RemoteClient.h264444Allowed = false
+        print("GVRC 4:4:4 解码失败，自动切回 H.264 4:2:0")
+        lock.lock()
+        awaitingKeyframe = true
+        awaitingSince = SessionEngine.nowMs()
+        lock.unlock()
+        client?.sendCodec(0)
+        client?.requestKeyframe()
     }
 
     /// 进入（或保持）等关键帧状态；不立即请求关键帧，由看门狗统一节流请求。

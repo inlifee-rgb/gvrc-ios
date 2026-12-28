@@ -10,6 +10,18 @@ struct RemoteConfig {
     var fps: Int = 30
     var kbps: Int = 4000
     var setVideo: Bool = true
+    var prefer444: Bool = true
+}
+
+extension RemoteClient {
+    /// 0.8.51：iOS 上 H.264 High 4:4:4 真彩是否可用（失败一次后持久关闭，避免每次连接黑屏重试）。
+    static var h264444Allowed: Bool {
+        get { UserDefaults.standard.object(forKey: "gvrc.h264444.disabled") as? Bool != true }
+        set {
+            if newValue { UserDefaults.standard.removeObject(forKey: "gvrc.h264444.disabled") }
+            else { UserDefaults.standard.set(true, forKey: "gvrc.h264444.disabled") }
+        }
+    }
 }
 
 /// 与 Gvrc.Host 的完整会话：TCP 控制通道 + UDP 媒体通道。
@@ -152,6 +164,11 @@ final class RemoteClient {
         statsLock.unlock()
         sessionId = inf.sessionId
 
+        if cfg.prefer444 && RemoteClient.h264444Allowed {
+            // 0.8.51：先于 SetVideo 下发，主机在 300ms 启动延迟内切到 H.264 High 4:4:4 真彩；
+            // 4:2:0 色度减半会在放大平移时让小图标/彩色文字出现鱼鳞状彩色闪烁。
+            try conn.write(Data(Wire.frameBytes(type: MsgType.setCodec.rawValue, body: Msg.setCodec(2))))
+        }
         if cfg.setVideo {
             try conn.write(Data(Wire.frameBytes(type: MsgType.setVideo.rawValue, body: Msg.setVideo(fps: cfg.fps, kbps: cfg.kbps))))
         }
@@ -422,6 +439,11 @@ final class RemoteClient {
     /// 会话中动态切换画质（主机收到 SetVideo 后重启编码器，输出新参数的关键帧）。
     func sendVideo(fps: Int, kbps: Int) {
         sendFrame(type: MsgType.setVideo.rawValue, body: Msg.setVideo(fps: fps, kbps: kbps))
+    }
+
+    /// 0.8.51：切换视频编码（0=H.264 4:2:0 2=H.264 High 4:4:4 真彩）。
+    func sendCodec(_ codec: UInt8) {
+        sendFrame(type: MsgType.setCodec.rawValue, body: Msg.setCodec(codec))
     }
 
     /// 把本机剪贴板文本发送到被控端。

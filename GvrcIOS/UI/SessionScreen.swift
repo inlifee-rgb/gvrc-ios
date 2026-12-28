@@ -817,7 +817,7 @@ struct SessionScreen: View {
 
     /// 会话内直接切换到另一台电脑：保留解码器/音频/画质等设置，只换连接目标。
     private func performSwitch(host: String, port: UInt16, mediaPort: UInt16, name: String, deviceKey: String, code: String) {
-        let clientName = "GVRC-iOS-" + UIDevice.current.model.replacingOccurrences(of: " ", with: "")
+        let clientName = "GVRC-iOS-" + UIDevice.current.model.replacingOccurrences(of: " ", with: "") + "-v" + (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?")
         let newCfg = RemoteConfig(
             host: host,
             port: port,
