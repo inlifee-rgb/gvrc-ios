@@ -2,101 +2,32 @@ name: iOS Build (unsigned IPA)
 
 on:
   push:
-    branches: [ main, master ]
-  workflow_dispatch:
+    branches: [ "test/gvrc-ios-0.8.53-20261228" ]
+    paths: [ "GvrcIOS/**", "GvrcIOS.xcodeproj/**", "project.yml" ]
+
+permissions:
+  contents: read
 
 jobs:
   build:
     runs-on: macos-15
     timeout-minutes: 20
-    permissions:
-      contents: write
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Show toolchain
-        run: |
-          sw_vers
-          xcodebuild -version
-          xcodebuild -project GvrcIOS.xcodeproj -list
-
-      - name: Archive (unsigned)
-        run: |
-          set -o pipefail
-          xcodebuild \
-            -project GvrcIOS.xcodeproj \
-            -scheme GvrcIOS \
-            -configuration Release \
-            -sdk iphoneos \
-            -destination 'generic/platform=iOS' \
-            -archivePath "$RUNNER_TEMP/GvrcIOS.xcarchive" \
-            -derivedDataPath "$RUNNER_TEMP/DerivedData" \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY="" \
-            DEVELOPMENT_TEAM="" \
-            archive
-
-      - name: Package unsigned IPA
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Archive unsigned iOS app
         run: |
           set -euo pipefail
-          APP="$RUNNER_TEMP/GvrcIOS.xcarchive/Products/Applications/GvrcIOS.app"
-          test -d "$APP"
-          rm -rf "$RUNNER_TEMP/ipa" dist
+          xcodebuild -version
+          xcodebuild -project GvrcIOS.xcodeproj -scheme GvrcIOS -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/GvrcIOS.xcarchive" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" DEVELOPMENT_TEAM="" archive
           mkdir -p "$RUNNER_TEMP/ipa/Payload" dist
-          cp -R "$APP" "$RUNNER_TEMP/ipa/Payload/"
+          cp -R "$RUNNER_TEMP/GvrcIOS.xcarchive/Products/Applications/GvrcIOS.app" "$RUNNER_TEMP/ipa/Payload/"
           cd "$RUNNER_TEMP/ipa"
           /usr/bin/ditto -c -k --sequesterRsrc --keepParent Payload "$GITHUB_WORKSPACE/dist/GvrcIOS-unsigned.ipa"
-          ls -lh "$GITHUB_WORKSPACE/dist/"
-
-      - name: Upload IPA
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
           name: GvrcIOS-ipa
           path: dist/GvrcIOS-unsigned.ipa
           if-no-files-found: error
-
-      # 公开分发未签名 IPA：优先 Release 附件；失败则推到 assets 分支（raw 可免登录下载）
-      - name: Publish public download
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -uo pipefail
-          VER=$(/usr/libexec/PlistBuddy -c "Print CFBundleShortVersionString" GvrcIOS/Info.plist | tr -d '[:space:]')
-          BUILD=$(/usr/libexec/PlistBuddy -c "Print CFBundleVersion" GvrcIOS/Info.plist | tr -d '[:space:]')
-          NOTES="版本 ${VER} (${BUILD}) · commit ${GITHUB_SHA}"
-          ok=0
-          if gh release view ci-latest >/dev/null 2>&1 || gh release create ci-latest --title "GVRC iOS 未签名 IPA（自动构建）" --notes "$NOTES"; then
-            if gh release upload ci-latest dist/GvrcIOS-unsigned.ipa --clobber; then
-              gh release edit ci-latest --notes "$NOTES" || true
-              echo "published via release"
-              ok=1
-            else
-              echo "::warning::gh release upload failed"
-            fi
-          else
-            echo "::warning::gh release create failed"
-          fi
-          if [ "$ok" = "0" ]; then
-            git config user.email "ci@users.noreply.github.com"
-            git config user.name "gvrc-ci"
-            git checkout --orphan assets-tmp
-            git rm -rf --cached . >/dev/null 2>&1 || true
-            mkdir -p gvrc-ios-dist
-            cp dist/GvrcIOS-unsigned.ipa gvrc-ios-dist/GvrcIOS-unsigned.ipa
-            printf '%s\n' "$NOTES" > gvrc-ios-dist/version.txt
-            git add -f gvrc-ios-dist
-            git commit -q -m "ci: ios ${VER} (${BUILD}) ${GITHUB_SHA}"
-            if git push -f "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" HEAD:refs/heads/assets; then
-              echo "published via assets branch"
-              ok=1
-            else
-              echo "::warning::assets branch push failed"
-            fi
-          fi
-          if [ "$ok" = "0" ]; then
-            echo "::error::both publish methods failed"
-            exit 1
-          fi
-          echo "published: $NOTES"
+          retention-days: 2
