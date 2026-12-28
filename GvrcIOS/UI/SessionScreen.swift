@@ -541,6 +541,9 @@ struct SessionScreen: View {
         }
         .onChange(of: engine.state) { newState in
             if newState != .connected {
+                showKbPanel = false
+                shortcutEditing = false
+                hideKeyboard()
                 ops.clearPasswordSession()
                 if ops.micOn || audio.micOn { ops.onMic(false) }
             }

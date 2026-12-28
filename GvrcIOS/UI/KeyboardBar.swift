@@ -65,7 +65,7 @@ final class KeyboardAccessoryBar: UIView {
 }
 
 /// 软键盘输入捕获（0.8.9）：1×1 透明 UITextField 承接系统键盘/中文候选栏 + inputAccessoryView 页签条；
-/// 内容变化按「公共前缀 + 公共后缀」求真实编辑区间，转为 GVRC 的 Unicode / 退格 / 回车按键事件。
+/// 提交后的差分以一次写入发送。换连接或关闭输入条时清空草稿。
 struct KeyboardBar: UIViewRepresentable {
     let engine: SessionEngine
     @Binding var tab: Int
@@ -116,15 +116,30 @@ struct KeyboardBar: UIViewRepresentable {
         context.coordinator.accessory?.setSelected(tab)
         if context.coordinator.autoFocus && !uiView.isFirstResponder {
             context.coordinator.autoFocus = false
-            DispatchQueue.main.async {
+            DispatchQueue.main.async { [weak coordinator = context.coordinator, weak uiView] in
+                guard let uiView = uiView, coordinator?.active == true, uiView.window != nil else { return }
                 uiView.becomeFirstResponder()
             }
         }
     }
 
+    static func dismantleUIView(_ uiView: UITextField, coordinator: Coordinator) {
+        coordinator.attached = false
+        coordinator.prev = ""
+        uiView.delegate = nil
+        uiView.removeTarget(coordinator, action: nil, for: .allEvents)
+        uiView.resignFirstResponder()
+        uiView.text = ""
+    }
+
     final class Coordinator: NSObject, UITextFieldDelegate {
         let engine: SessionEngine
+        let generation: Int
         var prev = ""
+        var attached = true
+        var active: Bool {
+            attached && generation == engine.connectionGeneration && !engine.paused && !engine.viewOnly && engine.state == .connected
+        }
         var autoFocus = true
         var setTab: ((Int) -> Void)?
         var close: (() -> Void)?
@@ -133,61 +148,57 @@ struct KeyboardBar: UIViewRepresentable {
 
         init(engine: SessionEngine) {
             self.engine = engine
+            self.generation = engine.connectionGeneration
         }
 
         /// 0.8.52：隐藏输入框文本已为空时，系统键盘 ⌫ 不触发 editingChanged，由 deleteBackward() 回调补发远端退格。
         func sendRawBackspace() {
-            Keys.backspace(engine)
+            if active { Keys.backspace(engine) }
         }
 
-        /// 0.8.52：中文/日文/韩文正在组词（markedTextRange）时按删除只取消本地候选，不往远端发退格。
-        func isComposingMarkedText(_ tf: UITextField) -> Bool {
-            guard tf.markedTextRange != nil else { return false }
-            let lang = (tf.textInputMode?.primaryLanguage ?? "").lowercased()
-            return lang.hasPrefix("zh") || lang.hasPrefix("ja") || lang.hasPrefix("ko")
+        func textField(_ textField: UITextField, shouldChangeCharactersIn range: NSRange, replacementString text: String) -> Bool {
+            guard active else { return false }
+            if text.utf16.count > 1024 || text.utf16.contains(0) {
+                engine.onHostNotice?("一次最多输入 1024 个英文或汉字，请分段输入")
+                return false
+            }
+            return true
+        }
+
+        func textFieldDidChangeSelection(_ textField: UITextField) {
+            // 部分输入法确认原样候选时只移除 marked 范围，不再触发文本变更事件。
+            DispatchQueue.main.async { [weak self, weak textField] in
+                guard let self = self, let tf = textField, tf.markedTextRange == nil else { return }
+                self.editingChanged(tf)
+            }
         }
 
         @objc func editingChanged(_ tf: UITextField) {
-            // 中文/日文/韩文输入法组词（marked text，如拼音候选未上屏）期间不发送中途拼音；
-            // 上屏/提交后 markedTextRange 清空再与 prev 做差分。英文等直接输入法即使处于 marked 状态也实时发送，
-            // 保证敲一个字电脑输入框立刻出现一个字。
+            guard active else { return }
             let now = tf.text ?? ""
             if now == prev { return }
             if tf.markedTextRange != nil {
-                let lang = (tf.textInputMode?.primaryLanguage ?? "").lowercased()
-                if lang.hasPrefix("zh") || lang.hasPrefix("ja") || lang.hasPrefix("ko") { return }
+                if now.utf16.count > 256 { return }
+                let language = (tf.textInputMode?.primaryLanguage ?? "").lowercased()
+                if language.isEmpty || ["zh", "ja", "ko"].contains(where: { language.hasPrefix($0) }) { return }
             }
-            let old = Array(prev)
-            let new = Array(now)
-            var p = 0
-            let minLen = min(old.count, new.count)
-            while p < minLen && old[p] == new[p] {
-                p += 1
-            }
-            var sfx = 0
-            while sfx < minLen - p && old[old.count - 1 - sfx] == new[new.count - 1 - sfx] {
-                sfx += 1
-            }
-            let removed = old.count - p - sfx
-            if removed > 0 {
-                for _ in 0..<removed {
-                    Keys.backspace(engine)
-                }
-            }
-            if p < new.count - sfx {
-                for ch in new[p..<(new.count - sfx)] {
-                    if ch == "\n" || ch == "\r" {
-                        Keys.enter(engine)
-                    } else {
-                        Keys.sendUnicode(engine, ch)
-                    }
-                }
+            guard engine.sendTextEdit(previous: prev, current: now, generation: generation) else {
+                tf.text = prev
+                return
             }
             prev = now
+            if tf.markedTextRange == nil && (now.utf16.count > 256 || now.contains(where: { $0.isNewline })) {
+                prev = ""
+                tf.text = ""
+            }
         }
 
         func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+            guard active, textField.markedTextRange == nil else { return false }
+            editingChanged(textField)
             Keys.enter(engine)
+            prev = ""
+            textField.text = ""
             return false
         }
     }

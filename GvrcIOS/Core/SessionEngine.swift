@@ -334,6 +334,17 @@ final class SessionEngine: ObservableObject {
         client?.sendMouse(nx: nx, ny: ny, buttons: buttons, wheel: wheel)
     }
 
+    func sendTextEdit(previous: String, current: String, generation: Int) -> Bool {
+        guard generation == connectionGeneration, !viewOnly, !paused, !backgrounded,
+              state == .connected, let active = client else { return false }
+        guard let frames = Msg.textEdit(previous: previous, current: current) else {
+            onHostNotice?("内容太长或格式不支持，请分段输入")
+            return false
+        }
+        active.sendTextEdit(frames)
+        return true
+    }
+
     func sendKey(_ vk: UInt16, _ scan: UInt16, _ flags: UInt8) {
         guard !viewOnly && !paused else { return }
         let key = UInt32(vk) << 16 | UInt32(scan)

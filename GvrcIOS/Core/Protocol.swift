@@ -370,6 +370,32 @@ enum Msg {
         BodyWriter().u16(vk).u16(scan).u8(flags).toBytes()
     }
 
+    // 一次提交只占一个待写位置。每个按键仍是独立的旧协议帧。
+    static func textEdit(previous: String, current: String) -> Data? {
+        guard previous.utf16.count <= 256, current.utf16.count <= 1280, !current.utf16.contains(0) else { return nil }
+        var old = previous[...], new = current[...]
+        while let first = old.first, new.first == first {
+            old = old.dropFirst()
+            new = new.dropFirst()
+        }
+        var bytes = Data()
+        func tap(_ vk: UInt16, _ scan: UInt16, _ flags: UInt8 = 0) {
+            for flag in [flags | keyDown, flags] {
+                bytes.append(contentsOf: Wire.frameBytes(type: MsgType.key.rawValue, body: key(vk: vk, scan: scan, flags: flag)))
+            }
+        }
+        // 远端光标一直在末尾。编辑中间时从差异处重写后半段，不会把末尾错删。
+        for _ in old { tap(8, 14) }
+        for character in new {
+            switch character {
+            case "\r", "\n", "\r\n": tap(13, 28)
+            case "\t": tap(9, 15)
+            default: for unit in String(character).utf16 { tap(0, unit, keyUnicode) }
+            }
+        }
+        return bytes
+    }
+
     static func clipboardSync(_ enabled: Bool) -> [UInt8] { [enabled ? 1 : 0] }
     static func clipboardFits(_ text: String) -> Bool {
         text.utf8.count <= Int(UInt16.max) && !text.utf8.contains(0)

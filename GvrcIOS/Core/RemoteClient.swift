@@ -481,7 +481,15 @@ final class RemoteClient {
 
     private func sendFrame(type: UInt8, body: [UInt8], buttons: UInt8? = nil, wheel: Int16 = 0) {
         if isClosed { return }
-        let data = Data(Wire.frameBytes(type: type, body: body))
+        enqueue(Data(Wire.frameBytes(type: type, body: body)), buttons: buttons, wheel: wheel)
+    }
+
+    func sendTextEdit(_ frames: Data) {
+        guard !isClosed, !frames.isEmpty else { return }
+        enqueue(frames)
+    }
+
+    private func enqueue(_ data: Data, buttons: UInt8? = nil, wheel: Int16 = 0) {
         switch pending.reserve(data, buttons: buttons, wheel: wheel) {
         case .merged:
             return
