@@ -5,7 +5,7 @@ import UIKit
 // 会话内键盘面板（对照 UU 远程 4.52 手机端，iOS 版）：
 //   三 Tab：输入法 / 快捷键 / 电脑键盘
 //   - 输入法：唤起系统输入法，复用 KeyboardBar（Unicode 差分输入）
-//   - 快捷键：Alt+A 截屏 / Ctrl+X C V A Z / Enter 大小写锁定 / Win / Win+D / Win+Tab / Win+L + 编辑
+//   - 快捷键：Alt+A 截屏 / Ctrl+X C V A Z / Caps 大小写锁定 / Win / Win+D / Win+Tab / Win+L + 编辑
 //   - 电脑键盘：两页（符号数字 QWERTY / Esc F1-F12 方向键），组合键模式 + Ctrl/Shift/Alt/Win
 // =====================================================================
 
@@ -81,7 +81,7 @@ private let kbPage2: [[KKey]] = [
     [
         KKey(label: "Esc", vk: 0x1B, scan: 0x01),
         KKey(label: "Tab", vk: 0x09, scan: 0x0F),
-        KKey(label: "~", vk: 0xC0, scan: 0x29, upper: "`", symbol: true),
+        KKey(label: "`", vk: 0xC0, scan: 0x29, upper: "~", symbol: true),
         KKey(label: "PrtScr", vk: 0x2C, scan: 0x37, extended: true),
         KKey(label: "ScrLK", vk: 0x91, scan: 0x46),
         KKey(label: "Pause", vk: 0x13, scan: 0)
@@ -117,6 +117,7 @@ let keyByName: [String: KKey] = {
             m[k.label.lowercased()] = k
         }
     }
+    m["~"] = KKey(label: "~", vk: 0xC0, scan: 0x29, symbol: true)
     m["capslock"] = KKey(label: "Caps", vk: 0x14, scan: 0x3A)
     m["backspace"] = KKey(label: "⌫", vk: 0x08, scan: 0x0E)
     m["enter"] = KKey(label: "Enter", vk: 0x0D, scan: 0x1C)
@@ -151,22 +152,20 @@ private func kbModsToKeys(_ mods: Int) -> [KKey] {
 }
 
 private func kbSendKey(_ engine: SessionEngine, _ key: KKey, mods: Int) {
+    if key.symbol && (mods & (kbModCtrl | kbModAlt | kbModWin)) == 0 {
+        let shifted = mods & kbModShift != 0 && !key.upper.isEmpty
+        Keys.sendUnicode(engine, Character(shifted ? key.upper : key.label))
+        return
+    }
     let mk = kbModsToKeys(mods)
     if mk.isEmpty {
-        if key.symbol { Keys.sendUnicode(engine, Character(key.label)) }
-        else { Keys.sendVk(engine, vk: key.vk, scan: key.scan, extended: key.extended) }
+        Keys.sendVk(engine, vk: key.vk, scan: key.scan, extended: key.extended)
         return
     }
     for m in mk {
         engine.sendKey(m.vk, m.scan, (m.extended ? Msg.keyExtended : 0) | Msg.keyDown)
     }
-    if key.symbol && (mods & (kbModCtrl | kbModAlt | kbModWin)) == 0 {
-        let shift = (mods & kbModShift) != 0
-        let ch = (shift && !key.upper.isEmpty) ? String(key.upper.prefix(1)) : key.label
-        Keys.sendUnicode(engine, Character(ch))
-    } else {
-        Keys.sendVk(engine, vk: key.vk, scan: key.scan, extended: key.extended)
-    }
+    Keys.sendVk(engine, vk: key.vk, scan: key.scan, extended: key.extended)
     for m in mk.reversed() {
         engine.sendKey(m.vk, m.scan, m.extended ? Msg.keyExtended : 0)
     }
@@ -175,21 +174,9 @@ private func kbSendKey(_ engine: SessionEngine, _ key: KKey, mods: Int) {
 /// 解析并发送组合键，如 "Ctrl+Shift+Esc" / "Win+D" / "Alt+A" / "CapsLock"；无法解析返回 false。
 @discardableResult
 func sendComboString(_ engine: SessionEngine, _ combo: String) -> Bool {
-    let parts = combo.split(separator: "+").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-    if parts.isEmpty { return false }
-    var mods = 0
-    var main: KKey?
-    for p in parts {
-        switch p.lowercased() {
-        case "ctrl", "control": mods |= kbModCtrl
-        case "shift": mods |= kbModShift
-        case "alt": mods |= kbModAlt
-        case "win", "windows", "meta", "cmd": mods |= kbModWin
-        default:
-            guard let k = keyByName[p.lowercased()] else { return false }
-            main = k
-        }
-    }
+    guard let parsed = parseKeyboardCombo(combo) else { return false }
+    let mods = parsed.mods
+    let main = parsed.key
     let mk = kbModsToKeys(mods)
     if main == nil {
         if mk.count == 1 {
@@ -241,7 +228,7 @@ let kbFixedShortcuts: [FixedShortcut] = [
     FixedShortcut(label: "Ctrl+X", title: "剪切", combo: "Ctrl+X"),
     FixedShortcut(label: "Ctrl+C", title: "复制", combo: "Ctrl+C"),
     FixedShortcut(label: "Ctrl+V", title: "粘贴", combo: "Ctrl+V"),
-    FixedShortcut(label: "Enter", title: "大小写锁定", combo: "CapsLock"),
+    FixedShortcut(label: "Caps", title: "大小写锁定", combo: "CapsLock"),
     FixedShortcut(label: "Ctrl+A", title: "全选", combo: "Ctrl+A"),
     FixedShortcut(label: "Ctrl+Z", title: "撤销", combo: "Ctrl+Z"),
     FixedShortcut(label: "Win", title: "开始", combo: "Win"),
@@ -271,199 +258,177 @@ struct TopRoundedRect: Shape {
     }
 }
 
-/// 0.8.8：打开键盘面板期间把窗口外观临时切深色，让系统/第三方键盘跟随变深色，与深色操作栏无缝衔接（仿 UU）。
-func setKeyboardWindowStyle(_ style: UIUserInterfaceStyle) {
-    for scene in UIApplication.shared.connectedScenes {
-        guard let ws = scene as? UIWindowScene else { continue }
-        for w in ws.windows { w.overrideUserInterfaceStyle = style }
+/// 0.8.25：校验组合键字符串（1~4 个按键、最多一个非修饰键），供快捷键编辑页保存前校验。
+func kbComboIsValid(_ combo: String) -> Bool { parseKeyboardCombo(combo) != nil }
+
+private func parseKeyboardCombo(_ combo: String) -> (mods: Int, key: KKey?)? {
+    let parts = combo.split(separator: "+", omittingEmptySubsequences: false)
+    guard (1...4).contains(parts.count) else { return nil }
+    var mods = 0
+    var main: KKey?
+    for raw in parts {
+        let part = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let bit: Int
+        switch part {
+        case "ctrl", "control": bit = kbModCtrl
+        case "shift": bit = kbModShift
+        case "alt": bit = kbModAlt
+        case "win", "windows", "meta", "cmd": bit = kbModWin
+        default:
+            guard main == nil, let key = keyByName[part] else { return nil }
+            main = key
+            continue
+        }
+        guard mods & bit == 0 else { return nil }
+        mods |= bit
     }
+    guard main != nil || mods.nonzeroBitCount == 1 else { return nil }
+    return (mods, main)
 }
 
-/// 0.8.25：校验组合键字符串（1~4 个按键、最多一个非修饰键），供快捷键编辑页保存前校验。
-func kbComboIsValid(_ combo: String) -> Bool {
-    let parts = combo.split(separator: "+").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-    if parts.isEmpty || parts.count > 4 { return false }
-    let modNames: Set<String> = ["ctrl", "control", "shift", "alt", "win", "windows", "meta", "cmd"]
-    var mainCount = 0
-    for p in parts {
-        if modNames.contains(p.lowercased()) { continue }
-        if keyByName[p.lowercased()] != nil { mainCount += 1 } else { return false }
+/// The strip stays outside both the pager and the vertical overflow area.
+/// A narrow split view uses two pages, even on a landscape iPad.
+struct KeyboardPanelLayout {
+    let width: CGFloat
+    let strip: CGFloat
+    let paired: Bool
+    let keyHeight: CGFloat
+    let modifiers: CGFloat
+    let content: CGFloat
+    let visible: CGFloat
+    var height: CGFloat { strip + visible }
+
+    init(size: CGSize, page: Int) {
+        let w = max(0, size.width)
+        let h = max(0, size.height)
+        let sideBySide = w >= 540 && w > h
+        let key: CGFloat = sideBySide ? (h >= 510 ? 44 : (h >= 360 ? 35 : 30)) : 42
+        let mod: CGFloat = sideBySide ? (h >= 510 ? 48 : 38) : 48
+        let length: CGFloat = page == 1 ? 60 : mod + 5 * key + (sideBySide ? 14 : 60)
+        let header = min(48, h)
+        width = w
+        strip = header
+        paired = sideBySide
+        keyHeight = key
+        modifiers = mod
+        content = length
+        visible = max(0, min(length, h - header - min(52, max(0, h - header - 96))))
     }
-    return mainCount <= 1
 }
 
 struct KeyboardPanel: View {
     let engine: SessionEngine
-    @Binding var tab: Int      // 0 输入法（由 SessionScreen 挂 KeyboardBar 的 inputAccessoryView 页签条）/ 1 快捷键 / 2 电脑键盘
+    @Binding var tab: Int
+    let available: CGSize
     let onClose: () -> Void
     var onEditShortcuts: () -> Void = {}
 
     @State private var mods = 0
     @State private var page = 0
-    @State private var notice: String?
-    @Environment(\.verticalSizeClass) private var vSize
-
-    /// 横屏（iPhone 横屏 verticalSizeClass == .compact）：使用紧凑双列键盘，避免面板被屏幕底部/右侧裁切。
-    private var compact: Bool { vSize == .compact }
+    private var metrics: KeyboardPanelLayout { KeyboardPanelLayout(size: available, page: tab) }
+    private var compact: Bool { metrics.paired }
 
     var body: some View {
+        let m = metrics
         VStack(spacing: 0) {
-            header
+            KeyboardPageStrip(selected: tab, onSelect: { index in
+                mods = 0
+                tab = index
+            }, onClose: onClose)
+            .frame(width: m.width, height: m.strip)
+            .layoutPriority(2)
+            .zIndex(1)
             Group {
-                if tab == 0 {
-                    EmptyView()
-                } else if tab == 1 {
-                    shortcutTab
+                if m.visible < m.content {
+                    ScrollView(.vertical, showsIndicators: true) {
+                        keys.frame(width: m.width, height: m.content, alignment: .top)
+                    }
                 } else {
-                    pcTab
+                    keys
                 }
             }
-            if let n = notice {
-                Text(n)
-                    .font(.system(size: 11))
-                    .foregroundColor(Color(hex: 0xB3A0F5))
-                    .lineLimit(1)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 14)
-                    .padding(.bottom, 4)
-            }
-            if tab != 0 { Spacer(minLength: 0).frame(height: compact ? (tab == 1 ? 0 : 4) : (tab == 1 ? 2 : 8)) }
+            .frame(width: m.width, height: m.visible, alignment: .top)
+            .clipped()
         }
-        .background(
-            ZStack {
-                Rectangle().fill(.ultraThinMaterial)
-                Color(hex: 0x1B1C20, alpha: 0.74)
-            }
-        )
+        .frame(width: m.width, height: m.height, alignment: .top)
+        .background(Color(hex: 0x1B1C22).contentShape(Rectangle()).onTapGesture { })
         .environment(\.colorScheme, .dark)
         .clipShape(TopRoundedRect(radius: 14))
-        .overlay(
-            TopRoundedRect(radius: 14)
-                .stroke(Color.white.opacity(0.10), lineWidth: 0.6)
-        )
-        .onChange(of: tab) { newValue in
-            if newValue != 0 {
-                UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-            }
-        }
+        .overlay(TopRoundedRect(radius: 14).stroke(Color.white.opacity(0.12), lineWidth: 0.7)
+            .allowsHitTesting(false))
+        .onChange(of: tab) { _ in mods = 0 }
     }
 
-    private var header: some View {
-        HStack(spacing: 0) {
-            ForEach(Array(["输入法", "快捷键", "电脑键盘"].enumerated()), id: \.offset) { i, t in
-                VStack(spacing: compact ? 2 : 4) {
-                    Text(t)
-                        .font(.system(size: compact ? 13 : 15, weight: tab == i ? .semibold : .regular))
-                        .foregroundColor(tab == i ? kbTint : kbMuted)
-                    Rectangle()
-                        .fill(tab == i ? kbTint : Color.clear)
-                        .frame(width: 40, height: 2)
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, compact ? 4 : 8)
-                .contentShape(Rectangle())
-                .onTapGesture {
-                    tab = i
-                    notice = nil
-                }
-            }
-            Button(action: onClose) {
-                Image(systemName: "xmark")
-                    .font(.system(size: 12, weight: .bold))
-                    .foregroundColor(kbText)
-                    .frame(width: 28, height: 28)
-                    .background(kbKeyBg)
-                    .clipShape(Circle())
-            }
-            .buttonStyle(PlainButtonStyle())
-            .padding(.trailing, 12)
-            .padding(.leading, 4)
-        }
-        .padding(.top, 6)
-        .padding(.horizontal, 8)
+    @ViewBuilder private var keys: some View {
+        if tab == 1 { shortcutTab } else { pcTab }
     }
 
     private var pcTab: some View {
         VStack(spacing: 0) {
-            // 组合键模式 + 修饰键
-            HStack(spacing: 6) {
-                Button {
-                    mods = (mods != 0) ? 0 : kbModCtrl
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: (mods != 0) ? "checkmark.square.fill" : "square")
-                            .font(.system(size: 15))
-                            .foregroundColor((mods != 0) ? kbKeyActive : Color(hex: 0x6B7280))
-                        Text("组合键模式")
-                            .font(.system(size: 12))
-                            .foregroundColor(kbText)
-                    }
-                    .padding(.horizontal, 4)
-                    .padding(.vertical, 6)
-                }
-                .buttonStyle(PlainButtonStyle())
-
+            HStack(spacing: 5) {
                 ForEach([kCtrl, kShift, kAlt, kWin]) { m in
                     let active = (mods & m.modBit) != 0
                     Button {
                         mods ^= m.modBit
                     } label: {
                         Text(m.label)
-                            .font(.system(size: compact ? 12 : 13, weight: .medium))
-                            .foregroundColor(.white)
+                            .font(.system(size: 14, weight: .semibold))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                            .foregroundColor(active ? .white : Color(hex: 0xD4CAFF))
                             .frame(maxWidth: .infinity)
-                            .frame(height: compact ? 30 : 38)
-                            .background(active ? kbKeyActive : kbKeyBg)
+                            .frame(height: metrics.modifiers - 6)
+                            .background(active ? kbKeyActive : Color(hex: 0x34333F))
                             .cornerRadius(8)
                     }
                     .buttonStyle(PlainButtonStyle())
+                    .accessibilityAddTraits(active ? .isSelected : [])
+                    .accessibilityHint("选中后与下一个按键组合，再点取消")
                 }
             }
-            .padding(.horizontal, compact ? 6 : 10)
-            .padding(.vertical, compact ? 2 : 6)
-
+            .padding(.horizontal, 6)
+            .frame(height: metrics.modifiers)
             if compact {
-                // 横屏紧凑布局：两页键位并排左右两列，每页 5 行 × 30pt，任意横屏高度都能完整显示
                 HStack(alignment: .top, spacing: 8) {
-                    VStack(spacing: 2) {
-                        ForEach(Array(kbPage1.enumerated()), id: \.offset) { _, row in
-                            keyRow(row, keyHeight: 30)
-                        }
-                    }
-                    VStack(spacing: 2) {
-                        ForEach(Array(kbPage2.enumerated()), id: \.offset) { _, row in
-                            keyRow(row, keyHeight: 30)
-                        }
-                    }
+                    keyColumn(kbPage1)
+                        .frame(width: max(0, (metrics.width - 20) * 0.60))
+                    keyColumn(kbPage2)
+                        .frame(width: max(0, (metrics.width - 20) * 0.40))
                 }
                 .padding(.horizontal, 6)
                 .padding(.top, 2)
             } else {
-                // 两页键位
                 TabView(selection: $page) {
                     keyPageView(kbPage1).tag(0)
                     keyPageView(kbPage2).tag(1)
                 }
                 .tabViewStyle(PageTabViewStyle(indexDisplayMode: .never))
-                .frame(height: 268)
-
-                // 指示点（可点击切页）
-                HStack(spacing: 4) {
+                .frame(width: metrics.width, height: 5 * metrics.keyHeight + 18)
+                .clipped()
+                HStack(spacing: 8) {
                     ForEach(0..<2, id: \.self) { i in
                         Button {
-                            withAnimation { page = i }
+                            withAnimation(.easeOut(duration: 0.16)) { page = i }
                         } label: {
-                            Capsule()
-                                .fill(page == i ? Color(hex: 0xD0D5DD) : Color(hex: 0x4B5563))
-                                .frame(width: page == i ? 16 : 6, height: 3)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 10)
+                            Text(i == 0 ? "字母与符号" : "功能与方向")
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundColor(page == i ? Color(hex: 0xD2C4FF) : kbMuted)
+                                .frame(maxWidth: .infinity)
+                                .frame(height: 40)
                                 .contentShape(Rectangle())
                         }
+                        .accessibilityAddTraits(page == i ? .isSelected : [])
                         .buttonStyle(PlainButtonStyle())
                     }
                 }
-                .padding(.top, 2)
+            }
+        }
+    }
+
+    private func keyColumn(_ rows: [[KKey]]) -> some View {
+        VStack(spacing: 2) {
+            ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                keyRow(row, keyHeight: metrics.keyHeight)
             }
         }
     }
@@ -473,7 +438,6 @@ struct KeyboardPanel: View {
             ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
                 keyRow(row)
             }
-            Spacer(minLength: 0)
         }
         .padding(.horizontal, 8)
         .padding(.top, 2)
@@ -494,10 +458,11 @@ struct KeyboardPanel: View {
                             if mods != 0 { mods = 0 }
                         }
                     } label: {
-                        Text(k.label)
+                        Text(k.symbol && (mods & kbModShift) != 0 && !k.upper.isEmpty ? k.upper : k.label)
                             .font(.system(size: k.label.count > 2 ? (keyHeight < 36 ? 9 : 11) : (keyHeight < 36 ? 12 : 14), weight: .medium))
                             .foregroundColor(kbText)
                             .lineLimit(1)
+                            .minimumScaleFactor(0.68)
                             .frame(width: avail * k.weight / total, height: keyHeight)
                             .background(active ? kbKeyActive : kbKeyBg)
                             .cornerRadius(8)
@@ -523,7 +488,6 @@ struct KeyboardPanel: View {
             }
             Spacer(minLength: 0)
             Button {
-                notice = nil
                 UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
                 onEditShortcuts()
             } label: {

@@ -55,7 +55,6 @@ struct SessionScreen: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var showKbPanel = false
     @State private var everConnected = false
-    @State private var desktopView = false
     @State private var wasBackground = false
     @State private var retryCode = ""
     @State private var toolbarVisible = true
@@ -167,8 +166,8 @@ struct SessionScreen: View {
 
             if paused { pauseOverlay }
 
-            // 顶部：返回 / 状态胶囊 / 设备名 / 状态行（桌面全屏视图时隐藏）
-            if !desktopView {
+            // Win+D only changes the remote desktop. Keep the local exit reachable.
+            if !shortcutEditing {
                 VStack(spacing: 0) {
                     HStack(alignment: .top, spacing: 8) {
                         Button {
@@ -254,9 +253,8 @@ struct SessionScreen: View {
                     editing: $shortcutEditing,
                     addRequested: $shortcutAdd,
                     onEdit: { shortcutEditItem = $0 },
-                    bottomInset: 118
+                    bottomInset: shortcutEditing ? 10 : 116
                 )
-                .ignoresSafeArea()
             }
 
             // 连接中 / 重新加载 / 切电脑浮层
@@ -366,13 +364,13 @@ struct SessionScreen: View {
                             Keys.winTab(engine)
                             ops.toast("已发送 Win+Tab：展示所有窗口")
                         }
-                        ToolItem(icon: "desktopcomputer", label: "显示桌面", active: desktopView) {
+                        ToolItem(icon: "desktopcomputer", label: "显示桌面", active: false) {
                             guard !paused else { ops.toast("请先恢复远程画面"); return }
                             guard !ops.viewOnly else { ops.toast("仅观看已开启，关闭后可控制电脑"); return }
                             ops.lastActivityAt = Date()
+                            ops.panel = ""
                             Keys.winD(engine)
-                            desktopView.toggle()
-                            ops.toast(desktopView ? "已发送「显示桌面」：进入桌面全屏视图" : "已恢复控制视图")
+                            ops.toast("已发送 Win+D")
                         }
                         ToolItem(icon: "keyboard", label: "键盘", active: showKbPanel) {
                             guard !paused else { ops.toast("请先恢复远程画面"); return }
@@ -398,19 +396,17 @@ struct SessionScreen: View {
 
             // 键盘面板：0.8.9 输入法页的「输入法/快捷键/电脑键盘/X」页签条改为 UITextField.inputAccessoryView，
             // 由系统键盘容器直接托管（紧贴键盘顶、无间隙，不靠测量键盘高度）；快捷键/电脑键盘页仍为底部面板。
-            if showKbPanel && engine.state == .connected {
+            if showKbPanel && engine.state == .connected && !shortcutEditing && !paused && !ops.viewOnly {
                 if kbTab == 0 {
-                    KeyboardBar(engine: engine, tab: $kbTab, onClose: {
+                    RemoteKeyboardInput(engine: engine, tab: $kbTab, onClose: {
                         showKbPanel = false
                         hideKeyboard()
                     })
-                    .frame(width: 1, height: 1)
-                    .opacity(0.01)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
                 } else {
                     GeometryReader { kg in
                         ZStack(alignment: .bottom) {
-                            KeyboardPanel(engine: engine, tab: $kbTab, onClose: {
+                            KeyboardPanel(engine: engine, tab: $kbTab, available: kg.size, onClose: {
                                 showKbPanel = false
                                 shortcutEditing = false
                                 hideKeyboard()
@@ -421,11 +417,9 @@ struct SessionScreen: View {
                                 hideKeyboard()
                             })
                             .frame(maxWidth: .infinity)
-                            .frame(maxHeight: max(kg.size.height - 60, 120), alignment: .bottom)
                         }
                         .frame(width: kg.size.width, height: kg.size.height, alignment: .bottom)
                     }
-                    .ignoresSafeArea(.container, edges: .bottom)
                     .ignoresSafeArea(.keyboard, edges: .bottom)
                 }
             }
@@ -496,7 +490,6 @@ struct SessionScreen: View {
         .onChange(of: paused) { value in
             if value {
                 if ops.micOn || audio.micOn { ops.onMic(false) }
-                desktopView = false
                 toolbarVisible = true
                 showKbPanel = false
                 shortcutEditing = false
@@ -519,7 +512,6 @@ struct SessionScreen: View {
                 if ops.panel == "files" { ops.panel = "" }
                 if ops.micOn || audio.micOn { ops.onMic(false) }
                 showKbPanel = false
-                desktopView = false
                 shortcutEditing = false
                 hideKeyboard()
             }
@@ -529,7 +521,6 @@ struct SessionScreen: View {
             uiTimer?.invalidate()
             uiTimer = nil
             UIApplication.shared.isIdleTimerDisabled = false
-            setKeyboardWindowStyle(.unspecified)
             hideKeyboard()
             // 0.8.24：先停网络，再释放音频（stopAll 已改为后台队列停 AVAudioEngine，不再卡主线程）
             transfer.close()
@@ -602,8 +593,6 @@ struct SessionScreen: View {
             }
         }
         .onChange(of: showKbPanel) { on in
-            // 键盘面板/页签条打开期间窗口临时深色，让系统/第三方键盘跟随深色，和深色页签条无缝
-            setKeyboardWindowStyle(on ? .dark : .unspecified)
             if !on { kbTab = 0 }
         }
         .onChange(of: kbTab) { t in
@@ -1000,6 +989,8 @@ private struct ToolItem: View {
                     .frame(width: 48, height: 26)
                     .background(Capsule().fill(active ? Glass.accentSoft : Color.clear))
                 Text(label)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.78)
                     .font(.system(size: 11, weight: active ? .semibold : .regular))
                     .foregroundColor(active ? Glass.accent : Color.white.opacity(0.9))
             }

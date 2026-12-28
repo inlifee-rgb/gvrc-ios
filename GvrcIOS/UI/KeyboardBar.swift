@@ -1,67 +1,164 @@
 import SwiftUI
 import UIKit
 
-/// 0.8.9：系统键盘自带的 inputAccessoryView 页签条（输入法 / 快捷键 / 电脑键盘 + 关闭）。
-/// 由 iOS 键盘容器直接托管，紧贴键盘顶边、随键盘动画/高度自动对齐，不再靠测量 keyboardFrame 悬浮定位，
-/// 彻底消除第三方输入法（微信输入法等）浅色键盘顶部留白造成的「缝隙」（对齐 UU：间隙位置直接就是操控栏）。
+/// Shared by the input accessory and both on-screen keyboard pages.
+/// Reserve the close target before dividing the remaining space among tabs.
+struct KeyboardStripLayout {
+    let close: CGRect
+    let tabs: [CGRect]
+
+    init(width: CGFloat, height: CGFloat, left: CGFloat = 0, right: CGFloat = 0) {
+        let start = min(max(0, left), max(0, width))
+        let end = max(start, width - max(0, right))
+        let inset = min(6, max(0, (end - start - 48) / 4))
+        let target = min(48, end - start)
+        let x = max(start, end - inset - target)
+        let tabWidth = max(0, (x - start - inset) / 3)
+        close = CGRect(x: x, y: 0, width: target, height: height)
+        tabs = (0..<3).map {
+            CGRect(x: start + inset + CGFloat($0) * tabWidth, y: 0, width: tabWidth, height: height)
+        }
+    }
+}
+
 final class KeyboardAccessoryBar: UIView {
     var onSelect: ((Int) -> Void)?
     var onClose: (() -> Void)?
+    var onAttachment: ((Bool) -> Void)?
 
-    private let titles = ["输入法", "快捷键", "电脑键盘"]
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        onAttachment?(window != nil)
+    }
     private var buttons: [UIButton] = []
-    private let accent = UIColor(red: 0x9A / 255.0, green: 0x82 / 255.0, blue: 0xE8 / 255.0, alpha: 1)
-    private let muted = UIColor(red: 0x9A / 255.0, green: 0xA0 / 255.0, blue: 0xAB / 255.0, alpha: 1)
+    private let close = UIButton(type: .custom)
+    private let mark = UIView()
+    private let selectedLine = UIView()
+    private var selection = 0
+    private let accent = UIColor(red: 0.77, green: 0.70, blue: 1, alpha: 1)
+    private let muted = UIColor(white: 0.80, alpha: 1)
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        backgroundColor = UIColor(red: 0x1B / 255.0, green: 0x1C / 255.0, blue: 0x20 / 255.0, alpha: 0.98)
+        backgroundColor = UIColor(red: 0.104, green: 0.11, blue: 0.135, alpha: 1)
         layer.cornerRadius = 14
         layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
         clipsToBounds = true
-        let stack = UIStackView()
-        stack.axis = .horizontal
-        stack.distribution = .fillEqually
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: trailingAnchor),
-            stack.topAnchor.constraint(equalTo: topAnchor),
-            stack.bottomAnchor.constraint(equalTo: bottomAnchor),
-        ])
-        for (i, title) in titles.enumerated() {
-            let b = UIButton(type: .custom)
-            b.tag = i
-            b.setTitle(title, for: .normal)
-            b.titleLabel?.font = .systemFont(ofSize: 15, weight: .regular)
-            b.addTarget(self, action: #selector(onTap(_:)), for: .touchUpInside)
-            buttons.append(b)
-            stack.addArrangedSubview(b)
+        for (index, title) in ["输入法", "快捷键", "电脑键盘"].enumerated() {
+            let button = UIButton(type: .custom)
+            button.tag = index
+            button.setTitle(title, for: .normal)
+            button.titleLabel?.adjustsFontSizeToFitWidth = true
+            button.titleLabel?.minimumScaleFactor = 0.72
+            button.accessibilityIdentifier = "keyboard.tab.\(index)"
+            button.addTarget(self, action: #selector(onTap(_:)), for: .touchUpInside)
+            buttons.append(button)
+            addSubview(button)
         }
-        let close = UIButton(type: .custom)
-        close.setImage(UIImage(systemName: "xmark"), for: .normal)
+        selectedLine.isUserInteractionEnabled = false
+        selectedLine.backgroundColor = accent
+        selectedLine.layer.cornerRadius = 1.5
+        addSubview(selectedLine)
+        mark.isUserInteractionEnabled = false
+        mark.backgroundColor = UIColor(white: 1, alpha: 0.13)
+        mark.layer.cornerRadius = 15
+        addSubview(mark)
+        let config = UIImage.SymbolConfiguration(pointSize: 14, weight: .semibold)
+        close.setImage(UIImage(systemName: "xmark", withConfiguration: config), for: .normal)
         close.tintColor = .white
+        close.accessibilityIdentifier = "keyboard.close"
+        close.accessibilityLabel = "关闭键盘"
         close.addTarget(self, action: #selector(onCloseTap), for: .touchUpInside)
-        close.widthAnchor.constraint(equalToConstant: 52).isActive = true
-        stack.addArrangedSubview(close)
+        addSubview(close)
         setSelected(0)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+    override var intrinsicContentSize: CGSize { CGSize(width: UIView.noIntrinsicMetric, height: 48) }
 
-    override var intrinsicContentSize: CGSize { CGSize(width: UIView.noIntrinsicMetric, height: 50) }
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let layout = KeyboardStripLayout(width: bounds.width, height: bounds.height,
+                                         left: safeAreaInsets.left, right: safeAreaInsets.right)
+        for (button, frame) in zip(buttons, layout.tabs) { button.frame = frame }
+        let rect = layout.tabs[selection]
+        selectedLine.frame = CGRect(x: rect.midX - 16, y: max(0, bounds.height - 5), width: 32, height: 3)
+        close.frame = layout.close
+        mark.frame = CGRect(x: close.frame.midX - 15, y: close.frame.midY - 15, width: 30, height: 30)
+    }
 
     func setSelected(_ index: Int) {
+        guard buttons.indices.contains(index) else { return }
+        selection = index
         for (i, b) in buttons.enumerated() {
             let sel = i == index
             b.setTitleColor(sel ? accent : muted, for: .normal)
             b.titleLabel?.font = .systemFont(ofSize: 15, weight: sel ? .semibold : .regular)
+            b.accessibilityTraits = sel ? [.button, .selected] : .button
         }
+        setNeedsLayout()
     }
 
-    @objc private func onTap(_ sender: UIButton) { onSelect?(sender.tag) }
+    @objc private func onTap(_ sender: UIButton) {
+        onSelect?(sender.tag)
+    }
     @objc private func onCloseTap() { onClose?() }
+}
+
+struct KeyboardPageStrip: UIViewRepresentable {
+    let selected: Int
+    let onSelect: (Int) -> Void
+    let onClose: () -> Void
+
+    func makeUIView(context: Context) -> KeyboardAccessoryBar {
+        KeyboardAccessoryBar(frame: .zero)
+    }
+
+    func updateUIView(_ view: KeyboardAccessoryBar, context: Context) {
+        view.onSelect = onSelect
+        view.onClose = onClose
+        view.setSelected(selected)
+    }
+}
+
+/// A keyboard that is hidden by the user or a hardware keyboard may provide
+/// no input accessory. Keep the same close and tab targets reachable.
+struct RemoteKeyboardInput: View {
+    let engine: SessionEngine
+    @Binding var tab: Int
+    let onClose: () -> Void
+    @State private var attached = false
+    @State private var ready = false
+    @State private var focusAttempt = 0
+
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            KeyboardBar(engine: engine, tab: $tab, onClose: onClose, attachment: { value in
+                attached = value
+            })
+            .id(focusAttempt)
+            .frame(width: 1, height: 1)
+            .opacity(0.01)
+            .accessibilityHidden(true)
+            if ready && !attached {
+                KeyboardPageStrip(selected: 0, onSelect: { index in
+                    if index == 0 { focusAttempt += 1 } else { tab = index }
+                }, onClose: onClose)
+                .frame(height: 48)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .bottom)
+        .task {
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            if !Task.isCancelled { ready = true }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidHideNotification)) { _ in
+            attached = false
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in
+            attached = true
+        }
+    }
 }
 
 /// 软键盘输入捕获（0.8.9）：1×1 透明 UITextField 承接系统键盘/中文候选栏 + inputAccessoryView 页签条；
@@ -70,6 +167,7 @@ struct KeyboardBar: UIViewRepresentable {
     let engine: SessionEngine
     @Binding var tab: Int
     var onClose: () -> Void
+    var attachment: (Bool) -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator(engine: engine)
@@ -99,10 +197,16 @@ struct KeyboardBar: UIViewRepresentable {
         tf.addTarget(context.coordinator, action: #selector(Coordinator.editingChanged(_:)), for: .editingChanged)
         context.coordinator.textField = tf
         tf.onBackspaceWhenEmpty = { [weak c = context.coordinator] in c?.sendRawBackspace() }
-        let bar = KeyboardAccessoryBar(frame: CGRect(x: 0, y: 0, width: UIScreen.main.bounds.width, height: 50))
+        let bar = KeyboardAccessoryBar(frame: CGRect(x: 0, y: 0, width: UIScreen.main.bounds.width, height: 48))
         bar.autoresizingMask = [.flexibleWidth]
         bar.onSelect = { [weak c = context.coordinator] idx in c?.setTab?(idx) }
         bar.onClose = { [weak c = context.coordinator] in c?.close?() }
+        let report = attachment
+        bar.onAttachment = { [weak c = context.coordinator] visible in
+            DispatchQueue.main.async {
+                if c?.attached == true { report(visible) }
+            }
+        }
         bar.setSelected(tab)
         context.coordinator.accessory = bar
         tf.inputAccessoryView = bar
@@ -124,6 +228,9 @@ struct KeyboardBar: UIViewRepresentable {
     }
 
     static func dismantleUIView(_ uiView: UITextField, coordinator: Coordinator) {
+        coordinator.accessory?.onAttachment = nil
+        coordinator.accessory?.onSelect = nil
+        coordinator.accessory?.onClose = nil
         coordinator.attached = false
         coordinator.prev = ""
         uiView.delegate = nil

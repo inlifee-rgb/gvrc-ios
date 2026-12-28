@@ -26,7 +26,13 @@ enum FloatingShortcutStore {
     static func load() -> [FloatingShortcut] {
         if let data = UserDefaults.standard.data(forKey: key),
            let list = try? JSONDecoder().decode([FloatingShortcut].self, from: data) {
-            return list
+            return list.map { saved in
+                var item = saved
+                if item.id == "fixed-4", item.label == "Enter", item.title == "大小写锁定", item.combo == "CapsLock" {
+                    item.label = "Caps"
+                }
+                return item
+            }
         }
         return defaults()
     }
@@ -81,6 +87,30 @@ struct JiggleModifier: ViewModifier {
     }
 }
 
+struct ShortcutGrid {
+    let columns: Int
+    let rows: Int
+    let width: CGFloat
+    let top: CGFloat
+    let bottom: CGFloat
+    let block: CGFloat
+    var overflow: Bool { top + block > bottom + 0.5 }
+
+    init(_ size: CGSize, count: Int, editing: Bool, inset: CGFloat) {
+        let n = max(1, min(8, Int(max(0, size.width - 16) / (size.width < 540 ? 70 : 84))))
+        let lines = max(1, (count + n - 1) / n)
+        let length = CGFloat(lines) * 60 - 8
+        let end = max(0, size.height - inset)
+        let floor = min(max(0, end - 54), editing ? 58 : 66)
+        columns = n
+        rows = lines
+        width = max(1, (size.width - 24 - CGFloat(n - 1) * 8) / CGFloat(n))
+        top = max(floor, end - length)
+        bottom = end
+        block = length
+    }
+}
+
 struct FloatingShortcutLayer: View {
     let engine: SessionEngine
     @Binding var shortcuts: [FloatingShortcut]
@@ -102,61 +132,65 @@ struct FloatingShortcutLayer: View {
     private let tileH: CGFloat = 52
     private let gap: CGFloat = 8
     private let hPad: CGFloat = 12
-    private let cols = 4
-
-    private func tileW(_ width: CGFloat) -> CGFloat {
-        max(58, (width - hPad * 2 - gap * CGFloat(cols - 1)) / CGFloat(cols))
-    }
-
     private func layoutCount() -> Int {
         shortcuts.count + (editing ? 1 : 0)
     }
 
-    private func gridMetrics(width: CGFloat, height: CGFloat, count: Int) -> (top: CGFloat, tw: CGFloat, rows: Int) {
-        let tw = tileW(width)
-        let total = max(count, 1)
-        let rows = max(1, Int(ceil(Double(total) / Double(cols))))
-        let blockH = CGFloat(rows) * tileH + CGFloat(rows - 1) * gap
-        let bottom = height - max(bottomInset, 14)
-        var top = bottom - blockH
-        let minTop: CGFloat = editing ? 118 : 96
-        if top < minTop { top = minTop }
-        return (top, tw, rows)
+    private func gridMetrics(width: CGFloat, height: CGFloat, count: Int) -> ShortcutGrid {
+        ShortcutGrid(CGSize(width: width, height: height), count: count, editing: editing, inset: bottomInset)
     }
 
     private func cellCenter(index: Int, count: Int, size: CGSize) -> CGPoint {
         let m = gridMetrics(width: size.width, height: size.height, count: count)
-        let row = index / cols
-        let col = index % cols
+        let row = index / m.columns
+        let col = index % m.columns
         return CGPoint(
-            x: hPad + m.tw / 2 + CGFloat(col) * (m.tw + gap),
+            x: hPad + m.width / 2 + CGFloat(col) * (m.width + gap),
             y: m.top + tileH / 2 + CGFloat(row) * (tileH + gap)
         )
     }
 
     private func targetIndex(for p: CGPoint, count: Int, size: CGSize) -> Int {
         let m = gridMetrics(width: size.width, height: size.height, count: count)
-        let col = min(max(Int((p.x - hPad) / (m.tw + gap)), 0), cols - 1)
+        let col = min(max(Int((p.x - hPad) / (m.width + gap)), 0), m.columns - 1)
         let row = min(max(Int((p.y - m.top) / (tileH + gap)), 0), m.rows - 1)
-        let raw = row * cols + col
+        let raw = row * m.columns + col
         return min(max(raw, 0), max(shortcuts.count - 1, 0))
+    }
+
+    private func grid(_ size: CGSize) -> some View {
+        ZStack(alignment: .topLeading) {
+            ForEach(Array(shortcuts.enumerated()), id: \.element.id) { idx, item in
+                tileView(item: item, index: idx, size: size)
+            }
+            if editing { addTile(size: size, index: shortcuts.count) }
+        }
+        .frame(width: size.width, height: size.height, alignment: .topLeading)
+        .coordinateSpace(name: "fsLayer")
     }
 
     var body: some View {
         GeometryReader { geo in
             let size = geo.size
+            let m = gridMetrics(width: size.width, height: size.height, count: layoutCount())
             ZStack(alignment: .topLeading) {
-                ForEach(Array(shortcuts.enumerated()), id: \.element.id) { idx, item in
-                    tileView(item: item, index: idx, size: size)
+                if m.overflow {
+                    ScrollView(.vertical, showsIndicators: true) {
+                        grid(size)
+                            .offset(y: -m.top)
+                            .frame(width: size.width, height: m.block, alignment: .top)
+                    }
+                    .frame(width: size.width, height: max(0, m.bottom - m.top))
+                    .offset(y: m.top)
+                } else {
+                    grid(size)
                 }
                 if editing {
-                    addTile(size: size, index: shortcuts.count)
                     editTopBar(size: size)
-                    if showHint { hintToast(size: size) }
+                    if showHint && m.top >= 110 { hintToast(size: size) }
                 }
             }
             .frame(width: size.width, height: size.height, alignment: .topLeading)
-            .coordinateSpace(name: "fsLayer")
         }
         .onAppear {
             if editing {
@@ -186,7 +220,7 @@ struct FloatingShortcutLayer: View {
     private func tileView(item: FloatingShortcut, index: Int, size: CGSize) -> some View {
         let total = layoutCount()
         let base = cellCenter(index: index, count: total, size: size)
-        let tw = tileW(size.width)
+        let tw = gridMetrics(width: size.width, height: size.height, count: total).width
         let isDragging = draggingId == item.id
         let pos = isDragging ? dragPoint : base
         let lit = flashing == item.id
@@ -253,7 +287,7 @@ struct FloatingShortcutLayer: View {
                 }
         )
         .gesture(
-            DragGesture(minimumDistance: editing ? 2 : 14, coordinateSpace: .named("fsLayer"))
+            editing ? DragGesture(minimumDistance: 6, coordinateSpace: .named("fsLayer"))
                 .onChanged { v in
                     guard editing else { return }
                     if draggingId == nil {
@@ -262,7 +296,7 @@ struct FloatingShortcutLayer: View {
                     }
                     guard draggingId == item.id else { return }
                     dragPoint = v.location
-                    let cur = shortcuts.firstIndex(where: { $0.id == item.id }) ?? index
+                    guard let cur = shortcuts.firstIndex(where: { $0.id == item.id }) else { return }
                     let ti = targetIndex(for: v.location, count: total, size: size)
                     if ti != cur {
                         withAnimation(.spring(response: 0.24, dampingFraction: 0.82)) {
@@ -278,14 +312,14 @@ struct FloatingShortcutLayer: View {
                         draggingId = nil
                     }
                     FloatingShortcutStore.save(shortcuts)
-                }
+                } : nil
         )
     }
 
     private func addTile(size: CGSize, index: Int) -> some View {
         let total = index + 1
         let base = cellCenter(index: index, count: total, size: size)
-        let tw = tileW(size.width)
+        let tw = gridMetrics(width: size.width, height: size.height, count: total).width
         return Button {
             addRequested = true
         } label: {
