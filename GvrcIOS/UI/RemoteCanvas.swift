@@ -19,6 +19,20 @@ struct TouchViewport {
                       height: max(-halfH - center.y, min(viewport.height + halfH - center.y, proposed.height)))
     }
 
+    // 沿松手速度继续滑行。到边只消除碰边方向的速度，其余分量继续自然减速。
+    mutating func advanceFling(_ velocity: inout CGPoint, elapsed: TimeInterval, in viewport: CGSize) {
+        guard elapsed > 0 else { return }
+        let dtMs = min(40, elapsed * 1000)
+        let seconds = CGFloat(dtMs / 1000)
+        let decay = CGFloat(pow(0.998, dtMs))
+        let target = CGSize(width: pan.width + velocity.x * seconds, height: pan.height + velocity.y * seconds)
+        let next = limitedPan(target, in: viewport)
+        velocity.x = next.width == target.width && next.width != pan.width ? velocity.x * decay : 0
+        velocity.y = next.height == target.height && next.height != pan.height ? velocity.y * decay : 0
+        pan = next
+        if hypot(velocity.x, velocity.y) < 20 { velocity = .zero }
+    }
+
     func contains(_ p: CGPoint) -> Bool {
         abs(p.x - center.x - pan.width) <= contentSize.width * zoom / 2 &&
         abs(p.y - center.y - pan.height) <= contentSize.height * zoom / 2
@@ -122,6 +136,59 @@ final class RemoteCanvasUIView: UIView {
         touchView.onZoomDelta = { [weak self] delta, mid in self?.applyZoom(delta: delta, mid: mid) }
         touchView.onZoomEnded = { [weak self] in self?.endPinch() }
         touchView.onPan = { [weak self] delta in self?.panBy(delta) }
+        touchView.onPanFling = { [weak self] v in self?.startFling(v) }
+        touchView.onTouchDown = { [weak self] in
+            guard let self, self.flingLink != nil else { return false }
+            self.stopFling()
+            return true
+        }
+    }
+
+    deinit {
+        flingLink?.invalidate()
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil { stopFling() }
+    }
+
+    // MARK: 惯性滑行
+
+    private var flingLink: CADisplayLink?
+    private var flingV: CGPoint = .zero
+    private var flingLastTs: CFTimeInterval = 0
+
+    private func startFling(_ v: CGPoint) {
+        guard window != nil, !pinching, zoom > 1.001 || freeDrag || manuallyMoved else { return }
+        stopFling()
+        flingV = v
+        flingLastTs = CACurrentMediaTime()
+        let link = CADisplayLink(target: self, selector: #selector(flingStep(_:)))
+        if #available(iOS 15.0, *) {
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+        }
+        link.add(to: .main, forMode: .common)
+        flingLink = link
+    }
+
+    private func stopFling() {
+        flingLink?.invalidate()
+        flingLink = nil
+        flingV = .zero
+    }
+
+    @objc private func flingStep(_ link: CADisplayLink) {
+        guard link === flingLink else { return }
+        let now = CACurrentMediaTime()
+        let elapsed = now - flingLastTs
+        guard elapsed < 0.25 else { stopFling(); return }
+        flingLastTs = now
+        var viewport = TouchViewport(contentSize: contentSize, center: contentCenter, zoom: zoom, pan: pan)
+        viewport.advanceFling(&flingV, elapsed: elapsed, in: bounds.size)
+        pan = viewport.pan
+        applyTransform()
+        if flingV == .zero { stopFling() }
     }
 
     required init?(coder: NSCoder) {
@@ -138,6 +205,9 @@ final class RemoteCanvasUIView: UIView {
     func configure(videoW: CGFloat, videoH: CGFloat, scaleFill: Bool, topPad: CGFloat,
                    viewOnly: Bool, virtualMouse: Bool, smartMouse: Bool, freeDrag: Bool,
                    onCursor: ((Float, Float) -> Void)?, onActivity: (() -> Void)?) {
+        if self.freeDrag != freeDrag || touchView.virtualMouse != (virtualMouse && !viewOnly) {
+            stopFling()
+        }
         self.videoW = max(videoW, 1)
         self.videoH = max(videoH, 1)
         self.scaleFill = scaleFill
@@ -166,6 +236,7 @@ final class RemoteCanvasUIView: UIView {
         let ns = CGSize(width: max(w, 1), height: max(h, 1))
         let nc = CGPoint(x: size.width / 2, y: size.height / 2 + topPad / 2)
         if ns != contentSize || nc != contentCenter {
+            stopFling()
             contentSize = ns
             contentCenter = nc
             clampPan()
@@ -273,6 +344,7 @@ final class RemoteCanvasUIView: UIView {
 
     func fillViewport() {
         guard contentSize.width > 1, contentSize.height > 1 else { return }
+        stopFling()
         setMoved(false)
         pinching = false
         pan = .zero
@@ -283,6 +355,7 @@ final class RemoteCanvasUIView: UIView {
     }
 
     func resetZoom() {
+        stopFling()
         setMoved(false)
         pinching = false
         zoom = 1
