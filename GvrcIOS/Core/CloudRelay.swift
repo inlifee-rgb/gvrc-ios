@@ -31,6 +31,9 @@ final class CloudRelayTunnel: NSObject, URLSessionWebSocketDelegate, URLSessionT
     private var startCompletion: ((Result<Endpoints, Error>) -> Void)?
     private var startTimer: DispatchWorkItem?
     private var reconnectWork: DispatchWorkItem?
+    private var pingTimer: DispatchSourceTimer?
+    /// 0.8.52：中继 WebSocket 意外断开时通知会话层自动重连（不再停在「重试」浮层等人点）。
+    var onDrop: (() -> Void)?
     private let sendQueue = DispatchQueue(label: "gvrc.cloudrelay.ws.send")
 
     init(hostId: String, token: String) {
@@ -68,8 +71,10 @@ final class CloudRelayTunnel: NSObject, URLSessionWebSocketDelegate, URLSessionT
         }
 
         let cfg = URLSessionConfiguration.ephemeral
-        cfg.timeoutIntervalForRequest = 15
-        cfg.timeoutIntervalForResource = 60
+        cfg.timeoutIntervalForRequest = 30
+        // 0.8.52：绝不能设 60 秒！之前 timeoutIntervalForResource=60 会在用满 60 秒时强杀 WebSocket，
+        // 控制 TCP 随之断开 → 手机端弹出「连接已断开 / 重试」。会话需要长时间常驻。
+        cfg.timeoutIntervalForResource = 7 * 24 * 3600
         let s = URLSession(configuration: cfg, delegate: self, delegateQueue: nil)
         lock.lock()
         if stopped { lock.unlock(); s.invalidateAndCancel(); return }
@@ -102,6 +107,7 @@ final class CloudRelayTunnel: NSObject, URLSessionWebSocketDelegate, URLSessionT
         stopped = true
         startTimer?.cancel(); startTimer = nil
         reconnectWork?.cancel(); reconnectWork = nil
+        pingTimer?.cancel(); pingTimer = nil
         let lf = listenFd; listenFd = -1
         let uf = udpFd; udpFd = -1
         let cf = clientFd; clientFd = -1
@@ -161,6 +167,30 @@ final class CloudRelayTunnel: NSObject, URLSessionWebSocketDelegate, URLSessionT
         lock.unlock()
         t.resume()
         receiveNext(t)
+        startPing(t)
+    }
+
+    /// 0.8.52：每 15 秒发一次 WebSocket Ping，既保活运营商 NAT / ipfrp，也能尽快发现死连接。
+    private func startPing(_ t: URLSessionWebSocketTask) {
+        lock.lock()
+        pingTimer?.cancel()
+        let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
+        timer.schedule(deadline: .now() + 15, repeating: .seconds(15))
+        pingTimer = timer
+        lock.unlock()
+        timer.setEventHandler { [weak self, weak t] in
+            guard let self = self, let t = t else { return }
+            self.lock.lock()
+            let current = (self.task === t && !self.stopped && self.wsOpen)
+            self.lock.unlock()
+            if !current { return }
+            t.sendPing { err in
+                if let err = err {
+                    self.handleSocketDown(t, error: err)
+                }
+            }
+        }
+        timer.resume()
     }
 
     private func receiveNext(_ t: URLSessionWebSocketTask) {
@@ -216,6 +246,7 @@ final class CloudRelayTunnel: NSObject, URLSessionWebSocketDelegate, URLSessionT
 
     private func handleSocketDown(_ t: URLSessionWebSocketTask, error: Error?) {
         lock.lock()
+        pingTimer?.cancel(); pingTimer = nil
         if task !== t { lock.unlock(); return }
         task = nil
         wsOpen = false
@@ -238,6 +269,9 @@ final class CloudRelayTunnel: NSObject, URLSessionWebSocketDelegate, URLSessionT
         }
         if !wasOpened || isStopped { return }
         scheduleReconnect()
+        // 0.8.52：已连上的会话中途掉线，自动重连会话（界面显示「正在重新加载…」），不弹「重试」。
+        let cb = onDrop
+        if cb != nil { DispatchQueue.main.async { cb?() } }
     }
 
     private func scheduleReconnect() {
@@ -388,7 +422,8 @@ final class CloudRelayTunnel: NSObject, URLSessionWebSocketDelegate, URLSessionT
         let stop = stopped
         lock.unlock()
         closeSocket(fd)
-        if !stop {
+        // 0.8.52：只有当前活跃的本地连接结束时才轮换中继会话；被中继掉线踢掉的旧 fd 不再误杀新 WS。
+        if !stop && cf == fd {
             rotateRelaySession()
         }
     }

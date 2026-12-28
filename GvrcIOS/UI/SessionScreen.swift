@@ -85,6 +85,11 @@ struct SessionScreen: View {
         self.onExit = onExit
         let e = SessionEngine(cfg: req.cfg)
         _engine = StateObject(wrappedValue: e)
+        // 0.8.52：云端中继 WebSocket 中途断开时自动重连整个会话（显示「正在重新加载…」），
+        // 不再把画面踢到「连接已断开 / 重试」浮层。
+        req.relay?.onDrop = { [weak e] in
+            DispatchQueue.main.async { e?.reconnect() }
+        }
         let o = OpsState(engine: e, isCloudRelay: req.relay != nil)
         if req.relay != nil {
             // 0.8.43：云端中继默认走低码率（ipfrp 基础版实测稳定吞吐约 1.2~1.6Mbps），

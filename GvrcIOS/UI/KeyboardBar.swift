@@ -76,7 +76,10 @@ struct KeyboardBar: UIViewRepresentable {
     }
 
     func makeUIView(context: Context) -> UITextField {
-        let tf = UITextField()
+        // 0.8.52：自定义 UITextField，接管 deleteBackward()。之前用 editingChanged 差分发退格，
+        // 当隐藏输入框自身文本为空（或已删空）时系统 ⌫ 不会改变 text，editingChanged 不触发，
+        // 远端就收不到退格；微信输入法/系统键盘的删除键因此“按了没反应”，只有电脑键盘面板能用。
+        let tf = BackspaceReportingTextField()
         tf.backgroundColor = .clear
         tf.textColor = .clear
         tf.tintColor = .clear
@@ -94,6 +97,8 @@ struct KeyboardBar: UIViewRepresentable {
         tf.returnKeyType = .send
         tf.delegate = context.coordinator
         tf.addTarget(context.coordinator, action: #selector(Coordinator.editingChanged(_:)), for: .editingChanged)
+        context.coordinator.textField = tf
+        tf.onBackspaceWhenEmpty = { [weak c = context.coordinator] in c?.sendRawBackspace() }
         let bar = KeyboardAccessoryBar(frame: CGRect(x: 0, y: 0, width: UIScreen.main.bounds.width, height: 50))
         bar.autoresizingMask = [.flexibleWidth]
         bar.onSelect = { [weak c = context.coordinator] idx in c?.setTab?(idx) }
@@ -124,9 +129,22 @@ struct KeyboardBar: UIViewRepresentable {
         var setTab: ((Int) -> Void)?
         var close: (() -> Void)?
         weak var accessory: KeyboardAccessoryBar?
+        weak var textField: UITextField?
 
         init(engine: SessionEngine) {
             self.engine = engine
+        }
+
+        /// 0.8.52：隐藏输入框文本已为空时，系统键盘 ⌫ 不触发 editingChanged，由 deleteBackward() 回调补发远端退格。
+        func sendRawBackspace() {
+            Keys.backspace(engine)
+        }
+
+        /// 0.8.52：中文/日文/韩文正在组词（markedTextRange）时按删除只取消本地候选，不往远端发退格。
+        func isComposingMarkedText(_ tf: UITextField) -> Bool {
+            guard tf.markedTextRange != nil else { return false }
+            let lang = (tf.textInputMode?.primaryLanguage ?? "").lowercased()
+            return lang.hasPrefix("zh") || lang.hasPrefix("ja") || lang.hasPrefix("ko")
         }
 
         @objc func editingChanged(_ tf: UITextField) {
@@ -171,6 +189,24 @@ struct KeyboardBar: UIViewRepresentable {
         func textFieldShouldReturn(_ textField: UITextField) -> Bool {
             Keys.enter(engine)
             return false
+        }
+    }
+}
+
+/// 0.8.52：可感知 deleteBackward 的透明 UITextField。
+/// - 自身文本有内容时 super 会删掉字符 → editingChanged 差分照常发远端退格；
+/// - 文本已空 / 无法再删时 super 不改 text → editingChanged 不会触发，这里补发一次远端退格；
+/// - 中文输入法组词中（markedTextRange != nil）按 ⌫ 只是取消候选，不补发远端退格，避免误删远端文字。
+final class BackspaceReportingTextField: UITextField {
+    var onBackspaceWhenEmpty: (() -> Void)?
+
+    override func deleteBackward() {
+        let before = text ?? ""
+        let hadMarked = markedTextRange != nil
+        super.deleteBackward()
+        let after = text ?? ""
+        if before == after && !hadMarked {
+            onBackspaceWhenEmpty?()
         }
     }
 }
