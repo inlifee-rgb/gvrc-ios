@@ -120,15 +120,13 @@ struct DevicesPage: View {
         let onlineIds = Set(lanDevices.map { $0.announce.deviceId })
         let onlineAddrs = Set(lanDevices.map { $0.address })
         let cloudIds = Set(account.cloudHosts.map { $0.hostId })
-        let cloudAddrs = Set(account.cloudHosts.map { $0.lanIp }.filter { !$0.isEmpty })
-        let cloudNames = Set(account.cloudHosts.map { model.aliasName(keys: [$0.hostId], fallback: $0.name) })
         return Array(model.recent.filter { rec in
             if onlineIds.contains(rec.deviceId) || cloudIds.contains(rec.deviceId) { return false }
-            // 历史记录按 IP 存的：这台机器在线、地址归并到云同步设备，或显示名与云设备相同时，不再重复显示成「离线设备」
-            if !DeviceIds.isValid(rec.deviceId), let h = gvrcHostPart(rec.deviceId) {
-                if onlineAddrs.contains(h) || cloudAddrs.contains(h) { return false }
-                let shown = model.aliasName(keys: [rec.deviceId], fallback: rec.name)
-                if !shown.isEmpty && cloudNames.contains(shown) { return false }
+            // 同名或跨网段复用私网地址时保留原记录。仅合并本地已确认的端点。
+            if !DeviceIds.isValid(rec.deviceId), let h = gvrcHostPart(rec.deviceId), onlineAddrs.contains(h) {
+                if !rec.deviceId.contains(":") || lanDevices.contains(where: {
+                    $0.address == h && rec.deviceId == h + ":" + String($0.announce.controlPort)
+                }) { return false }
             }
             return true
         }.prefix(5))
@@ -149,6 +147,7 @@ struct DevicesPage: View {
                 V2Header(title: "我的设备", subtitle: subtitle) {
                     HeaderIconButton(systemName: "arrow.clockwise") {
                         if !model.scanning { model.scan() }
+                        account.refreshCloudHosts()
                     }
                     HeaderIconButton(systemName: "plus", primary: true) {
                         model.openManualConnect()
@@ -183,10 +182,11 @@ struct DevicesPage: View {
         GroupCard {
             if cloudOnly.isEmpty {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("正在同步账号下的电脑…")
+                    Text(account.cloudAvailable == false ? "暂时连不上云端" :
+                         account.cloudAvailable == true ? "账号下还没有电脑" : "正在同步账号下的电脑…")
                         .font(.system(size: 13.5, weight: .semibold))
                         .foregroundColor(Theme.ink)
-                    Text("在 Windows 端登录同一个无限猫账号后，电脑会自动出现在这里。")
+                    Text(account.cloudAvailable == false ? "同一局域网仍可直连。点右上角刷新重试。" : "在 Windows 端登录同一个无限猫账号后，电脑会自动出现在这里。")
                         .font(.system(size: 11.5))
                         .foregroundColor(Theme.muted)
                         .lineSpacing(3)
@@ -201,11 +201,16 @@ struct DevicesPage: View {
                         name: model.aliasName(keys: [h.hostId], fallback: h.name.isEmpty ? "我的电脑" : h.name),
                         image: account.cloudPreview(for: h),
                         state: h.online ? .online : .offline,
-                        meta: h.online ? (h.appVersion.isEmpty ? "云端在线" : "v" + h.appVersion + " · 云端") : "电脑端离线",
+                        meta: account.cloudAvailable == false ? "云端暂不可用 · 点按重试" :
+                            h.online ? (h.appVersion.isEmpty ? "云端在线" : "v" + h.appVersion + " · 云端") : "电脑端离线",
                         seedId: h.hostId,
+                        showTag: account.cloudAvailable != false,
                         cloud: true
                     ) {
-                        model.connectCloud(h)
+                        if account.cloudAvailable == false {
+                            account.refreshCloudHosts()
+                            model.showToast("正在重新同步设备…")
+                        } else { model.connectCloud(h) }
                     }
                 }
             }

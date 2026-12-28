@@ -65,8 +65,8 @@ final class AppModel: ObservableObject {
     @Published var infoDialog: InfoDialogState?
     @Published var detail: DeviceTarget?
     @Published var recentOpen = false
-    /// 详情页「文件传输 / 发送文件」进入会话后自动打开的面板（"files"）。
-    var pendingInitialPanel: String = ""
+    // 连接面板属于单次请求。较晚返回的查找结果不得替换已选中的会话。
+    private var lookupGeneration = 0
     /// 设备桌面壁纸预览：key = 设备 ID（最近连接里的 IP 也使用同一 key），value = 清晰壁纸（真实壁纸缓存或内置兜底）。
     @Published var previews: [String: UIImage] = [:]
 
@@ -110,33 +110,14 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// 0.8.42：把目标（9 位设备 ID / 旧历史里的 IP 或 IP:端口）对应回云同步主机。
+    /// 私网 IP 和别名在不同网络中经常重复，显式 IP 必须按原地址和端口连接。
     private func cloudHost(for target: String) -> CloudHost? {
-        let t = target.trimmingCharacters(in: .whitespacesAndNewlines)
-        var ipPart = t
-        if let i = t.firstIndex(of: ":") { ipPart = String(t[..<i]) }
-        let normalized = DeviceIds.normalize(t)
-        for h in AccountCenter.shared.cloudHosts {
-            if h.hostId == t || (DeviceIds.isValid(t) && normalized == h.hostId) { return h }
-            if !h.lanIp.isEmpty && (h.lanIp == t || h.lanIp == ipPart) { return h }
-        }
-        // 旧版本可能把同一条局域网记录按 192.168.x.x 存进了历史/收藏，且当时云端上报的 IP 已换；
-        // 目标不在手机当前网段且名称与某台云同步设备相同时，归并到该云设备走中继。
-        if !Discovery.isSameSubnetAsLocal(ipPart) {
-            let alias = aliasName(keys: [t, ipPart], fallback: "")
-            if !alias.isEmpty,
-               let matched = AccountCenter.shared.cloudHosts.first(where: {
-                   aliasName(keys: [$0.hostId], fallback: $0.name) == alias
-               }) {
-                return matched
-            }
-        }
-        return nil
+        return CloudHost.match(target, in: AccountCenter.shared.cloudHosts)
     }
 
     /// 0.8.42：点击云同步主机 → 同一 Wi-Fi 且地址确实同网段才走局域网直连，否则自动走云端中继（不再拿 192.168.x.x 硬连超时）。
     func connectCloud(_ h: CloudHost) {
-        guard h.online else {
+        guard h.online || usableLanDevice(forCloud: h) != nil else {
             showToast("电脑当前离线，请确认电脑端已打开新版无限猫并登录同一账号")
             return
         }
@@ -157,23 +138,30 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func connectCloudWithCode(_ h: CloudHost, name: String, code: String) {
+    private func connectCloudWithCode(_ h: CloudHost, name: String, code: String, initialPanel: String = "") {
+        guard session == nil else { return }
         if let d = usableLanDevice(forCloud: h) {
             startSession(host: d.address, port: d.announce.controlPort, mediaPort: d.announce.mediaPort,
-                         name: name, idForRecent: h.hostId, code: code)
+                         name: name, idForRecent: h.hostId, code: code, initialPanel: initialPanel)
             return
         }
-        connectCloudRelay(h, name: name, code: code)
+        guard let current = cloudHost(for: h.hostId), current.online else {
+            showToast("设备已离线，请刷新设备列表后重试")
+            return
+        }
+        connectCloudRelay(current, name: name, code: code, initialPanel: initialPanel)
     }
 
     /// 0.8.39：建立云端中继隧道（本地回环端口 → WebSocket → 被控电脑），成功后启动会话。
-    private func connectCloudRelay(_ h: CloudHost, name: String, code: String) {
+    private func connectCloudRelay(_ h: CloudHost, name: String, code: String, initialPanel: String) {
         let token = AccountCenter.shared.cloudToken
         guard !token.isEmpty else {
             showToast("请先登录无限猫账号，再连接云同步设备")
             return
         }
         pendingCloudTunnel?.stop()
+        lookupGeneration &+= 1
+        connecting = false
         let tunnel = CloudRelayTunnel(hostId: h.hostId, token: token)
         pendingCloudTunnel = tunnel
         showToast("正在建立云端连接…")
@@ -187,7 +175,7 @@ final class AppModel: ObservableObject {
             switch result {
             case .success(let eps):
                 self.startSession(host: "127.0.0.1", port: eps.controlPort, mediaPort: eps.mediaPort,
-                                  name: name, idForRecent: h.hostId, code: code, recordRecent: false, relay: tunnel)
+                                  name: name, idForRecent: h.hostId, code: code, recordRecent: false, relay: tunnel, initialPanel: initialPanel)
             case .failure(let err):
                 tunnel.stop()
                 let msg = (err as? LocalizedError)?.errorDescription ?? "无法连接云端中继，请稍后重试"
@@ -359,7 +347,6 @@ final class AppModel: ObservableObject {
 
     /// 设备详情页点击「进入桌面 / 重新连接」。
     func enterDesktop(target: DeviceTarget, initialPanel: String = "") {
-        pendingInitialPanel = initialPanel
         let saved = Prefs.savedCode(keys: [target.deviceId, target.ip ?? ""])
         let code: String
         if let s = saved, !s.isEmpty {
@@ -371,22 +358,22 @@ final class AppModel: ObservableObject {
                     title: "连接到 \(target.name)",
                     subtitle: "请输入被控电脑上显示的 6 位验证码；连接成功后会记住，下次无需再输。"
                 ) { [weak self] code in
-                    self?.connectByTarget(d.announce.deviceId, code: code, known: d)
+                    self?.connectByTarget(d.announce.deviceId, code: code, known: d, initialPanel: initialPanel)
                 }
             } else {
                 askCode(
                     title: "连接到 \(target.name)",
                     subtitle: "请输入对方被控端当前显示的 6 位验证码；连接成功后会记住，下次无需再输。"
                 ) { [weak self] code in
-                    self?.connectByTarget(target.deviceId, code: code)
+                    self?.connectByTarget(target.deviceId, code: code, initialPanel: initialPanel)
                 }
             }
             return
         }
         if target.online, let d = target.discovered {
-            connectByTarget(d.announce.deviceId, code: code, known: d)
+            connectByTarget(d.announce.deviceId, code: code, known: d, initialPanel: initialPanel)
         } else {
-            connectByTarget(target.deviceId, code: code)
+            connectByTarget(target.deviceId, code: code, initialPanel: initialPanel)
         }
     }
 
@@ -406,7 +393,10 @@ final class AppModel: ObservableObject {
     }
 
     func startSession(host: String, port: UInt16, mediaPort: UInt16, name: String, idForRecent: String, code: String,
-                      recordRecent: Bool = true, relay: CloudRelayTunnel? = nil) {
+                      recordRecent: Bool = true, relay: CloudRelayTunnel? = nil, initialPanel: String = "") {
+        guard session == nil else { relay?.stop(); return }
+        lookupGeneration &+= 1
+        connecting = false
         pendingCloudTunnel?.stop()
         pendingCloudTunnel = nil
         let preset = QualityPresets.byKey(quality)
@@ -421,30 +411,28 @@ final class AppModel: ObservableObject {
             expectedDeviceId: idForRecent
         )
         detail = nil
-        let panel = pendingInitialPanel
-        pendingInitialPanel = ""
         session = SessionRequest(cfg: cfg, displayName: name.isEmpty ? idForRecent : name,
-                                 deviceId: idForRecent, initialPanel: panel, relay: relay, recordRecent: recordRecent)
+                                 deviceId: idForRecent, initialPanel: initialPanel, relay: relay, recordRecent: recordRecent)
     }
 
-    func connectByTarget(_ targetRaw: String, code: String, known: DiscoveredDevice? = nil) {
+    func connectByTarget(_ targetRaw: String, code: String, known: DiscoveredDevice? = nil, initialPanel: String = "") {
+        guard session == nil else { return }
         let target = targetRaw.trimmingCharacters(in: .whitespacesAndNewlines)
         let pwd = code.trimmingCharacters(in: .whitespacesAndNewlines)
         if pwd.isEmpty {
             showToast("请输入验证码")
             return
         }
-        // 0.8.42：云同步设备无论从云列表、最近连接、收藏还是旧 IP 记录进入，都统一走云同步路由；
-        // 同一局域网可直达才直连，否则走云端中继，绝不再拿不可达的 192.168.x.x 私网 IP 硬连超时。
-        if let h = cloudHost(for: target), h.online {
+        // 只对设备 ID 使用云端路由，手动输入的 IP 不被同名设备代替。
+        if let h = cloudHost(for: target), h.online || usableLanDevice(forCloud: h) != nil {
             let nm = aliasName(keys: [h.hostId], fallback: h.name.isEmpty ? "我的电脑" : h.name)
-            connectCloudWithCode(h, name: nm, code: pwd)
+            connectCloudWithCode(h, name: nm, code: pwd, initialPanel: initialPanel)
             return
         }
         let (ip, port) = parseEndpoint(target)
         if let ip = ip {
             // 0.8.26：如果这台 IP 正是已发现的设备，直接用 9 位设备 ID 记账，不再生成一条 IP 版历史记录
-            if let d = devices.first(where: { $0.address == ip && (port == Limits.defaultControlPort || port == $0.announce.controlPort) }) {
+            if let d = devices.first(where: { $0.address == ip && (!target.contains(":") || port == $0.announce.controlPort) }) {
                 let did = d.announce.deviceId
                 startSession(
                     host: d.address,
@@ -452,12 +440,12 @@ final class AppModel: ObservableObject {
                     mediaPort: d.announce.mediaPort,
                     name: aliasName(keys: [did], fallback: d.announce.name.isEmpty ? did : d.announce.name),
                     idForRecent: did,
-                    code: pwd
+                    code: pwd, initialPanel: initialPanel
                 )
                 return
             }
             startSession(host: ip, port: port, mediaPort: Limits.defaultMediaPort,
-                         name: aliasName(keys: [target, ip], fallback: ip), idForRecent: target, code: pwd)
+                         name: aliasName(keys: [target, ip], fallback: ip), idForRecent: target, code: pwd, initialPanel: initialPanel)
             return
         }
         let id = DeviceIds.normalize(target)
@@ -465,25 +453,28 @@ final class AppModel: ObservableObject {
             showToast("设备 ID 应为 9 位数字，或填写被控端 IP 地址")
             return
         }
-        if let d = known ?? devices.first(where: { $0.announce.deviceId == id }) {
+        if let d = (known?.announce.deviceId == id ? known : nil) ?? devices.first(where: { $0.announce.deviceId == id }) {
             startSession(
                 host: d.address,
                 port: d.announce.controlPort,
                 mediaPort: d.announce.mediaPort,
                 name: aliasName(keys: [id], fallback: d.announce.name.isEmpty ? id : d.announce.name),
                 idForRecent: id,
-                code: pwd
+                code: pwd, initialPanel: initialPanel
             )
             return
         }
-        if connecting { return }
+        pendingCloudTunnel?.stop()
+        pendingCloudTunnel = nil
+        lookupGeneration &+= 1
+        let generation = lookupGeneration
         connecting = true
         showToast("正在局域网内查找设备 \(DeviceIds.format(id)) …")
+        let unicast = scanUnicastTargets()
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let unicast = self?.scanUnicastTargets() ?? []
             let found = Discovery.resolve(deviceId: id, windowMs: 1200, attempts: 2, unicast: unicast)
             DispatchQueue.main.async {
-                guard let self = self else { return }
+                guard let self = self, generation == self.lookupGeneration, self.session == nil else { return }
                 self.connecting = false
                 if let found = found {
                     self.startSession(
@@ -492,7 +483,7 @@ final class AppModel: ObservableObject {
                         mediaPort: found.announce.mediaPort,
                         name: self.aliasName(keys: [id], fallback: found.announce.name.isEmpty ? id : found.announce.name),
                         idForRecent: id,
-                        code: pwd
+                        code: pwd, initialPanel: initialPanel
                     )
                 } else {
                     self.showToast("设备 ID 不存在或不在线，请确认被控端已启动并在同一局域网")

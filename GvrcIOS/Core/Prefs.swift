@@ -2,6 +2,7 @@ import Foundation
 import Security
 import Combine
 import UIKit
+import ImageIO
 
 struct FavoriteDevice: Codable, Identifiable {
     var name: String = ""
@@ -412,6 +413,46 @@ struct AccountError: Error {
     init(_ message: String) { self.message = message }
 }
 
+// Only the configured HTTPS origin receives account headers. A preview response
+// may not redirect an authenticated request or grow beyond the wallpaper limit.
+private final class PreviewDownload: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    static let limit = 2_000_000
+    private var bytes = Data()
+    private let complete: (Data?) -> Void
+    init(_ completion: @escaping (Data?) -> Void) { self.complete = completion }
+
+    func start(_ request: URLRequest) {
+        let config = URLSessionConfiguration.ephemeral
+        config.httpShouldSetCookies = false
+        config.timeoutIntervalForResource = 15
+        // A serial delegate queue owns all mutation of bytes.
+        let session = URLSession(configuration: config, delegate: self, delegateQueue: nil)
+        session.dataTask(with: request).resume()
+        session.finishTasksAndInvalidate()
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                    completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+              response.expectedContentLength <= Int64(Self.limit) else { completionHandler(.cancel); return }
+        completionHandler(.allow)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        if data.count > Self.limit - bytes.count { dataTask.cancel(); return }
+        bytes.append(data)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        complete(error == nil && bytes.count > 100 ? bytes : nil)
+    }
+}
+
 enum AccountAPI {
     /// 只走用户购买的 ipfrp，HTTPS 经 app.dorimi.cn:61625 加密，不再经过阿里云
     static let origin = "https://app.dorimi.cn:61625"
@@ -503,22 +544,34 @@ enum AccountAPI {
         }
     }
 
-    /// 0.8.38：带 Bearer 拉取主机桌面壁纸（previewUrl 形如 /api/v1/hosts/<id>/preview?v=...）。
+    static func previewEndpoint(_ path: String, origin: String) -> URL? {
+        guard !path.isEmpty, !path.hasPrefix("//"), !path.contains("\\"),
+              let base = URL(string: origin), base.scheme == "https",
+              let url = URL(string: path.hasPrefix("/") ? origin + path : path),
+              url.scheme?.lowercased() == "https", url.host?.lowercased() == base.host?.lowercased(),
+              (url.port ?? 443) == (base.port ?? 443), url.user == nil, url.password == nil, url.fragment == nil,
+              url.path.hasPrefix("/api/v1/hosts/"), url.path.hasSuffix("/preview") else { return nil }
+        return url
+    }
+
     static func fetchPreview(path: String, token: String, completion: @escaping (Data?) -> Void) {
-        guard !path.isEmpty, !token.isEmpty else { completion(nil); return }
-        let urlStr = path.hasPrefix("http") ? path : (origin + path)
-        guard let url = URL(string: urlStr) else { completion(nil); return }
-        var req = URLRequest(url: url)
-        req.cachePolicy = .useProtocolCachePolicy
-        req.timeoutInterval = 15
-        req.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
-        URLSession.shared.dataTask(with: req) { data, resp, _ in
-            if let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode), let d = data, d.count > 100 {
-                completion(d)
-            } else {
-                completion(nil)
-            }
-        }.resume()
+        guard !token.isEmpty, let url = previewEndpoint(path, origin: origin) else { completion(nil); return }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 12
+        request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+        PreviewDownload(completion).start(request)
+    }
+
+    static func thumbnail(_ data: Data) -> UIImage? {
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: 960,
+            kCGImageSourceShouldCacheImmediately: true
+        ]
+        guard let src = CGImageSourceCreateWithData(data as CFData, nil),
+              let image = CGImageSourceCreateThumbnailAtIndex(src, 0, options as CFDictionary) else { return nil }
+        return UIImage(cgImage: image)
     }
 }
 
@@ -537,8 +590,8 @@ struct CloudHost: Identifiable, Equatable {
     var previewUrl: String = ""
 
     init(dict: [String: Any]) {
-        id = dict["id"] as? String ?? ""
-        hostId = dict["hostId"] as? String ?? ""
+        hostId = DeviceIds.normalize(dict["hostId"] as? String)
+        id = (dict["id"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? hostId
         name = (dict["name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "我的电脑"
         platform = dict["platform"] as? String ?? "windows"
         appVersion = dict["appVersion"] as? String ?? ""
@@ -550,10 +603,18 @@ struct CloudHost: Identifiable, Equatable {
         previewUrl = dict["previewUrl"] as? String ?? ""
     }
 
-    var urlKey: String { id + "|" + previewUrl }
+    var urlKey: String { id + "|" + hostId + "|" + previewUrl }
+
+    static func match(_ target: String, in hosts: [CloudHost]) -> CloudHost? {
+        let key = DeviceIds.normalize(target)
+        guard key.count == 9 else { return nil }
+        return hosts.first(where: { $0.hostId == key })
+    }
 
     static func == (a: CloudHost, b: CloudHost) -> Bool {
-        return a.id == b.id && a.name == b.name && a.online == b.online && a.lanIp == b.lanIp && a.previewUrl == b.previewUrl && a.appVersion == b.appVersion
+        return a.id == b.id && a.hostId == b.hostId && a.name == b.name && a.online == b.online
+            && a.lanIp == b.lanIp && a.controlPort == b.controlPort && a.mediaPort == b.mediaPort
+            && a.previewUrl == b.previewUrl && a.appVersion == b.appVersion
     }
 }
 
@@ -564,10 +625,21 @@ final class AccountCenter: ObservableObject {
     @Published private(set) var syncing = false
     /// 0.8.38：账号云同步主机与桌面壁纸预览
     @Published var cloudHosts: [CloudHost] = []
+    @Published private(set) var cloudAvailable: Bool?
     @Published var cloudPreviews: [String: UIImage] = [:]
     private var cloudTimer: Timer?
     private var hostingBusy = false
     private var previewLoading: Set<String> = []
+    private var cloudGeneration = 0
+
+    private func resetCloud() {
+        cloudGeneration &+= 1
+        cloudAvailable = nil
+        hostingBusy = false
+        previewLoading.removeAll()
+        if !cloudHosts.isEmpty { cloudHosts = [] }
+        if !cloudPreviews.isEmpty { cloudPreviews.removeAll() }
+    }
 
     private let d = UserDefaults.standard
     private let kInstall = "gvrc.account.installId"
@@ -603,11 +675,14 @@ final class AccountCenter: ObservableObject {
         d.set(s.deviceId, forKey: kDeviceId)
         d.set(s.deviceToken, forKey: kDeviceToken)
         d.set(s.deviceCount, forKey: kDeviceCount)
-        if Thread.isMainThread {
+        let apply = {
+            if self.snapshot.accountId != s.accountId || self.snapshot.email != s.email ||
+                self.snapshot.accessToken != s.accessToken || self.snapshot.deviceToken != s.deviceToken {
+                self.resetCloud()
+            }
             self.snapshot = s
-        } else {
-            DispatchQueue.main.async { self.snapshot = s }
         }
+        if Thread.isMainThread { apply() } else { DispatchQueue.main.async(execute: apply) }
     }
 
     /// App 启动时静默注册匿名设备身份；不弹窗、不阻塞主流程。
@@ -684,41 +759,46 @@ final class AccountCenter: ObservableObject {
 
     /// 0.8.38：拉取 /hosts 并下载每台主机的壁纸预览（带 Bearer）。
     func refreshCloudHosts() {
-        guard !snapshot.email.isEmpty else {
-            if !cloudHosts.isEmpty { cloudHosts = [] }
-            return
-        }
         let token = cloudToken
-        guard !token.isEmpty, !hostingBusy else { return }
+        guard !snapshot.email.isEmpty else { resetCloud(); return }
+        guard !token.isEmpty else { resetCloud(); cloudAvailable = false; return }
+        guard !hostingBusy else { return }
+        let generation = cloudGeneration
         hostingBusy = true
         AccountAPI.listHosts(token: token) { [weak self] result in
             DispatchQueue.main.async {
-                guard let self = self else { return }
+                guard let self = self, self.cloudGeneration == generation else { return }
                 self.hostingBusy = false
-                switch result {
-                case .success(let raw):
-                    let hosts = raw.map { CloudHost(dict: $0) }
-                    if hosts != self.cloudHosts { self.cloudHosts = hosts }
-                    let live = Set(hosts.map { $0.id })
-                    for key in self.cloudPreviews.keys where !live.contains(key) {
-                        self.cloudPreviews.removeValue(forKey: key)
+                guard case .success(let raw) = result else {
+                    self.cloudAvailable = false
+                    // Keep the list across temporary outages without showing stale cloud reachability.
+                    if self.cloudHosts.contains(where: { $0.online }) {
+                        self.cloudHosts = self.cloudHosts.map { var h = $0; h.online = false; return h }
                     }
-                    for h in hosts {
-                        guard !h.previewUrl.isEmpty else { continue }
-                        let cacheKey = h.urlKey
-                        if self.cloudPreviews[cacheKey] != nil { continue }
-                        if self.previewLoading.contains(cacheKey) { continue }
-                        self.previewLoading.insert(cacheKey)
-                        AccountAPI.fetchPreview(path: h.previewUrl, token: token) { [weak self] data in
-                            DispatchQueue.main.async {
-                                self?.previewLoading.remove(cacheKey)
-                                guard let self = self, let d = data, let img = UIImage(data: d) else { return }
-                                self.cloudPreviews[cacheKey] = img
-                            }
+                    return
+                }
+                if self.cloudAvailable != true { self.cloudAvailable = true }
+                var seen = Set<String>()
+                let hosts = raw.map { CloudHost(dict: $0) }.filter {
+                    DeviceIds.isValid($0.hostId) && seen.insert($0.hostId).inserted
+                }
+                if hosts != self.cloudHosts { self.cloudHosts = hosts }
+                let live = Set(hosts.map { $0.urlKey })
+                for key in Array(self.cloudPreviews.keys) where !live.contains(key) {
+                    self.cloudPreviews.removeValue(forKey: key)
+                }
+                for h in hosts where !h.previewUrl.isEmpty {
+                    let key = h.urlKey
+                    if self.cloudPreviews[key] != nil || !self.previewLoading.insert(key).inserted { continue }
+                    AccountAPI.fetchPreview(path: h.previewUrl, token: token) { [weak self] data in
+                        let image = data.flatMap { AccountAPI.thumbnail($0) }
+                        DispatchQueue.main.async {
+                            guard let self = self, self.cloudGeneration == generation else { return }
+                            self.previewLoading.remove(key)
+                            guard let image = image, self.cloudHosts.contains(where: { $0.urlKey == key }) else { return }
+                            self.cloudPreviews[key] = image
                         }
                     }
-                case .failure:
-                    break
                 }
             }
         }
