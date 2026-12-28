@@ -495,6 +495,7 @@ struct SessionScreen: View {
         }
         .onChange(of: paused) { value in
             if value {
+                if ops.micOn || audio.micOn { ops.onMic(false) }
                 desktopView = false
                 toolbarVisible = true
                 showKbPanel = false
@@ -506,6 +507,14 @@ struct SessionScreen: View {
         .onChange(of: ops.viewOnly) { enabled in
             engine.viewOnly = enabled
             if enabled {
+                if ops.muteHost {
+                    ops.muteHost = false
+                    engine.hostConfig(key: Msg.cfgMute, value: false)
+                }
+                if ops.privacy {
+                    ops.privacy = false
+                    engine.hostConfig(key: Msg.cfgPrivacy, value: false)
+                }
                 transfer.resetForReconnect(viewOnly: true)
                 if ops.panel == "files" { ops.panel = "" }
                 if ops.micOn || audio.micOn { ops.onMic(false) }
@@ -816,7 +825,7 @@ struct SessionScreen: View {
             if !audio.message.isEmpty { ops.toast(audio.message) }
         }
         ops.onMic = { on in
-            let allowed = on && !ops.viewOnly && !wasBackground && engine.state == .connected
+            let allowed = on && !ops.viewOnly && !wasBackground && !engine.paused && engine.state == .connected
             ops.micOn = allowed
             if on && !allowed {
                 ops.toast(ops.viewOnly ? "关闭仅观看后才能使用麦克风" : "请在连接后使用麦克风")
@@ -825,7 +834,10 @@ struct SessionScreen: View {
             audio.setMic(allowed)
         }
         ops.onVolume = { v in audio.volume = v }
-        engine.onHostNotice = { text in ops.toast(text) }
+        engine.onHostNotice = { text in
+            if text.hasPrefix("电脑静音未生效") { ops.muteHost = false }
+            ops.toast(text)
+        }
         engine.onSessionReset = { transfer.resetForReconnect() }
         engine.onClipboard = { text in
             handleClipboard(text)
@@ -929,6 +941,7 @@ struct SessionScreen: View {
         ops.clearPasswordSession()
         ops.isCloudRelay = false
         ops.privacy = false
+        ops.muteHost = false
         zoomCtl.reset()
         ops.displays = []
         ops.displayIndex = 0
@@ -945,6 +958,7 @@ struct SessionScreen: View {
         guard let b = backTarget else { return }
         backTarget = nil
         ops.privacy = false
+        ops.muteHost = false
         zoomCtl.reset()
         ops.displays = []
         ops.displayIndex = 0

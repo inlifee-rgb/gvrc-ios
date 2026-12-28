@@ -114,7 +114,7 @@ final class OpsState: ObservableObject {
         return passwordDevice.isEmpty ? temporaryPassword : LocalSecrets.get("unlock." + passwordDevice)
     }
     @Published var lockOnEnd = SessionPrefs.lockOnEnd
-    @Published var muteHost = SessionPrefs.muteHost
+    @Published var muteHost = false
     @Published var privacy = false // 暂停只跟随当前连接
 
     // 屏幕
@@ -1001,16 +1001,15 @@ struct SecurityPage: View {
                         .padding(.top, 6)
                     OpsGroupLabel("远程期间")
                     OpsCard {
-                        OpsSwitchRow(title: "远程结束后，被控端锁屏", sub: "最后一路远控结束时锁定被控端桌面", isOn: $ops.lockOnEnd) { v in
+                        OpsSwitchRow(title: "远程结束后，被控端锁屏", sub: "任一控制端请求后，最后一路退出时锁屏", isOn: $ops.lockOnEnd) { v in
                             SessionPrefs.lockOnEnd = v
                             ops.engine.hostConfig(key: Msg.cfgLockOnEnd, value: v)
-                            ops.toast(v ? "已开启：远程结束后锁屏被控端" : "已关闭：远程结束后不锁屏")
+                            ops.toast(v ? "已开启：远程结束后锁屏被控端" : "已撤销本机的锁屏请求")
                         }
                         OpsDivider()
-                        OpsSwitchRow(title: "被控端静音运行", sub: "开启后将被控端设置为静音，控制端仍能播放被控端声音", isOn: $ops.muteHost) { v in
-                            SessionPrefs.muteHost = v
+                        OpsSwitchRow(title: "被控端静音运行", sub: "仅本次连接。新版电脑端在所有静音请求结束后恢复原状态", isOn: $ops.muteHost) { v in
                             ops.engine.hostConfig(key: Msg.cfgMute, value: v)
-                            ops.toast(v ? "已开启：被控端静音运行" : "已关闭：被控端恢复声音")
+                            ops.toast(v ? "已请求电脑静音" : "已撤销本机的静音请求")
                         }
                         OpsDivider()
                         OpsRow(title: "暂停远程画面", value: ops.privacy ? "本机已请求" : "未请求", icon: "lock.shield", action: { showPrivacy = true })

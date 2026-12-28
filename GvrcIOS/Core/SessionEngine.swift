@@ -383,7 +383,7 @@ final class SessionEngine: ObservableObject {
 
     /// 主机设置同步。
     func hostConfig(key: UInt8, value: Bool) {
-        guard !viewOnly else { return }
+        guard !viewOnly || (!value && (key == Msg.cfgMute || key == Msg.cfgPrivacy)) else { return }
         if key == Msg.cfgPrivacy {
             if value { releaseInputs() }
             requestedPause = value
@@ -422,8 +422,8 @@ final class SessionEngine: ObservableObject {
     }
 
     func setAudio(_ enabled: Bool) { client?.setAudio(enabled) }
-    func setMic(_ enabled: Bool) { client?.setMic(enabled && !viewOnly) }
-    func sendMicPcm(_ pcm: [UInt8]) { if !viewOnly { client?.sendMicPcm(pcm) } }
+    func setMic(_ enabled: Bool) { client?.setMic(enabled && !viewOnly && !paused) }
+    func sendMicPcm(_ pcm: [UInt8]) { if !viewOnly && !paused { client?.sendMicPcm(pcm) } }
 
     private func handleAccessUnit(_ au: [UInt8], keyframe: Bool, generation: Int) {
         lock.lock()

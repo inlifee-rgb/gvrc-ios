@@ -324,11 +324,6 @@ enum SessionPrefs {
         get { d.bool(forKey: "gvrc.s.lockOnEnd") }
         set { d.set(newValue, forKey: "gvrc.s.lockOnEnd") }
     }
-    static var muteHost: Bool {
-        get { d.bool(forKey: "gvrc.s.muteHost") }
-        set { d.set(newValue, forKey: "gvrc.s.muteHost") }
-    }
-
     // 屏幕
     static var fastSwitchScreen: Bool {
         get { d.bool(forKey: "gvrc.s.fastSwitch") }
