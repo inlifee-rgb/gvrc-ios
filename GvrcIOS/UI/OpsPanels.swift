@@ -53,7 +53,7 @@ final class OpsState: ObservableObject {
     var lastNy: Float = 0.5
     var lastActivityAt = Date()
 
-    /// ""=无面板；ops/system/more/tools/security/periph/display/quality/guide/netstat/windows
+    /// 空字符串表示无面板。signal 由顶部直达，netstat 由「更多」进入。
     @Published var panel: String = ""
     @Published var scaleFill = false
     @Published var notice: String?
@@ -349,6 +349,7 @@ private struct OpsSwitchRow: View {
 
 /// 标题栏 `‹ 标题`（图3~图10 顶部样式）。
 private struct OpsPageHeader: View {
+    @EnvironmentObject private var ops: OpsState
     let title: String
     let onBack: () -> Void
     var body: some View {
@@ -365,9 +366,14 @@ private struct OpsPageHeader: View {
             Text(title)
                 .font(.system(size: 17, weight: .semibold))
                 .foregroundColor(Glass.ink)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
             Spacer(minLength: 0)
+            // 关闭按钮和返回同属页头，确认弹窗出现时两者都在遮罩后面。
+            PanelCloseButton { ops.panel = "" }
         }
-        .padding(.horizontal, 8)
+        .padding(.leading, 8)
+        .padding(.trailing, 6)
         .padding(.vertical, 2)
         .background(Glass.card)
     }
@@ -749,7 +755,7 @@ struct OpsMainPage: View {
                         })
                         .padding(.horizontal, 12)
                         .padding(.top, 10)
-                        Text(ops.virtualMouse ? "滑动移动指针，轻点左键，双指滑动滚轮" : "轻点直接定位，放大后单指移动画面，松手停在原位")
+                        Text(ops.virtualMouse ? "滑动移动指针，轻点左键，双指滑动滚轮" : "轻点定位，放大后单指拖动画面。快甩可滑行，轻按即停")
                             .font(.system(size: 12))
                             .foregroundColor(Glass.muted)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -1354,7 +1360,7 @@ struct GuidePage: View {
                         OpsDivider()
                         OpsRow(title: "单指滑动", sub: "原始比例下滚动页面，左右滑动可横向滚动表格")
                         OpsDivider()
-                        OpsRow(title: "放大后单指拖动", sub: "松手停在原位，可留出键盘空间，点「还原」复位")
+                        OpsRow(title: "放大后单指拖动", sub: "慢拖停稳后松手，可为键盘留空。快甩后轻按可停，点「还原」复位")
                         OpsRow(title: "长按后拖动", sub: "选择文字或拖动窗口")
                         OpsDivider()
                         OpsRow(title: "双指捏合", sub: "缩放 1× 到 8×，放大后单指移动画面")

@@ -171,7 +171,13 @@ struct SessionScreen: View {
                 VStack(spacing: 0) {
                     HStack(alignment: .top, spacing: 8) {
                         Button {
-                            exitSession()
+                            if showKbPanel {
+                                showKbPanel = false
+                                hideKeyboard()
+                                markActivity()
+                            } else {
+                                exitSession()
+                            }
                         } label: {
                             Image(systemName: "chevron.left")
                                 .font(.system(size: 17, weight: .semibold))
@@ -179,7 +185,10 @@ struct SessionScreen: View {
                                 .frame(width: 36, height: 36)
                                 .background(Color(hex: 0x000000, alpha: 0.35))
                                 .clipShape(Circle())
+                                .frame(width: 48, height: 48)
+                                .contentShape(Rectangle())
                         }
+                        .accessibilityLabel(showKbPanel ? "返回远程画面" : "退出远控")
                         .buttonStyle(PlainButtonStyle())
 
                         VStack(alignment: .leading, spacing: 4) {
@@ -592,8 +601,11 @@ struct SessionScreen: View {
                 engine.resumeConnection()
             }
         }
+        .onChange(of: ops.panel) { panel in
+            if panel.isEmpty { markActivity() }
+        }
         .onChange(of: showKbPanel) { on in
-            if !on { kbTab = 0 }
+            if !on { kbTab = 0; markActivity() }
         }
         .onChange(of: kbTab) { t in
             if t != 0 { hideKeyboard() }
@@ -645,12 +657,7 @@ struct SessionScreen: View {
                         .accessibilityHidden(ops.panel != "ops")
                         .allowsHitTesting(ops.panel == "ops")
                     if ops.panel != "ops" {
-                        panelView
-                        if !files {
-                            PanelCloseButton { ops.panel = ""; markActivity() }
-                                .padding(.trailing, 6)
-                                .padding(.top, 2)
-                        }
+                        panelView.environmentObject(ops)
                     }
                 }
                     .frame(width: width, height: height)
@@ -710,8 +717,8 @@ struct SessionScreen: View {
             QualityPage(ops: ops, onBack: { ops.panel = "ops" })
         case "guide":
             GuidePage(onBack: { ops.panel = "more" })
-        case "netstat":
-            NetStatusPage(stats: engine.stats, onBack: { ops.panel = "more" })
+        case "netstat", "signal":
+            NetStatusPage(stats: engine.stats, onBack: { ops.panel = ops.panel == "netstat" ? "more" : "" })
         case "files":
             FileTransferPage(manager: transfer, onClose: { ops.panel = "" })
         default:
@@ -745,8 +752,12 @@ struct SessionScreen: View {
     private var signalBadge: some View {
         let q = signalQuality(engine.stats)
         return SignalBadgeView(level: q.level, color: q.color, text: q.text) {
-            ops.open("netstat")
+            markActivity()
+            if showKbPanel { showKbPanel = false; hideKeyboard() }
+            ops.open("signal")
         }
+        .accessibilityLabel("网络状态")
+        .accessibilityValue(q.text)
     }
 
     private func signalQuality(_ s: SessionStats) -> (level: Int, color: Color, text: String) {
