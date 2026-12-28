@@ -60,6 +60,7 @@ enum MsgType: UInt8 {
     case desktopState = 43   // 0.29.1 对齐：host -> viewer [u8 state] 0=正常桌面 1=锁屏/登录界面 2=其他
     case filePause = 44      // viewer -> host [u32 id][u8 paused] 下载流控
     case dirOp = 45          // viewer -> host [u32 reqId][u8 op][str path][str newName]
+    case clipboardSync = 47   // 仅订阅之后的新文本
     case autoUnlock = 46     // viewer -> host (0.8.15): 手动解锁 [str password]；仅 Winlogon 安全桌面才注入，结果回 HostNotice
 }
 
@@ -367,6 +368,11 @@ enum Msg {
 
     static func key(vk: UInt16, scan: UInt16, flags: UInt8) -> [UInt8] {
         BodyWriter().u16(vk).u16(scan).u8(flags).toBytes()
+    }
+
+    static func clipboardSync(_ enabled: Bool) -> [UInt8] { [enabled ? 1 : 0] }
+    static func clipboardFits(_ text: String) -> Bool {
+        text.utf8.count <= Int(UInt16.max) && !text.utf8.contains(0)
     }
 
     static func clipboard(text: String) -> [UInt8] {

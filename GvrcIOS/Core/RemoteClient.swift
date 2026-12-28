@@ -537,7 +537,12 @@ final class RemoteClient {
     }
 
     /// 把本机剪贴板文本发送到被控端。
+    func setClipboardSync(_ enabled: Bool) {
+        sendFrame(type: MsgType.clipboardSync.rawValue, body: Msg.clipboardSync(enabled))
+    }
+
     func sendClipboard(text: String) {
+        guard Msg.clipboardFits(text) else { return }
         sendFrame(type: MsgType.clipboard.rawValue, body: Msg.clipboard(text: text))
     }
 

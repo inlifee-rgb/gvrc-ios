@@ -94,6 +94,9 @@ struct SessionScreen: View {
         _curDeviceId = State(initialValue: req.deviceId)
     }
 
+    private var clipboardOn: Bool {
+        ops.clipboardEnabled && !ops.viewOnly && !paused && !wasBackground && scenePhase == .active
+    }
     private var paused: Bool { engine.state == .connected && (ops.privacy || engine.stats.videoPaused) }
 
     var body: some View {
@@ -487,6 +490,9 @@ struct SessionScreen: View {
         .onChange(of: audio.message) { text in
             if !text.isEmpty { ops.toast(text) }
         }
+        .onChange(of: clipboardOn) { enabled in
+            if engine.state == .connected { engine.setClipboardSync(enabled) }
+        }
         .onChange(of: paused) { value in
             if value {
                 desktopView = false
@@ -854,6 +860,7 @@ struct SessionScreen: View {
         if ops.muteHost {
             engine.hostConfig(key: Msg.cfgMute, value: true)
         }
+        engine.setClipboardSync(clipboardOn)
         engine.requestDisplays()
     }
 
@@ -894,7 +901,7 @@ struct SessionScreen: View {
     }
 
     private func handleClipboard(_ text: String) {
-        guard ops.clipboardEnabled, !ops.viewOnly, !wasBackground,
+        guard clipboardOn,
               UIApplication.shared.applicationState == .active else { return }
         UIPasteboard.general.string = text
         ops.toast("已同步电脑剪贴板")

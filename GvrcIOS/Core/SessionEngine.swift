@@ -273,7 +273,7 @@ final class SessionEngine: ObservableObject {
             },
             onStatsChanged: {},
             onClipboard: { [weak self] text in
-                DispatchQueue.main.async { if let self = self, self.isCurrent(gen), !self.viewOnly { self.onClipboard?(text) } }
+                DispatchQueue.main.async { if let self = self, self.isCurrent(gen), !self.viewOnly, !self.paused, Msg.clipboardFits(text) { self.onClipboard?(text) } }
             },
             onFileResult: { [weak self] id, ok, msg in
                 guard let self = self, self.isCurrent(gen) else { return }
@@ -358,8 +358,9 @@ final class SessionEngine: ObservableObject {
     }
 
     /// 发送本机剪贴板文本到被控端。
+    func setClipboardSync(_ enabled: Bool) { client?.setClipboardSync(enabled && !viewOnly && !paused) }
     func sendClipboard(_ text: String) {
-        guard !viewOnly else { return }
+        guard !viewOnly && !paused else { return }
         client?.sendClipboard(text: text)
     }
 

@@ -61,6 +61,7 @@ final class FileTransferManager: ObservableObject {
         var accepted: UInt64?
         var finishing = false
         var lastProgress = SessionEngine.nowMs()
+        var verifying = false
         let part: URL?
         let name: String
         let size: UInt64
@@ -222,7 +223,7 @@ final class FileTransferManager: ObservableObject {
     private func watch(_ j: Job) {
         DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self, weak j] in
             guard let self = self, let j = j, self.job(j.id) === j else { return }
-            let expired = j.synced { !j.paused && SessionEngine.nowMs() &- j.lastProgress >= 30_000 }
+            let expired = j.synced { !j.paused && SessionEngine.nowMs() &- j.lastProgress >= (j.verifying ? 120_000 : 30_000) }
             if expired { self.fail(j, "等待传输确认超时，请重试") }
             else { self.watch(j) }
         }
@@ -303,9 +304,9 @@ final class FileTransferManager: ObservableObject {
                 }
             }
             guard j.ready() else { return }
-            j.synced { j.finishing = true; j.paused = false; j.lastProgress = SessionEngine.nowMs() }
+            j.synced { j.finishing = true; j.paused = false; j.verifying = !prefix.isEmpty; j.lastProgress = SessionEngine.nowMs() }
             guard j.client.sendFileFinish(id: j.id, prefix: prefix) else { fail(j, "未能发送完成确认"); return }
-            update(j) { $0.got = j.size; $0.message = "已发送，等待被控端保存…" }
+            update(j) { $0.got = j.size; $0.message = prefix.isEmpty ? "已发送，等待被控端保存…" : "已发送，电脑正在校验断点…" }
             watch(j)
         } catch { fail(j, "无法读取所选文件，请重新选择") }
     }
@@ -428,7 +429,8 @@ final class FileTransferManager: ObservableObject {
                         defer { try? fh.close() }
                         proof = try self.readPrefix(j, fh, offset)
                     }
-                    guard j.synced({ j.lastProgress = SessionEngine.nowMs(); return j.active }) else { return }
+                    guard j.synced({ j.verifying = offset > 0; j.lastProgress = SessionEngine.nowMs(); return j.active }) else { return }
+                    if offset > 0 { self.update(j) { $0.message = "电脑正在校验断点…" } }
                     c.requestDownload(id: j.id, fromOffset: offset, path: entry.path, prefix: proof)
                     self.watch(j)
                 } catch { self.fail(j, "读取断点失败，请重新下载", cancel: false, discard: true) }
@@ -441,6 +443,7 @@ final class FileTransferManager: ObservableObject {
         let first = j.synced { () -> Bool in
             guard j.active && j.accepted == nil else { return false }
             j.accepted = value
+            j.verifying = false
             j.lastProgress = SessionEngine.nowMs()
             j.condition.broadcast()
             return true
