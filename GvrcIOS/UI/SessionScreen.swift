@@ -638,9 +638,23 @@ struct SessionScreen: View {
                 Color.black.opacity(0.22)
                     .contentShape(Rectangle())
                     .onTapGesture { ops.panel = ""; markActivity() }
-                panelView
+                ZStack(alignment: .topTrailing) {
+                    // Retain the root scroll position while visiting a settings page.
+                    OpsMainPage(ops: ops)
+                        .opacity(ops.panel == "ops" ? 1 : 0)
+                        .accessibilityHidden(ops.panel != "ops")
+                        .allowsHitTesting(ops.panel == "ops")
+                    if ops.panel != "ops" {
+                        panelView
+                        if !files {
+                            PanelCloseButton { ops.panel = ""; markActivity() }
+                                .padding(.trailing, 6)
+                                .padding(.top, 2)
+                        }
+                    }
+                }
                     .frame(width: width, height: height)
-                    .background(Glass.bg)
+                    .background(Color(hex: 0x17181E, alpha: 0.98))
                     .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
                     .contentShape(Rectangle())
                     .padding([.bottom, .trailing], gap)
@@ -680,8 +694,6 @@ struct SessionScreen: View {
     @ViewBuilder
     private var panelView: some View {
         switch ops.panel {
-        case "ops":
-            OpsMainPage(ops: ops)
         case "system":
             SystemActionsPage(ops: ops, onBack: { ops.panel = "ops" })
         case "more":

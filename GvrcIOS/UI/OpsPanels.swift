@@ -61,7 +61,6 @@ final class OpsState: ObservableObject {
 
     // 操作
     @Published var viewOnly = SessionPrefs.viewOnly
-    @Published var tabletTouch = SessionPrefs.tabletTouch
     @Published var virtualMouse = SessionPrefs.virtualMouse
     @Published var showMouseButtons = SessionPrefs.showMouseButtons
     @Published var keyMapping = SessionPrefs.keyMapping
@@ -358,9 +357,10 @@ private struct OpsPageHeader: View {
                 Image(systemName: "chevron.left")
                     .font(.system(size: 17, weight: .semibold))
                     .foregroundColor(Glass.ink)
-                    .frame(width: 38, height: 38)
+                    .frame(width: 48, height: 48)
                     .contentShape(Rectangle())
             }
+            .accessibilityLabel("返回上一级")
             .buttonStyle(PlainButtonStyle())
             Text(title)
                 .font(.system(size: 17, weight: .semibold))
@@ -368,7 +368,7 @@ private struct OpsPageHeader: View {
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 8)
-        .padding(.vertical, 8)
+        .padding(.vertical, 2)
         .background(Glass.card)
     }
 }
@@ -441,9 +441,9 @@ private struct QuickChip: View {
         let bg: Color = active ? Glass.accent : (danger ? Color(hex: 0x4A2A2E, alpha: 0.96) : Glass.tile)
         let fg: Color = danger ? Color(hex: 0xFF8A8A) : .white
         Button(action: action) {
-            VStack(spacing: 8) {
+            VStack(spacing: 4) {
                 Image(systemName: icon)
-                    .font(.system(size: 22, weight: .medium))
+                    .font(.system(size: 20, weight: .medium))
                     .foregroundColor(fg)
                     .frame(height: 26)
                 Text(label)
@@ -452,7 +452,8 @@ private struct QuickChip: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.85)
             }
-            .frame(width: 78, height: 84)
+            .frame(maxWidth: .infinity)
+            .frame(height: 64)
             .background(bg)
             .clipShape(RoundedRectangle(cornerRadius: 14))
             .overlay(alignment: .topTrailing) {
@@ -591,9 +592,30 @@ private struct ConfirmSheet: View {
 
 // MARK: - 操作面板（图11/12/13）
 
+struct PanelCloseButton: View {
+    let action: () -> Void
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "xmark")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundColor(.white)
+                .frame(width: 30, height: 30)
+                .background(Circle().fill(Color(hex: 0x393A42)))
+                .frame(width: 48, height: 48)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(PlainButtonStyle())
+        .accessibilityLabel("关闭面板")
+    }
+}
+
 struct OpsMainPage: View {
     @ObservedObject var ops: OpsState
-    @State private var seg = 0
+    private var quickColumns: [GridItem] {
+        let count = 5 + (ops.micQuickBar ? 1 : 0) + (ops.fastSwitch ? 1 : 0)
+        let columns = count == 5 ? 5 : (count == 6 ? 3 : 4)
+        return Array(repeating: GridItem(.flexible(minimum: 0), spacing: 6), count: columns)
+    }
     @State private var confirmExit = false
 
     var body: some View {
@@ -603,18 +625,11 @@ struct OpsMainPage: View {
                     .font(.system(size: 20, weight: .bold))
                     .foregroundColor(Glass.ink)
                 Spacer()
-                Button(action: { ops.panel = "" }) {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundColor(Glass.ink)
-                        .frame(width: 34, height: 34)
-                        .background(Glass.field)
-                        .clipShape(Circle())
-                }
-                .buttonStyle(PlainButtonStyle())
+                PanelCloseButton { ops.panel = "" }
             }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 14)
+            .padding(.leading, 16)
+            .padding(.trailing, 6)
+            .frame(height: 52)
             .background(Color(hex: 0x1E1F22, alpha: 0.98))
 
             ScrollView {
@@ -678,48 +693,45 @@ struct OpsMainPage: View {
                     }
                     .buttonStyle(PlainButtonStyle())
 
-                    // 顶部快捷栏（大圆角方块图标行，对齐 UU）
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 10) {
-                            QuickChip(label: "退出远控", icon: "power", danger: true) { confirmExit = true }
-                            QuickChip(label: "旋转屏幕", icon: "rotate.right") { ops.onRotate() }
-                            QuickChip(label: "声音", icon: "speaker.wave.2.fill", active: ops.speakerOn) {
-                                ops.speakerOn.toggle()
-                                ops.onSpeaker(ops.speakerOn)
-                                ops.toast(ops.speakerOn ? "已开启被控端声音" : "已关闭被控端声音")
+                    LazyVGrid(columns: quickColumns, spacing: 6) {
+                        QuickChip(label: "退出远控", icon: "power", danger: true) { confirmExit = true }
+                        QuickChip(label: "旋转屏幕", icon: "rotate.right") { ops.onRotate() }
+                        QuickChip(label: "声音", icon: "speaker.wave.2.fill", active: ops.speakerOn) {
+                            ops.speakerOn.toggle()
+                            ops.onSpeaker(ops.speakerOn)
+                            ops.toast(ops.speakerOn ? "已开启被控端声音" : "已关闭被控端声音")
+                        }
+                        QuickChip(label: "仅观看", icon: "eye", active: ops.viewOnly) {
+                            ops.viewOnly.toggle()
+                            ops.engine.viewOnly = ops.viewOnly
+                            SessionPrefs.viewOnly = ops.viewOnly
+                            ops.toast(ops.viewOnly ? "仅观看已开启，可双指缩放、单指移动画面" : "已关闭仅观看")
+                        }
+                        QuickChip(label: "小窗模式", icon: "pip") { ops.onPip() }
+                        if ops.micQuickBar {
+                            QuickChip(label: "麦克风", icon: "mic.fill", active: ops.micOn) {
+                                ops.onMic(!ops.micOn)
                             }
-                            QuickChip(label: "仅观看", icon: "eye", active: ops.viewOnly) {
-                                ops.viewOnly.toggle()
-                                ops.engine.viewOnly = ops.viewOnly
-                                SessionPrefs.viewOnly = ops.viewOnly
-                                ops.toast(ops.viewOnly ? "仅观看已开启，可双指缩放、单指移动画面" : "已关闭仅观看")
-                            }
-                            QuickChip(label: "小窗模式", icon: "pip") { ops.onPip() }
-                            if ops.micQuickBar {
-                                QuickChip(label: "麦克风", icon: "mic.fill", active: ops.micOn) {
-                                    ops.onMic(!ops.micOn)
-                                }
-                            }
-                            if ops.fastSwitch {
-                                QuickChip(label: "切换屏幕", icon: "arrow.left.arrow.right") {
-                                    guard !ops.engine.paused else { ops.toast("请先恢复远程画面"); return }
-                                    guard !ops.viewOnly else { ops.toast("关闭仅观看后才能切换屏幕"); return }
-                                    let list = ops.displays
-                                    if list.count <= 1 {
-                                        ops.toast(list.isEmpty ? "尚未获取被控端显示器列表" : "被控端只有 1 个显示屏")
-                                        ops.engine.requestDisplays()
-                                    } else {
-                                        let current = list.firstIndex(where: { $0.index == ops.displayIndex }) ?? -1
-                                        let next = list[(current + 1) % list.count].index
-                                        ops.engine.setDisplay(index: next)
-                                        ops.toast("正在切换到显示屏 " + String(next + 1))
-                                    }
+                        }
+                        if ops.fastSwitch {
+                            QuickChip(label: "切换屏幕", icon: "arrow.left.arrow.right") {
+                                guard !ops.engine.paused else { ops.toast("请先恢复远程画面"); return }
+                                guard !ops.viewOnly else { ops.toast("关闭仅观看后才能切换屏幕"); return }
+                                let list = ops.displays
+                                if list.count <= 1 {
+                                    ops.toast(list.isEmpty ? "尚未获取被控端显示器列表" : "被控端只有 1 个显示屏")
+                                    ops.engine.requestDisplays()
+                                } else {
+                                    let current = list.firstIndex(where: { $0.index == ops.displayIndex }) ?? -1
+                                    let next = list[(current + 1) % list.count].index
+                                    ops.engine.setDisplay(index: next)
+                                    ops.toast("正在切换到显示屏 " + String(next + 1))
                                 }
                             }
                         }
-                        .padding(.horizontal, 16)
-                        .padding(.top, 14)
                     }
+                    .padding(.horizontal, 14)
+                    .padding(.top, 10)
 
                     OpsGroupLabel("操作")
                     OpsCard {
@@ -728,37 +740,30 @@ struct OpsMainPage: View {
                             ops.toast(v ? "已启用按键映射（默认方案 WASD）" : "已关闭按键映射")
                         }
                     }
-                    VStack(spacing: 10) {
-                        OpsCard {
-                            SegTabs(options: ["屏幕触控", "鼠标指针"], selected: seg, onSelect: { seg = $0 })
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 12)
-                        }
-                        OpsCard {
-                            if seg == 0 {
-                                OpsSwitchRow(title: "平板触控模式", sub: "轻点左键，长按右键，长按后拖动可框选", isOn: $ops.tabletTouch) { v in
-                                    if v && ops.virtualMouse {
-                                        ops.virtualMouse = false
-                                        SessionPrefs.virtualMouse = false
-                                    }
-                                    SessionPrefs.tabletTouch = v
-                                    ops.toast(v ? "平板触控：触屏直接点按被控端（单点绝对定位）" : "已关闭平板触控模式")
-                                }
-                                OpsDivider()
-                                OpsSwitchRow(title: "虚拟鼠标", sub: "滑动移动指针，轻点左键，双指滑动滚轮或捏合缩放", isOn: $ops.virtualMouse) { v in
-                                    if v && ops.tabletTouch {
-                                        ops.tabletTouch = false
-                                        SessionPrefs.tabletTouch = false
-                                    }
-                                    SessionPrefs.virtualMouse = v
-                                    ops.toast(v ? "虚拟鼠标：以触控板方式操作被控端指针" : "已关闭虚拟鼠标")
-                                }
-                            } else {
-                                OpsSwitchRow(title: "显示鼠标按键", sub: "在画面右侧显示 左键/中键/右键 悬浮按键", isOn: $ops.showMouseButtons) { v in
-                                    SessionPrefs.showMouseButtons = v
-                                    ops.toast(v ? "已显示鼠标按键" : "已隐藏鼠标按键")
-                                }
+                    OpsCard {
+                        SegTabs(options: ["屏幕触控", "虚拟鼠标"], selected: ops.virtualMouse ? 1 : 0, onSelect: { next in
+                            let pointer = next == 1
+                            ops.virtualMouse = pointer
+                            SessionPrefs.virtualMouse = pointer
+                            SessionPrefs.tabletTouch = !pointer
+                        })
+                        .padding(.horizontal, 12)
+                        .padding(.top, 10)
+                        Text(ops.virtualMouse ? "滑动移动指针，轻点左键，双指滑动滚轮" : "轻点直接定位，放大后单指移动画面，松手停在原位")
+                            .font(.system(size: 12))
+                            .foregroundColor(Glass.muted)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 9)
+                        if !ops.virtualMouse {
+                            OpsDivider()
+                            OpsSwitchRow(title: "智能鼠标", sub: "原始比例下，滑动滚动页面，长按后拖动框选。关闭后按下即拖动", isOn: $ops.smartMouse) { v in
+                                SessionPrefs.smartMouse = v
                             }
+                        }
+                        OpsDivider()
+                        OpsSwitchRow(title: "显示鼠标按键", sub: "在画面右侧显示左键、中键和右键", isOn: $ops.showMouseButtons) { v in
+                            SessionPrefs.showMouseButtons = v
                         }
                     }
                     .padding(.top, 10)
@@ -881,11 +886,6 @@ struct MorePage: View {
                     }
                     OpsGroupLabel("操控")
                     OpsCard {
-                        OpsSwitchRow(title: "智能鼠标", sub: "滑动滚动页面，长按后拖动可框选。关闭后按下即拖动", isOn: $ops.smartMouse) { v in
-                            SessionPrefs.smartMouse = v
-                            ops.toast(v ? "智能鼠标：单指滚动，长按后拖动框选" : "游戏模式：按下即左键、拖动即拖拽（无长按延迟）")
-                        }
-                        OpsDivider()
                         OpsRow(title: "操控指南", sub: "触控手势与虚拟鼠标说明", icon: "info.circle", action: { ops.open("guide") })
                     }
                     Spacer(minLength: 24)
