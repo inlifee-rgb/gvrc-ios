@@ -14,6 +14,7 @@ struct SessionStats {
     var videoH = 0
     var hostName = ""
     var desktopState = 0
+    var videoPaused = false
 }
 
 /// 会话引擎：RemoteClient（网络）+ VideoDecoder（VideoToolbox）+ AU 队列 + 看门狗。
@@ -36,6 +37,7 @@ final class SessionEngine: ObservableObject {
     @Published var videoH = 0
 
     private(set) var cfg: RemoteConfig
+    var reportedDeviceId: String { client?.snapshot().info?.deviceId ?? "" }
     let decoder = VideoDecoder()
 
     /// 会话内事件回调（均在主线程触发，音频 PCM 回调在 UDP 线程触发）。
@@ -66,8 +68,14 @@ final class SessionEngine: ObservableObject {
     private var started = false
     private var stopped = false
     private var connGen = 0
+    var connectionGeneration: Int {
+        lock.lock(); defer { lock.unlock() }
+        return connGen
+    }
     private var decodeEpoch = 0
     private var lastMediaAt: UInt64 = 0
+    private var requestedPause = false
+    var paused: Bool { requestedPause || stats.videoPaused }
     private var retries = 0
     private var canRecover = false
     private var backgrounded = false
@@ -109,7 +117,7 @@ final class SessionEngine: ObservableObject {
         guard isCurrent(generation) else { return }
         invalidateConnection()
         onSessionReset?()
-        if reason.contains("鉴权失败") { canRecover = false }
+        if reason.contains("鉴权失败") || reason.contains("所选设备不一致") { canRecover = false }
         failReason = reason
         switchingTo = nil
         guard canRecover && retries < 3 && !backgrounded else {
@@ -202,6 +210,7 @@ final class SessionEngine: ObservableObject {
         let gen = connGen
         lock.lock()
         lastMediaAt = 0
+        requestedPause = false
         awaitingKeyframe = true
         awaitingSince = SessionEngine.nowMs()
         lastKfRequest = 0
@@ -264,7 +273,7 @@ final class SessionEngine: ObservableObject {
             },
             onStatsChanged: {},
             onClipboard: { [weak self] text in
-                DispatchQueue.main.async { if let self = self, self.isCurrent(gen) { self.onClipboard?(text) } }
+                DispatchQueue.main.async { if let self = self, self.isCurrent(gen), !self.viewOnly { self.onClipboard?(text) } }
             },
             onFileResult: { [weak self] id, ok, msg in
                 guard let self = self, self.isCurrent(gen) else { return }
@@ -316,17 +325,17 @@ final class SessionEngine: ObservableObject {
     }
 
     func sendHorizontalWheel(_ x: Float, _ y: Float, delta: Int16) {
-        if !viewOnly { client?.sendHorizontalWheel(x, y, delta: delta) }
+        if !viewOnly && !paused { client?.sendHorizontalWheel(x, y, delta: delta) }
     }
 
     func sendMouse(_ nx: Float, _ ny: Float, buttons: UInt8, wheel: Int16 = 0) {
-        guard !viewOnly else { return }
+        guard !viewOnly && !paused else { return }
         heldMouse = buttons & 7 == 0 ? nil : (nx, ny)
         client?.sendMouse(nx: nx, ny: ny, buttons: buttons, wheel: wheel)
     }
 
     func sendKey(_ vk: UInt16, _ scan: UInt16, _ flags: UInt8) {
-        guard !viewOnly else { return }
+        guard !viewOnly && !paused else { return }
         let key = UInt32(vk) << 16 | UInt32(scan)
         if flags & Msg.keyDown != 0 {
             heldKeys[key] = (vk, scan, flags & ~Msg.keyDown)
@@ -342,16 +351,10 @@ final class SessionEngine: ObservableObject {
 
     /// 会话中切换画质。
     func setVideo(fps: Int, kbps: Int) {
+        guard cfg.fps != fps || cfg.kbps != kbps else { return }
         cfg.fps = fps
         cfg.kbps = kbps
         client?.sendVideo(fps: fps, kbps: kbps)
-    }
-
-    /// 0.8.20：每次连上（含重连）按本地持久化的会话档位对齐主机，避免 UI 显示 30 帧而主机仍按全局预设 60 帧编码。
-    /// 与握手参数一致时不重复下发，避免无谓重启 ffmpeg。
-    func syncVideo(fps: Int, kbps: Int) {
-        guard cfg.fps != fps || cfg.kbps != kbps else { return }
-        setVideo(fps: fps, kbps: kbps)
     }
 
     /// 发送本机剪贴板文本到被控端。
@@ -367,25 +370,32 @@ final class SessionEngine: ObservableObject {
 
     /// 切换到被控端指定窗口。
     func switchWindow(hwnd: UInt64) {
-        guard !viewOnly else { return }
+        guard !viewOnly && !paused else { return }
         client?.switchWindow(hwnd: hwnd)
     }
 
     /// 系统快捷操作（锁定桌面 / 重启 / 关机）。
     func systemAction(_ action: UInt8) {
-        guard !viewOnly else { return }
+        guard !viewOnly && !paused else { return }
         client?.sendSystemAction(action)
     }
 
     /// 主机设置同步。
     func hostConfig(key: UInt8, value: Bool) {
         guard !viewOnly else { return }
+        if key == Msg.cfgPrivacy {
+            if value { releaseInputs() }
+            requestedPause = value
+            lock.lock()
+            lastMediaAt = SessionEngine.nowMs()
+            lock.unlock()
+        }
         client?.sendHostConfig(key: key, value: value)
     }
 
     /// 手动解锁被控端安全桌面（密码仅本机保存，用户主动触发才发送）。
     func sendAutoUnlock(_ password: String) {
-        guard !viewOnly else { return }
+        guard !viewOnly && !paused else { return }
         client?.sendAutoUnlock(password)
     }
 
@@ -396,7 +406,7 @@ final class SessionEngine: ObservableObject {
 
     /// 切换被控端采集显示器。
     func setDisplay(index: Int) {
-        guard !viewOnly else { return }
+        guard !viewOnly && !paused else { return }
         releaseInputs()
         client?.setDisplay(index: index)
     }
@@ -485,6 +495,13 @@ final class SessionEngine: ObservableObject {
         wd.schedule(deadline: .now() + 0.2, repeating: .milliseconds(200))
         wd.setEventHandler { [weak self] in
             guard let self = self, self.isCurrent(generation), self.state == .connected, !self.backgrounded else { return }
+            if self.paused {
+                self.lock.lock()
+                self.lastMediaAt = SessionEngine.nowMs()
+                self.lastKfRequest = self.lastMediaAt
+                self.lock.unlock()
+                return
+            }
             self.lock.lock()
             let awaiting = self.awaitingKeyframe
             let since = self.awaitingSince
@@ -528,6 +545,7 @@ final class SessionEngine: ObservableObject {
         s.lost = snap.auLost
         s.mediaOk = snap.mediaPathOk
         s.desktopState = snap.desktopState
+        s.videoPaused = snap.videoPaused
         if let inf = snap.info {
             s.videoW = Int(inf.videoW)
             s.videoH = Int(inf.videoH)

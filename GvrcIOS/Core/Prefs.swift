@@ -1,4 +1,5 @@
 import Foundation
+import Security
 import Combine
 import UIKit
 
@@ -149,16 +150,25 @@ enum Prefs {
         let usable = keys.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter {
             !$0.isEmpty && !$0.hasPrefix("127.") && $0 != "::1" && $0.lowercased() != "localhost"
         }
-        if let id = usable.first(where: { $0.utf8.count == 9 && $0.utf8.allSatisfy { (48...57).contains($0) } }) {
-            return [id]
+        if let id = usable.first(where: { DeviceIds.isValid($0) }) {
+            return [DeviceIds.normalize(id)]
         }
         return usable
     }
 
     static func savedCode(keys: [String]) -> String? {
-        let map = codeMap()
+        var old = codeMap()
         for k in codeKeys(keys) {
-            if let c = map[k], !c.isEmpty { return c }
+            let slot = "pair." + k
+            if let c = LocalSecrets.get(slot) { return c }
+            if let c = old[k], !c.isEmpty {
+                if LocalSecrets.put(slot, c) {
+                    old.removeValue(forKey: k)
+                    old.removeValue(forKey: "127.0.0.1")
+                    UserDefaults.standard.set(old, forKey: kSavedCodes)
+                }
+                return c
+            }
         }
         return nil
     }
@@ -166,17 +176,24 @@ enum Prefs {
     static func saveCode(_ code: String, keys: [String]) {
         let c = code.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !c.isEmpty else { return }
-        var map = codeMap()
-        map.removeValue(forKey: "127.0.0.1")
-        for k in codeKeys(keys) { map[k] = c }
-        UserDefaults.standard.set(map, forKey: kSavedCodes)
+        var old = codeMap()
+        old.removeValue(forKey: "127.0.0.1")
+        for k in codeKeys(keys) {
+            if LocalSecrets.get("pair." + k) == c || LocalSecrets.put("pair." + k, c) {
+                old.removeValue(forKey: k)
+            }
+        }
+        UserDefaults.standard.set(old, forKey: kSavedCodes)
     }
 
     static func clearCode(keys: [String]) {
-        var map = codeMap()
-        map.removeValue(forKey: "127.0.0.1")
-        for k in codeKeys(keys) { map.removeValue(forKey: k) }
-        UserDefaults.standard.set(map, forKey: kSavedCodes)
+        var old = codeMap()
+        old.removeValue(forKey: "127.0.0.1")
+        for k in codeKeys(keys) {
+            LocalSecrets.put("pair." + k, "")
+            old.removeValue(forKey: k)
+        }
+        UserDefaults.standard.set(old, forKey: kSavedCodes)
     }
 
     // MARK: - 设备重命名（0.8.24）
@@ -238,6 +255,49 @@ func gvrcHostPart(_ key: String) -> String? {
     return nil
 }
 
+/// Pairing and prompted credentials stay on this device. Never fall back to plain defaults on a write failure.
+enum LocalSecrets {
+    private static func query(_ slot: String) -> [String: Any] {
+        [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: (Bundle.main.bundleIdentifier ?? "gvrc") + ".local.v1",
+            kSecAttrAccount as String: slot
+        ]
+    }
+
+    static func contains(_ slot: String) -> Bool {
+        SecItemCopyMatching(query(slot) as CFDictionary, nil) == errSecSuccess
+    }
+
+    static func get(_ slot: String) -> String? {
+        var attrs = query(slot)
+        attrs[kSecReturnData as String] = true
+        attrs[kSecMatchLimit as String] = kSecMatchLimitOne
+        var item: CFTypeRef?
+        guard SecItemCopyMatching(attrs as CFDictionary, &item) == errSecSuccess,
+              let bytes = item as? Data else { return nil }
+        return String(data: bytes, encoding: .utf8)
+    }
+
+    @discardableResult
+    static func put(_ slot: String, _ value: String) -> Bool {
+        var attrs = query(slot)
+        if value.isEmpty {
+            let result = SecItemDelete(attrs as CFDictionary)
+            return result == errSecSuccess || result == errSecItemNotFound
+        }
+        let update: [String: Any] = [
+            kSecValueData as String: Data(value.utf8),
+            kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+        ]
+        let result = SecItemUpdate(attrs as CFDictionary, update as CFDictionary)
+        if result == errSecSuccess { return true }
+        guard result == errSecItemNotFound else { return false }
+        for (key, val) in update { attrs[key] = val }
+        return SecItemAdd(attrs as CFDictionary, nil) == errSecSuccess
+    }
+}
+
 /// 会话内设置（操作 / 更多 / 工具 / 安全 / 外设 / 屏幕 / 画质各页），UserDefaults 持久化。
 /// 需要主机端配合的项同时通过 HostConfig / SetDisplay 下发。
 enum SessionPrefs {
@@ -254,17 +314,11 @@ enum SessionPrefs {
     }
 
     // 安全
-    static var autoUnlock: Bool {
-        get { d.bool(forKey: "gvrc.s.autoUnlock") }
-        set { d.set(newValue, forKey: "gvrc.s.autoUnlock") }
-    }
-    /// 开机密码仅保存在本机 UserDefaults（简单混淆），不上传。
-    static var autoUnlockPass: String {
-        get {
-            guard let raw = d.string(forKey: "gvrc.s.autoUnlockPass"), let data = Data(base64Encoded: raw) else { return "" }
-            return String(decoding: data, as: UTF8.self)
-        }
-        set { d.set(Data(newValue.utf8).base64EncodedString(), forKey: "gvrc.s.autoUnlockPass") }
+    // Old versions used one unscoped value for every computer. Never assign it to a peer.
+    static var hasLegacyPassword: Bool { d.object(forKey: "gvrc.s.autoUnlockPass") != nil }
+    static func forgetLegacyPassword() {
+        d.removeObject(forKey: "gvrc.s.autoUnlockPass")
+        d.removeObject(forKey: "gvrc.s.autoUnlock")
     }
     static var lockOnEnd: Bool {
         get { d.bool(forKey: "gvrc.s.lockOnEnd") }
@@ -273,10 +327,6 @@ enum SessionPrefs {
     static var muteHost: Bool {
         get { d.bool(forKey: "gvrc.s.muteHost") }
         set { d.set(newValue, forKey: "gvrc.s.muteHost") }
-    }
-    static var privacy: Bool {
-        get { d.bool(forKey: "gvrc.s.privacy") }
-        set { d.set(newValue, forKey: "gvrc.s.privacy") }
     }
 
     // 屏幕
@@ -294,6 +344,11 @@ enum SessionPrefs {
     }
 
     // 操作
+    static var clipboardEnabled: Bool {
+        get { d.object(forKey: "gvrc.s.clipboardEnabled") as? Bool ?? true }
+        set { d.set(newValue, forKey: "gvrc.s.clipboardEnabled") }
+    }
+
     static var viewOnly: Bool {
         get { d.bool(forKey: "gvrc.s.viewOnly") }
         set { d.set(newValue, forKey: "gvrc.s.viewOnly") }
@@ -336,21 +391,9 @@ enum SessionPrefs {
     }
 
     // 画质
-    static var fps: Int {
-        get { d.object(forKey: "gvrc.s.fps") == nil ? 30 : d.integer(forKey: "gvrc.s.fps") }
-        set { d.set(newValue, forKey: "gvrc.s.fps") }
-    }
-    static var kbps: Int {
-        get { d.object(forKey: "gvrc.s.kbps") == nil ? 8000 : d.integer(forKey: "gvrc.s.kbps") }
-        set { d.set(newValue, forKey: "gvrc.s.kbps") }
-    }
     static var customBitrate: Bool {
         get { d.bool(forKey: "gvrc.s.customBitrate") }
         set { d.set(newValue, forKey: "gvrc.s.customBitrate") }
-    }
-    static var qualityPreset: String {
-        get { d.string(forKey: "gvrc.s.qualityPreset") ?? "auto" }
-        set { d.set(newValue, forKey: "gvrc.s.qualityPreset") }
     }
     static var colorMode: Int {
         get { d.integer(forKey: "gvrc.s.colorMode") }

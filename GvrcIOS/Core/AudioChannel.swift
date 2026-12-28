@@ -30,6 +30,8 @@ final class AudioChannel: ObservableObject {
     private var queued = 0
     private let micLock = NSLock()
     private var micFrame: [UInt8] = []
+    private var micEpoch: UInt64 = 0
+    private var activeMicEpoch: UInt64?
     private var playerAttached = false
     private var micInstalled = false
     /// 本机播放链路真正就绪（session active + player 已 attach/connect + engine 已 start + player 已 play）
@@ -80,7 +82,6 @@ final class AudioChannel: ObservableObject {
         }
     }
 
-    @discardableResult
     /// 0.8.30：按当前是否需要麦克风选择音频会话类别。
     /// 之前统一用 .playAndRecord + .voiceChat，会被系统当成「通话」占用音频通道，
     /// 导致其他 App 的音乐被挤到听筒（后台驻留时尤其明显）。
@@ -147,7 +148,10 @@ final class AudioChannel: ObservableObject {
     /// 本地播放/采集节点照旧运行，但必须按当前 UI 开关状态无条件重发 Audio=31 / Mic=36。
     func resendToHost() {
         engine?.setAudio(speakerOn)
-        engine?.setMic(micOn)
+        micLock.lock()
+        let capturing = activeMicEpoch == micEpoch
+        micLock.unlock()
+        engine?.setMic(micOn && capturing)
     }
 
     /// GVA1 解包后的 48kHz/2ch/16bit 交错 PCM（通常 960 字节 = 5ms）。
@@ -172,8 +176,8 @@ final class AudioChannel: ObservableObject {
             queueLock.unlock()
             return
         }
-        // 积压超过 120 包（600ms）时丢弃新包，避免声音延迟越积越大
-        if queued >= 120 {
+        // 限制待播 PCM 积压，最多约 160 ms。
+        if queued >= 32 {
             queueLock.unlock()
             return
         }
@@ -190,36 +194,43 @@ final class AudioChannel: ObservableObject {
 
     // MARK: - 本机麦克风 -> 被控端扬声器（GVK1）
 
+    // 每次开关、切机、离开前台都会使旧的授权回调和采样回调失效。
+    private func nextMicEpoch() -> UInt64 {
+        micLock.lock(); defer { micLock.unlock() }
+        micEpoch &+= 1
+        activeMicEpoch = nil
+        micFrame.removeAll(keepingCapacity: true)
+        return micEpoch
+    }
+
+    private func currentMic(_ epoch: UInt64) -> Bool {
+        micLock.lock(); defer { micLock.unlock() }
+        return epoch == micEpoch
+    }
+
     func setMic(_ on: Bool) {
+        guard !tornDown else { return }
+        let epoch = nextMicEpoch()
         micOn = on
-        engine?.setMic(on)
-        // 0.8.32：AVAudioEngine / AVAudioSession 的切换一律放到串行后台队列，禁止在主线程同步 start/pause/改类别，
-        // 否则切前后台或开关麦时主线程会被音频 IO 卡住甚至闪退。之前 0.8.30 在这里同步调用导致卡顿回归。
+        message = ""
+        engine?.setMic(false)
         if on {
-            if speakerOn {
-                teardownQueue.async { [weak self] in
-                    guard let self = self, !self.tornDown else { return }
-                    do {
-                        try self.configureSession()
-                        if !self.audioEngine.isRunning { try self.audioEngine.start() }
-                        DispatchQueue.main.async { self.requestMic() }
-                    } catch {
-                        DispatchQueue.main.async { self.message = "音频通道切换失败：\(error.localizedDescription)" }
-                    }
-                }
-            } else {
-                requestMic()
-            }
+            requestMic(epoch)
         } else {
             teardownQueue.async { [weak self] in
                 guard let self = self else { return }
                 self.removeMicTap()
-                guard self.speakerOn, !self.tornDown else { return }
+                guard self.currentMic(epoch), !self.tornDown else { return }
+                if !self.speakerOn {
+                    if self.audioEngine.isRunning { self.audioEngine.pause() }
+                    try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+                    return
+                }
                 do {
                     try self.configureSession()
                     if !self.audioEngine.isRunning { try self.audioEngine.start() }
                 } catch {
-                    DispatchQueue.main.async { self.message = "音频通道切换失败：\(error.localizedDescription)" }
+                    DispatchQueue.main.async { self.message = "声音通道恢复失败，请重新开启声音" }
                 }
             }
         }
@@ -231,7 +242,6 @@ final class AudioChannel: ObservableObject {
         queueLock.lock()
         playbackReady = false
         queued = 0
-        if playerAttached { player.stop(); player.volume = 0 }
         queueLock.unlock()
         teardownQueue.async { [weak self] in
             guard let self = self else { return }
@@ -255,7 +265,12 @@ final class AudioChannel: ObservableObject {
                 try self.configureSession()
                 self.queueLock.lock()
                 let needRun = self.speakerOn || self.micInstalled
-                if needRun && !self.audioEngine.isRunning { try self.audioEngine.start() }
+                do {
+                    if needRun && !self.audioEngine.isRunning { try self.audioEngine.start() }
+                } catch {
+                    self.queueLock.unlock()
+                    throw error
+                }
                 if self.speakerOn {
                     self.playbackReady = true
                     self.queued = 0
@@ -264,7 +279,6 @@ final class AudioChannel: ObservableObject {
                 self.queueLock.unlock()
                 if self.speakerOn && !self.player.isPlaying { self.player.play() }
                 DispatchQueue.main.async {
-                    if self.micOn && !self.micInstalled { self.requestMic() }
                     self.resendToHost()
                 }
             } catch {
@@ -273,43 +287,61 @@ final class AudioChannel: ObservableObject {
         }
     }
 
-    private func requestMic() {
-        let sess = AVAudioSession.sharedInstance()
-        if sess.recordPermission == .granted {
-            installMicTap()
-            return
-        }
-        sess.requestRecordPermission { [weak self] granted in
-            DispatchQueue.main.async {
-                guard let self = self else { return }
-                if !granted {
-                    self.micOn = false
-                    self.engine?.setMic(false)
-                    self.message = "未授予麦克风权限，无法向被控端传声"
-                } else {
-                    self.installMicTap()
-                }
-            }
+    private func failMic(_ epoch: UInt64, _ text: String) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self, self.currentMic(epoch), !self.tornDown else { return }
+            self.setMic(false)
+            self.message = text
         }
     }
 
-    private func installMicTap() {
-        guard !micInstalled, !tornDown else { return }
+    private func requestMic(_ epoch: UInt64) {
+        let session = AVAudioSession.sharedInstance()
+        let respond: (Bool) -> Void = { [weak self] granted in
+            guard let self = self, self.currentMic(epoch) else { return }
+            guard granted else {
+                self.failMic(epoch, "麦克风未开启，可在系统设置中允许录音")
+                return
+            }
+            self.teardownQueue.async { [weak self] in
+                guard let self = self, self.currentMic(epoch), !self.tornDown else { return }
+                do {
+                    // 仅开启麦克风时也必须先启用可录音的类别，再访问 inputNode。
+                    try self.configureSession()
+                    guard self.currentMic(epoch), !self.tornDown else { return }
+                    self.installMicTap(epoch)
+                } catch {
+                    self.failMic(epoch, "麦克风不可用，请检查音频设备")
+                }
+            }
+        }
+        switch session.recordPermission {
+        case .granted: respond(true)
+        case .denied: respond(false)
+        default: session.requestRecordPermission(respond)
+        }
+    }
+
+    private func installMicTap(_ epoch: UInt64) {
+        guard currentMic(epoch), !tornDown else { return }
+        if micInstalled { removeMicTap() }
         let input = audioEngine.inputNode
         let tapFormat = input.inputFormat(forBus: 0)
         guard tapFormat.sampleRate > 0, tapFormat.channelCount > 0,
               let converter = AVAudioConverter(from: tapFormat, to: inFormat) else {
-            message = "麦克风格式转换不可用"
-            micOn = false; engine?.setMic(false)
+            failMic(epoch, "麦克风格式转换不可用")
             return
         }
         input.installTap(onBus: 0, bufferSize: 1024, format: tapFormat) { [weak self] buffer, _ in
-            guard let self = self, self.micOn else { return }
+            guard let self = self, self.currentMic(epoch) else { return }
             let cap = AVAudioFrameCount(1024)
             guard let out = AVAudioPCMBuffer(pcmFormat: self.inFormat, frameCapacity: cap) else { return }
             var err: NSError?
+            var supplied = false
             converter.convert(to: out, error: &err) { _, status in
-                status.pointee = AVAudioConverterInputStatus.haveData
+                guard !supplied else { status.pointee = .noDataNow; return nil }
+                supplied = true
+                status.pointee = .haveData
                 return buffer
             }
             if err != nil { return }
@@ -319,6 +351,7 @@ final class AudioChannel: ObservableObject {
                 .withUnsafeBytes { Array($0) }
             guard bytes.count == count else { return }
             self.micLock.lock()
+            guard self.micEpoch == epoch, self.activeMicEpoch == epoch else { self.micLock.unlock(); return }
             self.micFrame.append(contentsOf: bytes)
             var framesToSend: [[UInt8]] = []
             while self.micFrame.count >= 640 {
@@ -326,15 +359,23 @@ final class AudioChannel: ObservableObject {
                 self.micFrame.removeFirst(640)
             }
             self.micLock.unlock()
-            for f in framesToSend { self.engine?.sendMicPcm(f) }
+            for f in framesToSend where self.currentMic(epoch) { self.engine?.sendMicPcm(f) }
         }
+        micInstalled = true
         do {
             if !audioEngine.isRunning { try audioEngine.start() }
-            micInstalled = true
+            guard currentMic(epoch), !tornDown else { removeMicTap(); return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self, self.currentMic(epoch), self.micOn, !self.tornDown else { return }
+                self.micLock.lock()
+                self.activeMicEpoch = epoch
+                self.micLock.unlock()
+                self.engine?.setMic(true)
+                self.message = "麦克风已开启"
+            }
         } catch {
-            message = "麦克风启动失败：\(error.localizedDescription)"
-            micOn = false
-            engine?.setMic(false)
+            removeMicTap()
+            failMic(epoch, "麦克风启动失败，请重新开启")
         }
     }
 
@@ -343,13 +384,14 @@ final class AudioChannel: ObservableObject {
             audioEngine.inputNode.removeTap(onBus: 0)
             micInstalled = false
         }
-        micLock.lock(); micFrame.removeAll(); micLock.unlock()
+        micLock.lock(); activeMicEpoch = nil; micFrame.removeAll(); micLock.unlock()
     }
 
     /// 0.8.24：退出会话时调用（可重复调用）。只在本线程同步改状态，真正的 engine.stop / setActive(false)
     /// 放到后台串行队列执行——之前在 SwiftUI onDisappear 主线程同步停 AVAudioEngine，
     /// 若音频 IO 线程正卡在写包/锁上会把主线程一起卡死（点返回后整个界面冻住）。
     func stopAll() {
+        _ = nextMicEpoch()
         engine?.setAudio(false)
         engine?.setMic(false)
         queueLock.lock()

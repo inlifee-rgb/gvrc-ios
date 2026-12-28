@@ -234,6 +234,11 @@ struct Frame {
 }
 
 struct HostInfo {
+    var deviceId = ""
+    func matchesDevice(_ expected: String) -> Bool {
+        deviceId.isEmpty || !DeviceIds.isValid(expected) || deviceId == DeviceIds.normalize(expected)
+    }
+
     var hostName = ""
     var sessionId: UInt32 = 0
     var screenX: Int32 = 0
@@ -248,6 +253,7 @@ struct HostInfo {
 }
 
 struct HostStats {
+    var videoPaused = false
     var fps: UInt16 = 0
     var kbps: UInt32 = 0
     var frameId: UInt32 = 0
@@ -332,6 +338,14 @@ enum Msg {
         info.fps = try r.u16()
         info.bitrateKbps = try r.u32()
         info.codecSupported = r.hasMore
+        if r.hasMore { _ = try r.u8() }
+        if r.hasMore, try r.u32() == 0x31485647 { // optional GVH1
+            let id = try r.str()
+            guard id.utf8.count == 9, DeviceIds.isValid(id) else {
+                throw GvrcError.protocolError("主机标识无效")
+            }
+            info.deviceId = id
+        }
         return AuthResult(ok: true, message: msg, info: info)
     }
 
@@ -587,6 +601,7 @@ enum Msg {
         s.kbps = try r.u32()
         s.frameId = try r.u32()
         s.viewers = try r.u8()
+        if r.hasMore { s.videoPaused = try r.u8() == 1 }
         return s
     }
 

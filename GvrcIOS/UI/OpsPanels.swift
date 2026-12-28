@@ -72,29 +72,67 @@ final class OpsState: ObservableObject {
 
     // 工具 / 外设
     @Published var wowNotify = SessionPrefs.wowNotify
-    @Published var micOn = SessionPrefs.micOn
+    @Published var micOn = false
+    @Published var clipboardEnabled = SessionPrefs.clipboardEnabled
     @Published var speakerOn = false
     @Published var audioVolume: Float = 1.0
     @Published var micQuickBar = SessionPrefs.micQuickBar
     @Published var gamepadId = SessionPrefs.gamepadId
 
     // 安全
-    @Published var autoUnlock = SessionPrefs.autoUnlock
-    @Published var autoUnlockPass = SessionPrefs.autoUnlockPass
+    @Published private(set) var autoUnlock = false
+    @Published private(set) var passwordDevice = ""
+    private var temporaryPassword = ""
+    private var credentialGeneration = -1
+
+    func clearPasswordSession() {
+        credentialGeneration = -1
+        passwordDevice = ""
+        autoUnlock = false
+        temporaryPassword = ""
+    }
+    func bindPasswordSession() {
+        clearPasswordSession()
+        credentialGeneration = engine.connectionGeneration
+        passwordDevice = engine.reportedDeviceId
+        autoUnlock = !passwordDevice.isEmpty && LocalSecrets.contains("unlock." + passwordDevice)
+    }
+    private var samePeer: Bool {
+        !viewOnly && engine.state == .connected && credentialGeneration == engine.connectionGeneration &&
+            passwordDevice == engine.reportedDeviceId
+    }
+    func saveUnlock(_ value: String) -> Bool {
+        guard samePeer else { return false }
+        if passwordDevice.isEmpty { temporaryPassword = value }
+        else if !LocalSecrets.put("unlock." + passwordDevice, value) { return false }
+        autoUnlock = !value.isEmpty
+        engine.hostConfig(key: Msg.cfgAutoUnlock, value: autoUnlock)
+        return true
+    }
+    func promptedPassword() -> String? {
+        guard samePeer, autoUnlock else { return nil }
+        return passwordDevice.isEmpty ? temporaryPassword : LocalSecrets.get("unlock." + passwordDevice)
+    }
     @Published var lockOnEnd = SessionPrefs.lockOnEnd
     @Published var muteHost = SessionPrefs.muteHost
-    @Published var privacy = SessionPrefs.privacy
+    @Published var privacy = false // 暂停只跟随当前连接
 
     // 屏幕
     @Published var fastSwitch = SessionPrefs.fastSwitchScreen
     @Published var adaptiveSafe = SessionPrefs.adaptiveSafe
-    @Published var displayIndex = SessionPrefs.displayIndex
+    @Published var displayIndex = 0
 
     // 画质
-    @Published var fps = SessionPrefs.fps
-    @Published var kbps = SessionPrefs.kbps
+    @Published var fps = 30
+    @Published var kbps = 8000
     @Published var customBitrate = SessionPrefs.customBitrate
-    @Published var qualityPreset = SessionPrefs.qualityPreset
+    @Published var autoQuality = false
+
+    func useVideo(_ cfg: RemoteConfig) {
+        fps = cfg.fps
+        kbps = cfg.kbps
+        autoQuality = false
+    }
     @Published var colorMode = SessionPrefs.colorMode
 
     private var noticeWork: DispatchWorkItem?
@@ -120,6 +158,14 @@ final class OpsState: ObservableObject {
     }
 
     func open(_ p: String) {
+        if viewOnly && ["security", "system", "windows"].contains(p) {
+            toast("关闭仅观看后才能操作电脑")
+            return
+        }
+        if engine.paused && ["system", "windows"].contains(p) {
+            toast("请先恢复远程画面")
+            return
+        }
         panel = p
         if p == "display" { engine.requestDisplays() }
     }
@@ -132,12 +178,11 @@ final class OpsState: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 3.2, execute: w)
     }
 
-    /// 隐私安全需关注项数量（结束后锁屏未开 / 防窥未开 / 记住密码已开但未录密码）。
+    /// 检查结束锁屏和旧版未绑定的密码。
     func privacyIssues() -> Int {
         var n = 0
         if !lockOnEnd { n += 1 }
-        if !privacy { n += 1 }
-        if autoUnlock && autoUnlockPass.isEmpty { n += 1 }
+        if SessionPrefs.hasLegacyPassword { n += 1 }
         return n
     }
 }
@@ -356,44 +401,29 @@ private struct SegTabs: View {
     }
 }
 
-private struct ChipRow: View {
-    struct Item: Identifiable {
-        let label: String
-        var badge: String? = nil
-        var enabled: Bool = true
-        var id: String { label }
-    }
-    let items: [Item]
+private struct QualityGrid: View {
+    let items: [String]
     let selected: String
+    let shortLabels: Bool
     let onSelect: (String) -> Void
+    @ScaledMetric(relativeTo: .footnote) private var unit: CGFloat = 1
 
     var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(items) { item in
-                    let sel = selected == item.label
-                    Button(action: { if item.enabled { onSelect(item.label) } }) {
-                        HStack(spacing: 4) {
-                            Text(item.label)
-                                .font(.system(size: 13, weight: sel ? .semibold : .regular))
-                                .foregroundColor(sel ? .white : (item.enabled ? Glass.ink : Glass.muted))
-                            if let b = item.badge {
-                                Text(b)
-                                    .font(.system(size: 8, weight: .bold))
-                                    .foregroundColor(sel ? .white : vipGold)
-                                    .padding(.horizontal, 3)
-                                    .padding(.vertical, 1)
-                                    .background(sel ? Color.white.opacity(0.2) : vipSoft)
-                                    .cornerRadius(3)
-                            }
-                        }
-                        .padding(.horizontal, 13)
-                        .padding(.vertical, 9)
-                        .background(sel ? Glass.accent : Glass.field)
+        let width: CGFloat = shortLabels ? 58 : 88
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: width * max(1, unit)), spacing: 8)], spacing: 8) {
+            ForEach(items, id: \.self) { item in
+                let active = selected == item
+                Button(action: { onSelect(item) }) {
+                    Text(item)
+                        .font(.system(size: 13, weight: active ? .semibold : .regular))
+                        .foregroundColor(active ? .white : Glass.ink)
+                        .padding(.horizontal, 4)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .background(active ? Glass.accent : Glass.field)
                         .cornerRadius(10)
-                    }
-                    .buttonStyle(PlainButtonStyle())
                 }
+                .buttonStyle(PlainButtonStyle())
+                .accessibilityAddTraits(active ? .isSelected : [])
             }
         }
     }
@@ -656,7 +686,7 @@ struct OpsMainPage: View {
                             QuickChip(label: "声音", icon: "speaker.wave.2.fill", active: ops.speakerOn) {
                                 ops.speakerOn.toggle()
                                 ops.onSpeaker(ops.speakerOn)
-                                ops.toast(ops.speakerOn ? "已开启被控端声音（GVA1 48kHz 立体声）" : "已关闭被控端声音")
+                                ops.toast(ops.speakerOn ? "已开启被控端声音" : "已关闭被控端声音")
                             }
                             QuickChip(label: "仅观看", icon: "eye", active: ops.viewOnly) {
                                 ops.viewOnly.toggle()
@@ -667,24 +697,22 @@ struct OpsMainPage: View {
                             QuickChip(label: "小窗模式", icon: "pip") { ops.onPip() }
                             if ops.micQuickBar {
                                 QuickChip(label: "麦克风", icon: "mic.fill", active: ops.micOn) {
-                                    ops.micOn.toggle()
-                                    SessionPrefs.micOn = ops.micOn
-                                    ops.onMic(ops.micOn)
-                                    ops.toast(ops.micOn ? "麦克风已开（GVK1 16kHz 单声道，向被控端传声）" : "麦克风已关")
+                                    ops.onMic(!ops.micOn)
                                 }
                             }
                             if ops.fastSwitch {
                                 QuickChip(label: "切换屏幕", icon: "arrow.left.arrow.right") {
+                                    guard !ops.engine.paused else { ops.toast("请先恢复远程画面"); return }
+                                    guard !ops.viewOnly else { ops.toast("关闭仅观看后才能切换屏幕"); return }
                                     let list = ops.displays
                                     if list.count <= 1 {
                                         ops.toast(list.isEmpty ? "尚未获取被控端显示器列表" : "被控端只有 1 个显示屏")
                                         ops.engine.requestDisplays()
                                     } else {
-                                        let next = (ops.displayIndex + 1) % list.count
-                                        ops.displayIndex = next
-                                        SessionPrefs.displayIndex = next
+                                        let current = list.firstIndex(where: { $0.index == ops.displayIndex }) ?? -1
+                                        let next = list[(current + 1) % list.count].index
                                         ops.engine.setDisplay(index: next)
-                                        ops.toast("已切换被控端屏幕：显示屏 \(next + 1)")
+                                        ops.toast("正在切换到显示屏 " + String(next + 1))
                                     }
                                 }
                             }
@@ -708,7 +736,7 @@ struct OpsMainPage: View {
                         }
                         OpsCard {
                             if seg == 0 {
-                                OpsSwitchRow(title: "平板触控模式", sub: "支持多点触控，建议玩原神、杀戮尖塔等游戏触屏版时开启", isOn: $ops.tabletTouch) { v in
+                                OpsSwitchRow(title: "平板触控模式", sub: "轻点左键，长按右键，长按后拖动可框选", isOn: $ops.tabletTouch) { v in
                                     if v && ops.virtualMouse {
                                         ops.virtualMouse = false
                                         SessionPrefs.virtualMouse = false
@@ -717,7 +745,7 @@ struct OpsMainPage: View {
                                     ops.toast(v ? "平板触控：触屏直接点按被控端（单点绝对定位）" : "已关闭平板触控模式")
                                 }
                                 OpsDivider()
-                                OpsSwitchRow(title: "虚拟鼠标", sub: "滑动移动指针、轻点左键、双指轻点右键、双指滑动滚轮", isOn: $ops.virtualMouse) { v in
+                                OpsSwitchRow(title: "虚拟鼠标", sub: "滑动移动指针，轻点左键，双指滑动滚轮或捏合缩放", isOn: $ops.virtualMouse) { v in
                                     if v && ops.tabletTouch {
                                         ops.tabletTouch = false
                                         SessionPrefs.tabletTouch = false
@@ -843,6 +871,10 @@ struct MorePage: View {
                 VStack(spacing: 0) {
                     OpsGroupLabel("连接与显示")
                     OpsCard {
+                        OpsSwitchRow(title: "同步电脑剪贴板", sub: "接收新复制的文字。仅观看或退到后台时暂停", isOn: $ops.clipboardEnabled) { v in
+                            SessionPrefs.clipboardEnabled = v
+                        }
+                        OpsDivider()
                         OpsRow(title: "网络状态", value: "\(stats.rttMs) ms", icon: "wifi", action: { ops.open("netstat") })
                         OpsDivider()
                         OpsRow(title: "自动隐藏工具栏", value: ops.autoHide == 0 ? "不隐藏" : "\(ops.autoHide) 秒", icon: "rectangle.compress.vertical", action: { showAutoHide = true })
@@ -917,6 +949,8 @@ struct SecurityPage: View {
     let onBack: () -> Void
     @State private var showPrivacy = false
     @State private var showPassEditor = false
+    @State private var confirmUnlock = false
+    @State private var legacy = SessionPrefs.hasLegacyPassword
     @State private var passDraft = ""
     @State private var passError: String?
 
@@ -927,34 +961,34 @@ struct SecurityPage: View {
                 VStack(spacing: 0) {
                     OpsGroupLabel("被控端安全")
                     OpsCard {
-                        OpsSwitchRow(title: "记住被控端开机密码",
-                                     sub: ops.autoUnlockPass.isEmpty ? "仅保存在本机；锁屏/登录界面时可手动发送解锁（尚未录入密码）" : "仅保存在本机；锁屏/登录界面时可手动发送解锁（已录入）",
-                                     isOn: Binding(get: { ops.autoUnlock }, set: { _ in })) { _ in
-                            if ops.autoUnlock {
-                                ops.autoUnlock = false
-                                SessionPrefs.autoUnlock = false
-                                ops.engine.hostConfig(key: Msg.cfgAutoUnlock, value: false)
-                                ops.toast("已关闭记住开机密码")
-                            } else {
-                                passDraft = ops.autoUnlockPass
+                        OpsSwitchRow(title: ops.passwordDevice.isEmpty ? "本次临时使用开机密码" : "记住这台电脑的开机密码",
+                                     sub: ops.passwordDevice.isEmpty ? "电脑端未提供设备标识，断开后即清除" : "按设备保存在本机，关闭即删除",
+                                     isOn: Binding(get: { ops.autoUnlock }, set: { _ in })) { on in
+                            if on {
+                                passDraft = ""
                                 passError = nil
                                 showPassEditor = true
+                            } else {
+                                ops.toast(ops.saveUnlock("") ? "已清除这台电脑的开机密码" : "清除失败，请重试")
                             }
                         }
-                        if ops.autoUnlock && !ops.autoUnlockPass.isEmpty {
+                        if ops.autoUnlock {
                             OpsDivider()
-                            OpsRow(title: "解锁被控端",
-                                   sub: ops.engine.stats.desktopState == 1 ? "被控端正处于锁屏/登录界面，点击发送密码" : "被控端当前不在锁屏/登录界面（点击后主机端会校验）",
-                                   icon: "lock.open",
-                                   action: {
-                                       ops.engine.sendAutoUnlock(ops.autoUnlockPass)
-                                       ops.toast("已向被控端发送解锁请求…")
-                                   })
+                            OpsRow(title: "解锁被控端", sub: "仅在确认电脑和网络可信时使用", icon: "lock.open",
+                                   action: { confirmUnlock = true })
                             OpsDivider()
-                            OpsRow(title: "修改开机密码", sub: "本地保存，不上传", action: {
-                                passDraft = ops.autoUnlockPass
+                            OpsRow(title: "更新本机记住的密码", sub: "不会修改 Windows 密码", action: {
+                                passDraft = ""
                                 passError = nil
                                 showPassEditor = true
+                            })
+                        }
+                        if legacy {
+                            OpsDivider()
+                            OpsRow(title: "清除旧版未绑定的密码", sub: "旧版记录无法确定所属电脑，已停用", action: {
+                                SessionPrefs.forgetLegacyPassword()
+                                legacy = false
+                                ops.toast("已清除旧版记录")
                             })
                         }
                     }
@@ -979,7 +1013,7 @@ struct SecurityPage: View {
                             ops.toast(v ? "已开启：被控端静音运行" : "已关闭：被控端恢复声音")
                         }
                         OpsDivider()
-                        OpsRow(title: "被控端防窥模式", value: ops.privacy ? "开启防窥" : "不启用", icon: "lock.shield", action: { showPrivacy = true })
+                        OpsRow(title: "暂停远程画面", value: ops.privacy ? "本机已请求" : "未请求", icon: "lock.shield", action: { showPrivacy = true })
                     }
                     Spacer(minLength: 24)
                 }
@@ -989,27 +1023,41 @@ struct SecurityPage: View {
         .overlay {
             if showPrivacy {
                 ChoiceSheet(
-                    title: "被控端防窥模式",
-                    options: [("不启用", "正常向本机传输被控端画面"), ("开启防窥", "被控端暂停发送画面（本机画面定格在最后一帧），避免他人看到远程画面")],
+                    title: "暂停远程画面",
+                    options: [("正常传输", "显示电脑发送的实时画面"), ("暂停传输", "暂停所有观看端的视频，电脑本机屏幕仍正常显示。仅对当前连接生效")],
                     selected: ops.privacy ? 1 : 0,
                     onSelect: { i in
                         showPrivacy = false
                         ops.privacy = i == 1
-                        SessionPrefs.privacy = ops.privacy
                         ops.engine.hostConfig(key: Msg.cfgPrivacy, value: ops.privacy)
-                        ops.toast(ops.privacy ? "已开启被控端防窥模式（被控端暂停发送画面）" : "已关闭被控端防窥模式")
+                        if ops.privacy { ops.panel = "" }
+                        ops.toast(ops.privacy ? "已请求暂停所有观看端的画面" : "已请求恢复画面")
                     },
                     onDismiss: { showPrivacy = false }
                 )
             }
+            if confirmUnlock {
+                ConfirmSheet(title: "向当前电脑发送开机密码？",
+                             message: "仅在受信任的网络中操作。请确认电脑是「" + ops.currentDeviceName + "」。",
+                             confirmText: "确认发送", danger: true, onConfirm: {
+                    confirmUnlock = false
+                    guard let value = ops.promptedPassword(), !value.isEmpty else {
+                        ops.toast("当前设备没有可用的密码，请重新录入")
+                        return
+                    }
+                    guard !ops.engine.paused else { ops.toast("请先恢复远程画面"); return }
+                    ops.engine.sendAutoUnlock(value)
+                    ops.toast("已请求解锁，等待电脑回应")
+                }, onDismiss: { confirmUnlock = false })
+            }
             if showPassEditor {
                 ZStack {
-                    Color(hex: 0x000000, alpha: 0.62).ignoresSafeArea().onTapGesture { showPassEditor = false }
+                    Color(hex: 0x000000, alpha: 0.62).ignoresSafeArea().onTapGesture { passDraft = ""; showPassEditor = false }
                     VStack(alignment: .leading, spacing: 10) {
                         Text("录入被控端开机密码")
                             .font(.system(size: 17, weight: .bold))
                             .foregroundColor(Glass.ink)
-                        Text("密码仅保存在本机，不会自动上传；仅在被控端锁屏/登录界面时由你点击「解锁被控端」发送")
+                        Text(ops.passwordDevice.isEmpty ? "只保留到本次连接结束，不会自动发送" : "仅保存到本机，向当前电脑发送前须确认")
                             .font(.system(size: 12))
                             .foregroundColor(Glass.muted)
                         SecureField("请输入开机密码", text: $passDraft)
@@ -1019,19 +1067,17 @@ struct SecurityPage: View {
                             Text(err).font(.system(size: 12)).foregroundColor(Glass.red)
                         }
                         HStack(spacing: 10) {
-                            Button(action: { showPassEditor = false }) {
+                            Button(action: { passDraft = ""; showPassEditor = false }) {
                                 Text("取消").font(.system(size: 15)).foregroundColor(Glass.muted)
                                     .frame(maxWidth: .infinity).frame(height: 42).background(Glass.field).cornerRadius(10)
                             }.buttonStyle(PlainButtonStyle())
                             Button(action: {
                                 if passDraft.isEmpty { passError = "密码不能为空"; return }
                                 if passDraft.count < 4 { passError = "密码至少 4 位"; return }
-                                ops.autoUnlockPass = passDraft
-                                ops.autoUnlock = true
-                                SessionPrefs.autoUnlockPass = passDraft
-                                SessionPrefs.autoUnlock = true
-                                ops.engine.hostConfig(key: Msg.cfgAutoUnlock, value: true)
-                                ops.toast("已保存开机密码（仅本机；锁屏时点「解锁被控端」发送）")
+                                if passDraft.utf16.count > 256 { passError = "密码过长"; return }
+                                guard ops.saveUnlock(passDraft) else { passError = "未能保存，请检查连接和系统存储"; return }
+                                passDraft = ""
+                                ops.toast(ops.passwordDevice.isEmpty ? "仅本次连接可用" : "已保存到本机")
                                 showPassEditor = false
                             }) {
                                 Text("确定").font(.system(size: 15, weight: .semibold)).foregroundColor(.white)
@@ -1081,10 +1127,8 @@ struct PeripheralsPage: View {
                         .padding(.horizontal, 12)
                         .padding(.vertical, 10)
                         OpsDivider()
-                        OpsSwitchRow(title: "麦克风", sub: "开启后把本机麦克风声音发送到被控端（GVK1 16kHz 单声道）", isOn: $ops.micOn) { v in
-                            SessionPrefs.micOn = v
+                        OpsSwitchRow(title: "麦克风", sub: "仅本次连接使用，切换电脑或退到后台时关闭", isOn: $ops.micOn) { v in
                             ops.onMic(v)
-                            ops.toast(v ? "麦克风已开，正在向被控端传声" : "麦克风已关")
                         }
                         OpsDivider()
                         OpsSwitchRow(title: "在【操作】顶部快捷栏显示", sub: "开启后可在【操作】顶部快捷栏快速使用麦克风", isOn: $ops.micQuickBar) { v in
@@ -1119,10 +1163,11 @@ struct DisplayPage: View {
                         } else {
                             ForEach(Array(ops.displays.enumerated()), id: \.element.id) { idx, d in
                                 Button(action: {
-                                    ops.displayIndex = d.index
-                                    SessionPrefs.displayIndex = d.index
+                                    guard !ops.engine.paused else { ops.toast("请先恢复远程画面"); return }
+                                    guard !ops.viewOnly else { ops.toast("关闭仅观看后才能切换屏幕"); return }
+                                    guard d.index != ops.displayIndex else { return }
                                     ops.engine.setDisplay(index: d.index)
-                                    ops.toast("已切换到显示屏 \(d.index + 1)\(d.primary ? "（主屏）" : "")")
+                                    ops.toast("正在切换到显示屏 " + String(d.index + 1))
                                 }) {
                                     HStack(spacing: 10) {
                                         ZStack {
@@ -1191,41 +1236,90 @@ struct DisplayPage: View {
 
 // MARK: - 图10 画质
 
-private func presetTitle(_ key: String) -> String {
-    switch key {
-    case "hd8", "hd12": return "高清 12M"
-    case "uhd14", "uhd20": return "超清 20M"
-    case "raw30": return "原画 30M"
-    default: return "自动"
-    }
-}
-
-private func autoBitrate(_ fps: Int) -> Int {
+private func autoBitrate(_ fps: Int, relay: Bool) -> Int {
+    if relay || fps <= 15 { return 1500 }
     if fps >= 144 { return 30000 }
     if fps >= 90 { return 20000 }
     if fps >= 60 { return 12000 }
-    return 6000
+    return 8000
 }
 
 struct QualityPage: View {
     @ObservedObject var ops: OpsState
     let onBack: () -> Void
+    @State private var draft: Int?
+    private let presets: [(String, Int)] = [
+        ("自动", 0), ("省流 1.5M", 1500), ("流畅 4M", 4000), ("均衡 8M", 8000),
+        ("高清 12M", 12000), ("超清 20M", 20000), ("原画 30M", 30000)
+    ]
+
+    private var rate: Int { draft ?? ops.kbps }
+    private var rateLabel: String {
+        rate % 1000 == 0 ? String(rate / 1000) : String(format: "%.1f", Double(rate) / 1000)
+    }
+    private var preset: String {
+        ops.autoQuality ? "自动" : (presets.first { $0.1 == ops.kbps }?.0 ?? "")
+    }
 
     private func apply(fps: Int, kbps: Int) {
-        // 0.8.45：云端中继不再强制压到 15 帧 / 1.2Mbps——用户主动选高档位就按用户的来（只提示可能卡顿），
-        // 不为了流畅牺牲清晰度。
-        let f = fps
-        let k = kbps
-        ops.fps = f
-        ops.kbps = k
-        if !ops.isCloudRelay {
-            SessionPrefs.fps = f
-            SessionPrefs.kbps = k
+        draft = nil
+        guard ops.fps != fps || ops.kbps != kbps else { return }
+        ops.fps = fps
+        ops.kbps = kbps
+        ops.engine.setVideo(fps: fps, kbps: kbps)
+        if ops.isCloudRelay && kbps > 2000 {
+            ops.toast("中继带宽有限，若画面卡顿可选省流 1.5M")
         }
-        ops.engine.setVideo(fps: f, kbps: k)
-        if ops.isCloudRelay && k > 2000 {
-            ops.toast("云端中继带宽约 1.5Mbps，\(String(format: "%.1f", Double(k) / 1000.0)) Mbps 可能出现卡顿；卡的话选低一档")
+    }
+
+    private var customSlider: some View {
+        HStack(spacing: 8) {
+            Text("码率").font(.system(size: 13)).foregroundColor(Glass.ink)
+            Slider(value: Binding(
+                get: { Double(rate) / 1000 },
+                set: { draft = max(1000, min(30000, Int(($0 * 2).rounded()) * 500)) }
+            ), in: 1...30, step: 0.5, onEditingChanged: { editing in
+                if !editing, let value = draft {
+                    ops.autoQuality = false
+                    apply(fps: ops.fps, kbps: value)
+                }
+            })
+            .accentColor(Glass.accent)
+            Text("\(rateLabel) Mbps").font(.system(size: 13, weight: .semibold)).foregroundColor(Glass.ink)
+                .frame(width: 78, alignment: .trailing)
         }
+    }
+
+    private var options: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("本次连接 · 目标 \(ops.fps) 帧 / \(rateLabel) Mbps")
+                .font(.system(size: 13)).foregroundColor(Glass.ink)
+            QualityGrid(items: [15, 30, 60, 90, 144].map { "\($0) 帧" },
+                        selected: "\(ops.fps) 帧", shortLabels: true, onSelect: { label in
+                guard let part = label.split(separator: " ").first, let f = Int(part) else { return }
+                apply(fps: f, kbps: ops.autoQuality ? autoBitrate(f, relay: ops.isCloudRelay) : ops.kbps)
+            })
+            SegTabs(options: ["预设画质", "自定义码率"], selected: ops.customBitrate ? 1 : 0, onSelect: { i in
+                draft = nil
+                ops.customBitrate = i == 1
+                SessionPrefs.customBitrate = ops.customBitrate
+            })
+            if ops.customBitrate {
+                customSlider
+            } else {
+                QualityGrid(items: presets.map { $0.0 }, selected: preset, shortLabels: false, onSelect: { label in
+                    guard let k = presets.first(where: { $0.0 == label })?.1 else { return }
+                    ops.autoQuality = k == 0
+                    apply(fps: ops.fps, kbps: k == 0 ? autoBitrate(ops.fps, relay: ops.isCloudRelay) : k)
+                })
+            }
+            let mb = Int((Double(rate) * 60 / 8 / 1000).rounded())
+            Text("预计 \(mb) MB/分钟，实际画质会随网络变化").font(.system(size: 12)).foregroundColor(Glass.muted)
+            Text("断线重连保留本次调整。新连接使用「我的」中的画质，中继默认省流。")
+                .font(.system(size: 12)).foregroundColor(Glass.muted)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 12)
     }
 
     var body: some View {
@@ -1234,62 +1328,7 @@ struct QualityPage: View {
             ScrollView {
                 VStack(spacing: 0) {
                     OpsGroupLabel("帧率与画面")
-                    OpsCard {
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text("帧率").font(.system(size: 13)).foregroundColor(Glass.muted)
-                            ChipRow(items: [
-                                ChipRow.Item(label: "30 帧"), ChipRow.Item(label: "60 帧"),
-                                ChipRow.Item(label: "90 帧", badge: "VIP"), ChipRow.Item(label: "144 帧", badge: "VIP")
-                            ], selected: "\(ops.fps) 帧", onSelect: { label in
-                                let f = Int(label.split(separator: " ").first.map(String.init) ?? "") ?? 30
-                                apply(fps: f, kbps: ops.kbps)
-                                ops.toast("帧率已切换：\(f) 帧")
-                            })
-                            SegTabs(options: ["预设画质", "自定义码率"], selected: ops.customBitrate ? 1 : 0, onSelect: { i in
-                                ops.customBitrate = i == 1
-                                SessionPrefs.customBitrate = ops.customBitrate
-                            })
-                            if !ops.customBitrate {
-                                ChipRow(items: [
-                                    ChipRow.Item(label: "自动"),
-                                    ChipRow.Item(label: "高清 12M"),
-                                    ChipRow.Item(label: "超清 20M", badge: "VIP"),
-                                    ChipRow.Item(label: "原画 30M", badge: "VIP")
-                                ], selected: presetTitle(ops.qualityPreset), onSelect: { label in
-                                    let key: String
-                                    let mbps: Int
-                                    switch label {
-                                    case "高清 12M": key = "hd12"; mbps = 12000
-                                    case "超清 20M": key = "uhd20"; mbps = 20000
-                                    case "原画 30M": key = "raw30"; mbps = 30000
-                                    default: key = "auto"; mbps = 0
-                                    }
-                                    ops.qualityPreset = key
-                                    SessionPrefs.qualityPreset = key
-                                    let kbps = mbps == 0 ? autoBitrate(ops.fps) : mbps
-                                    apply(fps: ops.fps, kbps: kbps)
-                                    ops.toast("画质预设：\(label)（\(ops.fps) 帧 · \(kbps / 1000) Mbps）")
-                                })
-                            } else {
-                                HStack(spacing: 8) {
-                                    Text("码率").font(.system(size: 13)).foregroundColor(Glass.ink)
-                                    Slider(value: Binding(
-                                        get: { Double(ops.kbps) / 1000.0 },
-                                        set: { v in
-                                            let kbps = max(1000, min(30000, Int((v * 2).rounded()) * 500))
-                                            if kbps != ops.kbps { apply(fps: ops.fps, kbps: kbps) }
-                                        }
-                                    ), in: 1...30, step: 0.5)
-                                    .accentColor(Glass.accent)
-                                    Text("\(ops.kbps / 1000) Mbps").font(.system(size: 13, weight: .semibold)).foregroundColor(Glass.ink).frame(width: 78, alignment: .trailing)
-                                }
-                            }
-                            let mb = Int((Double(ops.kbps) * 60.0 / 8.0 / 1024.0).rounded())
-                            Text("使用流量时，预估消耗：\(mb) MB/分钟").font(.system(size: 12)).foregroundColor(Glass.muted)
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 12)
-                    }
+                    OpsCard { options }
                     Spacer(minLength: 24)
                 }
             }

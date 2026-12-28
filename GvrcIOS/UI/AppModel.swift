@@ -95,12 +95,6 @@ final class AppModel: ObservableObject {
             if fixedRecent { Prefs.saveRecent(recent) }
         }
         quality = Prefs.loadQuality()
-        // 0.8.37：启动时把「设置里的当前画质档位」同步到实际建连参数。
-        // 之前只更新了 quality 展示，SessionPrefs.fps/kbps 仍残留旧版保存的 60fps/12000kbps，
-        // 导致设置页显示「均衡 30fps·8Mbps」但主机实际仍按 60fps/12Mbps 软件编码（内网打字都卡）。
-        let qPreset = QualityPresets.byKey(quality)
-        SessionPrefs.fps = qPreset.fps
-        SessionPrefs.kbps = qPreset.kbps
         for rec in recent {
             if let img = PreviewStore.shared.wallpaper(rec.deviceId) {
                 previews[rec.deviceId] = img
@@ -423,7 +417,8 @@ final class AppModel: ObservableObject {
             password: code,
             clientName: "GVRC-iOS-" + UIDevice.current.model.replacingOccurrences(of: " ", with: "") + "-v" + (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"),
             fps: relay == nil ? preset.fps : 15,
-            kbps: relay == nil ? preset.kbps : 1500
+            kbps: relay == nil ? preset.kbps : 1500,
+            expectedDeviceId: idForRecent
         )
         detail = nil
         let panel = pendingInitialPanel
@@ -674,10 +669,6 @@ final class AppModel: ObservableObject {
     func setQuality(_ key: String) {
         quality = key
         Prefs.saveQuality(key)
-        // 0.8.20：全局档位与会话内画质设置保持同步，避免进会话时 SessionPrefs 仍是旧档位覆盖新选择
-        let p = QualityPresets.byKey(key)
-        SessionPrefs.fps = p.fps
-        SessionPrefs.kbps = p.kbps
     }
 
     func showHelp() {

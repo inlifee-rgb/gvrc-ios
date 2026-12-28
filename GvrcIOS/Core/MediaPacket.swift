@@ -182,7 +182,10 @@ final class OrderedFrameReceiver {
 
     private let lock = NSLock()
     private var slots: [UInt32: Slot] = [:]
-    private var completed: [Slot] = []
+    private var readyKeyframe: UInt32 = 0
+    private let maxBufferedFrames = 150
+    private let maxFragments = 8192
+    private let fragmentBudget = 24576
 
     private var nextId: UInt32 = 0          // 0 = 未对齐（等待完整关键帧）
     private var waitSince: UInt64 = 0
@@ -223,18 +226,25 @@ final class OrderedFrameReceiver {
         let fragCount = Int(MediaPacket.le16(data, 14))
         let flags = data[16]
         let payloadLen = Int(MediaPacket.le16(data, 17))
-        guard fragCount > 0, fragIndex < fragCount,
+        guard frameId != 0, fragCount > 0, fragCount <= maxFragments, fragIndex < fragCount,
               data.count >= MediaPacket.headerSize + payloadLen,
-              payloadLen <= MediaPacket.maxPayload else { return }
+              payloadLen > 0, payloadLen <= MediaPacket.maxPayload else { return }
+        let key = (flags & MediaPacket.flagKeyframe) != 0
 
         lock.lock(); defer { lock.unlock() }
         fragmentsReceived += 1
         if nextId != 0 {
             if frameId < nextId { return }
-            if UInt64(frameId) - UInt64(nextId) > UInt64(windowSlots) { return }
+            if !key && UInt64(frameId) - UInt64(nextId) > UInt64(windowSlots) { return }
         }
         var slot = slots[frameId]
         if slot == nil {
+            // 预留每个未完成帧的分片空间，等待首帧时也限制总量。
+            let reserved = slots.values.reduce(fragCount) { $0 + $1.fragCount }
+            if slots.count >= maxBufferedFrames || reserved > fragmentBudget {
+                if !key || (readyKeyframe != 0 && frameId < readyKeyframe) { return }
+                resetLocked()
+            }
             let s = Slot(id: frameId, fragCount: fragCount, flags: flags)
             s.firstTicks = now
             s.lastAddTicks = now
@@ -252,7 +262,9 @@ final class OrderedFrameReceiver {
         cur.totalLen += payloadLen
         if cur.got == cur.fragCount {
             cur.complete = true
-            completed.append(cur)
+            if (cur.flags & MediaPacket.flagKeyframe) != 0 && cur.id > readyKeyframe {
+                readyKeyframe = cur.id
+            }
         }
     }
 
@@ -296,7 +308,7 @@ final class OrderedFrameReceiver {
         }
         // 当前该出的那一帧整帧都没见到（全丢）：请主机整帧重发
         // 0.8.19：20ms → 80ms（帧间隔本身 16.7~41.7ms，20ms 时下一帧还没编码出来，会每帧误报整帧缺失）
-        if nextId != 0 && slots[nextId] == nil && waitSince != 0 && now &- waitSince >= 80 {
+        if nextId != 0 && !slots.isEmpty && slots[nextId] == nil && waitSince != 0 && now &- waitSince >= 80 {
             if missingFrameId != nextId {
                 missingFrameId = nextId
                 missingNackTicks = 0
@@ -313,38 +325,31 @@ final class OrderedFrameReceiver {
     /// 按序取下一个可解码帧。gap 表示有序帧补不回来，调用方应回到等关键帧状态。
     func pump(now: UInt64) -> Pumped {
         lock.lock(); defer { lock.unlock() }
-        if nextId == 0 {
-            var best: Slot?
-            for s in completed where (s.flags & MediaPacket.flagKeyframe) != 0 {
-                if best == nil || s.id < best!.id { best = s }
-            }
-            guard let pick = best else {
-                if waitSince != 0 && now &- waitSince > keyframeWaitMs {
-                    waitSince = 0
-                    slots.removeAll()
-                    completed.removeAll()
-                }
-                return Pumped(result: .none, au: nil, keyframe: false, frameId: 0)
-            }
+        // 直接从最新的完整 IDR 继续，保留其后的分片，避免丢弃已经到达的恢复帧。
+        if readyKeyframe != 0, let pick = slots[readyKeyframe] {
+            readyKeyframe = 0
+            missingNackTicks = 0
             let au = build(pick)
             let id = pick.id
             nextId = id &+ 1
             waitSince = now
             missingFrameId = nextId
             missingNackCount = 0
-            completed.removeAll { $0.id <= id }
             let stale = slots.keys.filter { $0 <= id }
             for key in stale { slots.removeValue(forKey: key) }
             framesEmitted += 1
             return Pumped(result: .frame, au: au, keyframe: true, frameId: id)
         }
 
+        if nextId == 0 {
+            if waitSince != 0 && now &- waitSince > keyframeWaitMs { resetLocked() }
+            return Pumped(result: .none, au: nil, keyframe: false, frameId: 0)
+        }
         if let cur = slots[nextId] {
             if cur.complete {
                 let au = build(cur)
                 let key = (cur.flags & MediaPacket.flagKeyframe) != 0
                 slots.removeValue(forKey: cur.id)
-                completed.removeAll { $0 === cur }
                 nextId = nextId &+ 1
                 waitSince = now
                 missingFrameId = nextId
@@ -377,7 +382,8 @@ final class OrderedFrameReceiver {
         missingNackCount = 0
         missingFrameId = 0
         slots.removeAll()
-        completed.removeAll()
+        readyKeyframe = 0
+        missingNackTicks = 0
     }
 
     private func build(_ s: Slot) -> [UInt8] {
@@ -392,22 +398,11 @@ final class OrderedFrameReceiver {
     private func pruneLocked(_ now: UInt64) {
         if now &- lastPruneTicks < 200 { return }
         lastPruneTicks = now
-        let staleMs: UInt64 = nextId == 0 ? keyframeWaitMs : 1500
-        if slots.count > windowSlots * 2 {
-            let old = slots.values.filter { !$0.complete && now &- $0.firstTicks > 400 }.sorted { $0.id < $1.id }
-            let remove = slots.count - windowSlots
-            for i in 0..<min(old.count, remove) { slots.removeValue(forKey: old[i].id) }
+        guard nextId == 0, !slots.isEmpty else { return }
+        let dead = slots.values.filter { slot in
+            let key = (slot.flags & MediaPacket.flagKeyframe) != 0
+            return !(key && slot.complete) && now &- slot.firstTicks > (key ? keyframeWaitMs : 1200)
         }
-        if slots.count > 64 {
-            let dead = slots.filter { !$0.value.complete && now &- $0.value.firstTicks > staleMs }.map { $0.key }
-            for id in dead { slots.removeValue(forKey: id) }
-        }
-        if completed.count > 8 {
-            if nextId == 0 {
-                completed.removeAll { ($0.flags & MediaPacket.flagKeyframe) == 0 || now &- $0.firstTicks > 1200 }
-            } else {
-                completed.removeAll { $0.id < nextId || now &- $0.firstTicks > 1500 }
-            }
-        }
+        for slot in dead { slots.removeValue(forKey: slot.id) }
     }
 }

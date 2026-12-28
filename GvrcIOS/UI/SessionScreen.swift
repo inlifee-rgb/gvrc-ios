@@ -54,7 +54,6 @@ struct SessionScreen: View {
     @StateObject private var audio: AudioChannel
     @Environment(\.scenePhase) private var scenePhase
     @State private var showKbPanel = false
-    @State private var clipEnabled = true
     @State private var everConnected = false
     @State private var desktopView = false
     @State private var wasBackground = false
@@ -87,21 +86,15 @@ struct SessionScreen: View {
         let e = SessionEngine(cfg: req.cfg)
         _engine = StateObject(wrappedValue: e)
         let o = OpsState(engine: e, isCloudRelay: req.relay != nil)
-        if req.relay != nil {
-            // 0.8.43：云端中继默认走低码率（ipfrp 基础版实测稳定吞吐约 1.2~1.6Mbps），
-            // 否则 8Mbps 媒体流会在单 WebSocket 内积压，画面掉到个位数帧率、延迟飙到数秒。
-            // 0.8.45：1.2Mbps 放大看字太糊——默认提到 1.5Mbps（配合主机 0.35.4 低码率 4 秒 GOP），
-            // 且用户在画质里手动选更高档位不再被强制压回。
-            o.fps = 15
-            o.kbps = 1500
-            o.qualityPreset = "cloud"
-        }
+        o.useVideo(req.cfg)
         _ops = StateObject(wrappedValue: o)
         _transfer = StateObject(wrappedValue: FileTransferManager(engine: e))
         _audio = StateObject(wrappedValue: AudioChannel(engine: e))
         _curName = State(initialValue: req.displayName)
         _curDeviceId = State(initialValue: req.deviceId)
     }
+
+    private var paused: Bool { engine.state == .connected && (ops.privacy || engine.stats.videoPaused) }
 
     var body: some View {
         ZStack {
@@ -168,6 +161,8 @@ struct SessionScreen: View {
                 .padding(.bottom, 78)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
             }
+
+            if paused { pauseOverlay }
 
             // 顶部：返回 / 状态胶囊 / 设备名 / 状态行（桌面全屏视图时隐藏）
             if !desktopView {
@@ -351,25 +346,8 @@ struct SessionScreen: View {
             }
 
             // 二级面板（操作 / 系统快捷操作 / 更多 / 工具 / 安全 / 外设 / 屏幕 / 画质 / 操控指南 / 网络状态）
-            // 0.8.12：对齐 UU——只占底部约 55% 屏高、半透明毛玻璃，上半屏透出远端画面，点上半屏空白处关闭。
             if engine.state == .connected && !ops.panel.isEmpty && !showKbPanel && !shortcutEditing {
-                GeometryReader { pg in
-                    let panelH = ops.panel == "files"
-                        ? min(pg.size.height * 0.88, pg.size.height - 62)
-                        : min(pg.size.height * 0.56, pg.size.height - 62)
-                    VStack(spacing: 0) {
-                        Spacer(minLength: 0)
-                            .contentShape(Rectangle())
-                            .onTapGesture { ops.panel = "" }
-                        panelView
-                            .frame(maxWidth: .infinity)
-                            .frame(height: panelH)
-                            .background(Glass.bg)
-                            .clipShape(RoundedRectangle(cornerRadius: 18))
-                    }
-                    .frame(width: pg.size.width, height: pg.size.height)
-                }
-                .padding(.bottom, 62)
+                sessionPanel.padding(.bottom, 62)
             }
 
             // 底部四按钮栏：展示所有窗口（Win+Tab） / 显示桌面（Win+D） / 键盘 / 操作（贯穿会话内所有页面）
@@ -378,6 +356,7 @@ struct SessionScreen: View {
                     Spacer(minLength: 0)
                     HStack(spacing: 0) {
                         ToolItem(icon: "square.grid.2x2", label: "展示所有窗口", active: false) {
+                            guard !paused else { ops.toast("请先恢复远程画面"); return }
                             guard !ops.viewOnly else { ops.toast("仅观看已开启，关闭后可控制电脑"); return }
                             ops.lastActivityAt = Date()
                             ops.panel = ""
@@ -385,6 +364,7 @@ struct SessionScreen: View {
                             ops.toast("已发送 Win+Tab：展示所有窗口")
                         }
                         ToolItem(icon: "desktopcomputer", label: "显示桌面", active: desktopView) {
+                            guard !paused else { ops.toast("请先恢复远程画面"); return }
                             guard !ops.viewOnly else { ops.toast("仅观看已开启，关闭后可控制电脑"); return }
                             ops.lastActivityAt = Date()
                             Keys.winD(engine)
@@ -392,6 +372,7 @@ struct SessionScreen: View {
                             ops.toast(desktopView ? "已发送「显示桌面」：进入桌面全屏视图" : "已恢复控制视图")
                         }
                         ToolItem(icon: "keyboard", label: "键盘", active: showKbPanel) {
+                            guard !paused else { ops.toast("请先恢复远程画面"); return }
                             guard !ops.viewOnly else { ops.toast("仅观看已开启，关闭后可控制电脑"); return }
                             ops.lastActivityAt = Date()
                             showKbPanel.toggle()
@@ -502,6 +483,20 @@ struct SessionScreen: View {
             }
         }
         .onAppear { setup() }
+        .onChange(of: audio.micOn) { ops.micOn = $0 }
+        .onChange(of: audio.message) { text in
+            if !text.isEmpty { ops.toast(text) }
+        }
+        .onChange(of: paused) { value in
+            if value {
+                desktopView = false
+                toolbarVisible = true
+                showKbPanel = false
+                shortcutEditing = false
+                hideKeyboard()
+                if ops.panel == "system" || ops.panel == "windows" { ops.panel = "" }
+            }
+        }
         .onChange(of: ops.viewOnly) { enabled in
             engine.viewOnly = enabled
             if enabled {
@@ -523,12 +518,17 @@ struct SessionScreen: View {
             hideKeyboard()
             // 0.8.24：先停网络，再释放音频（stopAll 已改为后台队列停 AVAudioEngine，不再卡主线程）
             transfer.close()
+            ops.clearPasswordSession()
             ops.clearSessionActions()
             engine.stop()
             req.relay?.stop()
             audio.stopAll()
         }
         .onChange(of: engine.state) { newState in
+            if newState != .connected {
+                ops.clearPasswordSession()
+                if ops.micOn || audio.micOn { ops.onMic(false) }
+            }
             if newState == .connected {
                 // 0.8.43：进入远控成功时给一次明确的成功震动反馈，提示已经可以操控
                 UINotificationFeedbackGenerator().notificationOccurred(.success)
@@ -552,12 +552,9 @@ struct SessionScreen: View {
                 syncHostConfig()
                 // 0.8.35：被控端声音默认关闭，不再连上自动开启；只有用户主动打开才开启
                 ops.speakerOn = audio.speakerOn
-                if !ops.viewOnly && ops.micOn && !audio.micOn { audio.setMic(true) }
                 // 0.8.18：每次连上（含重连）都要按当前开关重发 Audio=31 / Mic=36，
                 // Host 新会话的 AudioOn/MicOn 默认为 false，仅靠本地状态判断会让重连后静默失声
                 audio.resendToHost()
-                // 0.8.20：按持久化会话画质对齐主机实际编码档位（重连后 Host 复位为全局预设）
-                engine.syncVideo(fps: ops.fps, kbps: ops.kbps)
                 if !openedInitialPanel && req.initialPanel == "files" {
                     openedInitialPanel = true
                     ops.onPickFile()
@@ -575,6 +572,7 @@ struct SessionScreen: View {
             if phase == .background {
                 // 程序切到后台：系统会挂起网络，连接随之断开
                 wasBackground = true
+                if ops.micOn || audio.micOn { ops.onMic(false) }
                 engine.suspendRecovery()
                 // 0.8.30：后台释放音频会话，不能占着音频通道把其他 App 的音乐挤到听筒
                 audio.suspendForBackground()
@@ -592,6 +590,55 @@ struct SessionScreen: View {
         }
         .onChange(of: kbTab) { t in
             if t != 0 { hideKeyboard() }
+        }
+    }
+
+    private var pauseOverlay: some View {
+        ZStack {
+            Color(hex: 0x101218).ignoresSafeArea().contentShape(Rectangle()).onTapGesture { markActivity() }
+            VStack(spacing: 12) {
+                Text("画面已暂停").font(.system(size: 21, weight: .semibold)).foregroundColor(.white)
+                Text(!ops.privacy ? "请在发起暂停的设备上恢复画面" :
+                     ops.viewOnly ? "请在操作面板关闭仅观看，再恢复画面" :
+                     "所有观看端的视频已暂停，电脑本机屏幕仍正常显示")
+                    .font(.system(size: 14)).foregroundColor(Color(hex: 0xC3C7D2))
+                    .multilineTextAlignment(.center)
+                if ops.privacy && !ops.viewOnly {
+                    Button("恢复画面") {
+                        ops.privacy = false
+                        engine.hostConfig(key: Msg.cfgPrivacy, value: false)
+                    }
+                    .buttonStyle(PrimaryButtonStyle(height: 44, fillWidth: false))
+                }
+            }
+            .padding(.horizontal, 24)
+        }
+    }
+
+    private var sessionPanel: some View {
+        GeometryReader { pg in
+            let w = pg.size.width
+            let h = pg.size.height
+            let files = ops.panel == "files"
+            let wide = w >= 840 && h >= 440 && w > h
+            let gap: CGFloat = wide ? 12 : 0
+            let width: CGFloat = wide
+                ? (files ? min(640, w * 0.68) : min(500, max(432, w * 0.40)))
+                : min(w, files ? 720 : 600)
+            let fraction: CGFloat = h < 440 ? 0.96 : (files ? 0.92 : (w >= 600 ? 0.72 : 0.64))
+            let height = wide ? h - gap * 2 : h * fraction
+            ZStack(alignment: wide ? .bottomTrailing : .bottom) {
+                Color.black.opacity(0.22)
+                    .contentShape(Rectangle())
+                    .onTapGesture { ops.panel = ""; markActivity() }
+                panelView
+                    .frame(width: width, height: height)
+                    .background(Glass.bg)
+                    .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+                    .contentShape(Rectangle())
+                    .padding([.bottom, .trailing], gap)
+            }
+            .frame(width: w, height: h)
         }
     }
 
@@ -763,11 +810,13 @@ struct SessionScreen: View {
             if !audio.message.isEmpty { ops.toast(audio.message) }
         }
         ops.onMic = { on in
-            let allowed = on && !ops.viewOnly
+            let allowed = on && !ops.viewOnly && !wasBackground && engine.state == .connected
             ops.micOn = allowed
-            SessionPrefs.micOn = allowed
+            if on && !allowed {
+                ops.toast(ops.viewOnly ? "关闭仅观看后才能使用麦克风" : "请在连接后使用麦克风")
+                return
+            }
             audio.setMic(allowed)
-            if !audio.message.isEmpty { ops.toast(audio.message) }
         }
         ops.onVolume = { v in audio.volume = v }
         engine.onHostNotice = { text in ops.toast(text) }
@@ -778,10 +827,7 @@ struct SessionScreen: View {
         // 0.8.14：文件传输回调由 FileTransferManager 接管（init 时已挂接真实双向链路）
         engine.onDisplays = { list in
             ops.displays = list
-            if let act = list.first(where: { $0.active }), act.index != ops.displayIndex {
-                ops.displayIndex = act.index
-                SessionPrefs.displayIndex = act.index
-            }
+            ops.displayIndex = list.first(where: { $0.active })?.index ?? 0
         }
         engine.viewOnly = ops.viewOnly
         if ops.viewOnly { ops.micOn = false }
@@ -790,23 +836,23 @@ struct SessionScreen: View {
         // 自动隐藏工具栏（无操作 N 秒后隐藏，触摸画面或点击工具栏重新显示）
         uiTimer?.invalidate()
         uiTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { _ in
-            guard engine.state == .connected, ops.autoHide > 0, toolbarVisible else { return }
+            guard engine.state == .connected, ops.autoHide > 0, toolbarVisible,
+                  !paused, ops.panel.isEmpty, !showKbPanel, !shortcutEditing else { return }
             if Date().timeIntervalSince(ops.lastActivityAt) >= Double(ops.autoHide) {
                 toolbarVisible = false
             }
         }
     }
 
-    /// 首次连上时同步主机端安全设置（锁屏 / 防窥 / 静音 / 自动解锁标记），并拉取显示器列表。
+    /// 首次连上时同步主机端安全设置（锁屏 / 暂停画面 / 静音 / 解锁标记），并拉取显示器列表。
     private func syncHostConfig() {
         engine.hostConfig(key: Msg.cfgLockOnEnd, value: ops.lockOnEnd)
-        engine.hostConfig(key: Msg.cfgPrivacy, value: ops.privacy)
-        engine.hostConfig(key: Msg.cfgAutoUnlock, value: ops.autoUnlock && !ops.autoUnlockPass.isEmpty)
+        if ops.privacy && !ops.viewOnly { engine.hostConfig(key: Msg.cfgPrivacy, value: true) }
+        else { ops.privacy = false }
+        ops.bindPasswordSession()
+        engine.hostConfig(key: Msg.cfgAutoUnlock, value: ops.autoUnlock)
         if ops.muteHost {
             engine.hostConfig(key: Msg.cfgMute, value: true)
-        }
-        if ops.displayIndex > 0 {
-            engine.setDisplay(index: ops.displayIndex)
         }
         engine.requestDisplays()
     }
@@ -848,13 +894,10 @@ struct SessionScreen: View {
     }
 
     private func handleClipboard(_ text: String) {
-        if clipEnabled {
-            UIPasteboard.general.string = text
-            ops.toast("已同步电脑剪贴板")
-        } else {
-            // 同步开关关闭时不写入本机剪贴板，提示也如实说明未同步
-            ops.toast("电脑剪贴板有更新，同步已关闭")
-        }
+        guard ops.clipboardEnabled, !ops.viewOnly, !wasBackground,
+              UIApplication.shared.applicationState == .active else { return }
+        UIPasteboard.general.string = text
+        ops.toast("已同步电脑剪贴板")
     }
 
     // MARK: - 0.8.23 切电脑
@@ -862,25 +905,31 @@ struct SessionScreen: View {
     /// 会话内直接切换到另一台电脑：保留解码器/音频/画质等设置，只换连接目标。
     private func performSwitch(host: String, port: UInt16, mediaPort: UInt16, name: String, deviceKey: String, code: String) {
         let clientName = "GVRC-iOS-" + UIDevice.current.model.replacingOccurrences(of: " ", with: "") + "-v" + (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?")
+        let preset = QualityPresets.byKey(model.quality)
         let newCfg = RemoteConfig(
             host: host,
             port: port,
             mediaPort: mediaPort,
             password: code,
             clientName: clientName,
-            fps: ops.fps,
-            kbps: ops.kbps
+            fps: ops.isCloudRelay ? preset.fps : ops.fps,
+            kbps: ops.isCloudRelay ? preset.kbps : ops.kbps,
+            expectedDeviceId: deviceKey
         )
         // 记下当前连接，切换失败时可一键切回
         backTarget = SessionSwitchTarget(cfg: engine.cfg, name: curName, deviceId: curDeviceId)
         if ops.micOn { ops.onMic(false) }
+        ops.clearPasswordSession()
         ops.isCloudRelay = false
+        ops.privacy = false
         zoomCtl.reset()
         ops.displays = []
+        ops.displayIndex = 0
         curName = name
         curDeviceId = deviceKey
         pendingSwitchToast = name
         hideKeyboard()
+        ops.useVideo(newCfg)
         engine.switchHost(to: newCfg, name: name)
     }
 
@@ -888,12 +937,15 @@ struct SessionScreen: View {
     private func switchBack() {
         guard let b = backTarget else { return }
         backTarget = nil
+        ops.privacy = false
         zoomCtl.reset()
         ops.displays = []
+        ops.displayIndex = 0
         ops.isCloudRelay = req.relay != nil && b.cfg.host == req.cfg.host && b.cfg.port == req.cfg.port
         curName = b.name
         curDeviceId = b.deviceId
         pendingSwitchToast = b.name
+        ops.useVideo(b.cfg)
         engine.switchHost(to: b.cfg, name: b.name)
     }
 

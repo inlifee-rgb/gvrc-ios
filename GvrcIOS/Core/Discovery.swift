@@ -29,8 +29,9 @@ enum DeviceIds {
     static func normalize(_ s: String?) -> String {
         guard let s = s else { return "" }
         var out = ""
-        for u in s.unicodeScalars where u.value >= 48 && u.value <= 57 {
-            out.unicodeScalars.append(u)
+        for u in s.unicodeScalars {
+            if (48...57).contains(u.value) { out.unicodeScalars.append(u) }
+            else if u.value != 45 && !CharacterSet.whitespacesAndNewlines.contains(u) { return "" }
         }
         return out
     }

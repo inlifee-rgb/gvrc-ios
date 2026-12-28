@@ -11,6 +11,7 @@ struct RemoteConfig {
     var kbps: Int = 4000
     var setVideo: Bool = true
     var prefer444: Bool = true
+    var expectedDeviceId: String = ""
 }
 
 extension RemoteClient {
@@ -21,6 +22,52 @@ extension RemoteClient {
             if newValue { UserDefaults.standard.removeObject(forKey: "gvrc.h264444.disabled") }
             else { UserDefaults.standard.set(true, forKey: "gvrc.h264444.disabled") }
         }
+    }
+}
+
+/// 写入线程繁忙时只合并连续的纯移动。按下、松开、滚轮和其他命令必须保持原顺序。
+private final class PendingControlWrites {
+    final class Item {
+        fileprivate var data: Data
+        init(_ data: Data) { self.data = data }
+    }
+
+    enum Result {
+        case queued(Item)
+        case merged
+        case full
+    }
+
+    private let lock = NSLock()
+    private var count = 0
+    private var bytes = 0
+    private var tailMove: Item?
+    private var lastButtons: UInt8 = 0
+
+    func reserve(_ data: Data, buttons: UInt8? = nil, wheel: Int16 = 0) -> Result {
+        lock.lock()
+        defer { lock.unlock() }
+        let moveOnly = buttons != nil && buttons == lastButtons && wheel == 0
+        if let buttons = buttons { lastButtons = buttons }
+        if moveOnly, let tail = tailMove, tail.data.count == data.count {
+            tail.data = data
+            return .merged
+        }
+        guard count < 512, bytes + data.count <= 4 * 1024 * 1024 else { return .full }
+        let item = Item(data)
+        tailMove = moveOnly ? item : nil
+        count += 1
+        bytes += data.count
+        return .queued(item)
+    }
+
+    func take(_ item: Item) -> Data {
+        lock.lock()
+        defer { lock.unlock() }
+        if tailMove === item { tailMove = nil }
+        count -= 1
+        bytes -= item.data.count
+        return item.data
     }
 }
 
@@ -51,6 +98,7 @@ final class RemoteClient {
         var hostFps = 0
         var hostKbps: UInt32 = 0
         var hostViewers = 0
+        var videoPaused = false
         var rxFps = 0
         var rxKbps: Float = 0
         var auCount: UInt64 = 0
@@ -70,6 +118,7 @@ final class RemoteClient {
     private var _hostFps = 0
     private var _hostKbps: UInt32 = 0
     private var _hostViewers = 0
+    private var _videoPaused = false
     private var _rxFps = 0
     private var _rxKbps: Float = 0
     private var _auCount: UInt64 = 0
@@ -85,7 +134,8 @@ final class RemoteClient {
     private var tcp: TcpConnection?
     private var udp: UdpSocket?
     private var sessionId: UInt32 = 0
-    private let writerQueue = DispatchQueue(label: "gvrc.writer")
+    private let writerQueue = DispatchQueue(label: "gvrc.writer", qos: .userInitiated)
+    private let pending = PendingControlWrites()
 
     private let closedLock = NSLock()
     private var closedFlag = false
@@ -120,6 +170,7 @@ final class RemoteClient {
             hostFps: _hostFps,
             hostKbps: _hostKbps,
             hostViewers: _hostViewers,
+            videoPaused: _videoPaused,
             rxFps: _rxFps,
             rxKbps: _rxKbps,
             auCount: _auCount,
@@ -133,16 +184,34 @@ final class RemoteClient {
 
     /// 阻塞完成握手并启动收发线程；失败抛异常（消息可直接展示）。在后台线程调用。
     func connect() throws {
+        try openConnection(allowEarlyRetry: true)
+    }
+
+    private func openConnection(allowEarlyRetry: Bool) throws {
+        guard !isClosed else { return }
         let conn = try TcpConnection(host: cfg.host, port: cfg.port, timeout: 6.0)
         closedLock.lock()
         if closedFlag { closedLock.unlock(); conn.close(); return }
         tcp = conn
         closedLock.unlock()
-        let deadline = Date().addingTimeInterval(8.0)
-
-        try conn.write(Data(Wire.frameBytes(type: MsgType.hello.rawValue, body: Msg.hello(clientName: cfg.clientName))))
-        guard let chal = try Wire.readFrame(conn, deadline: deadline) else {
-            throw GvrcError.connect("主机未响应握手")
+        let deadline = Date().addingTimeInterval(10)
+        let hello = Data(Wire.frameBytes(type: MsgType.hello.rawValue, body: Msg.hello(clientName: cfg.clientName)))
+        let challenge: Frame?
+        do {
+            try conn.write(hello)
+            challenge = try Wire.readFrame(conn, deadline: deadline)
+        } catch GvrcError.io(_) {
+            challenge = nil
+        }
+        guard let chal = challenge else {
+            guard !isClosed else { return }
+            if allowEarlyRetry && deadline.timeIntervalSinceNow > 7 {
+                conn.close()
+                Thread.sleep(forTimeInterval: 0.35)
+                try openConnection(allowEarlyRetry: false)
+                return
+            }
+            throw GvrcError.connect(deadline.timeIntervalSinceNow <= 0 ? "连接超时，请检查电脑和网络后重试" : "主机未响应握手")
         }
         guard chal.type == MsgType.challenge.rawValue, chal.body.count == Limits.nonceSize else {
             throw GvrcError.connect("握手协议错误")
@@ -162,6 +231,9 @@ final class RemoteClient {
             throw GvrcError.auth("鉴权失败：\(ar.message)")
         }
 
+        guard inf.matchesDevice(cfg.expectedDeviceId) else {
+            throw GvrcError.connect("连接的电脑与所选设备不一致，请刷新列表再连接")
+        }
         statsLock.lock()
         _info = inf
         statsLock.unlock()
@@ -221,6 +293,7 @@ final class RemoteClient {
                     _hostFps = Int(st.fps)
                     _hostKbps = st.kbps
                     _hostViewers = Int(st.viewers)
+                    _videoPaused = st.videoPaused
                     statsLock.unlock()
                 }
             case MsgType.clipboard.rawValue:
@@ -406,12 +479,24 @@ final class RemoteClient {
         }
     }
 
-    private func sendFrame(type: UInt8, body: [UInt8]) {
+    private func sendFrame(type: UInt8, body: [UInt8], buttons: UInt8? = nil, wheel: Int16 = 0) {
         if isClosed { return }
         let data = Data(Wire.frameBytes(type: type, body: body))
-        writerQueue.async { [weak self] in
-            guard let self = self, !self.isClosed, let conn = self.tcp else { return }
-            do { try conn.write(data) } catch { self.notifyDisconnected() }
+        switch pending.reserve(data, buttons: buttons, wheel: wheel) {
+        case .merged:
+            return
+        case .full:
+            // 无法保证松开事件送达时立即结束会话，让电脑释放本连接的按键。
+            notifyDisconnected()
+            close()
+        case .queued(let item):
+            writerQueue.async { [weak self] in
+                guard let self = self else { return }
+                let frame = self.pending.take(item)
+                guard !self.isClosed, let conn = self.tcp else { return }
+                do { try conn.write(frame) }
+                catch { self.notifyDisconnected(); self.close() }
+            }
         }
     }
 
@@ -422,7 +507,7 @@ final class RemoteClient {
     func sendMouse(nx: Float, ny: Float, buttons: UInt8, wheel: Int16 = 0) {
         let x = min(max(nx, 0), 1)
         let y = min(max(ny, 0), 1)
-        sendFrame(type: MsgType.mouse.rawValue, body: Msg.mouse(nx: x, ny: y, buttons: buttons & 7, wheel: wheel))
+        sendFrame(type: MsgType.mouse.rawValue, body: Msg.mouse(nx: x, ny: y, buttons: buttons & 7, wheel: wheel), buttons: buttons & 7, wheel: wheel)
     }
 
     func sendKey(vk: UInt16, scan: UInt16, flags: UInt8) {
@@ -501,6 +586,7 @@ final class RemoteClient {
                 return true
             } catch {
                 self.notifyDisconnected()
+                self.close()
                 return false
             }
         }
