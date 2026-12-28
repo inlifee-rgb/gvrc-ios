@@ -10,6 +10,11 @@ struct TouchViewport {
     var zoom: CGFloat = 1
     var pan: CGSize = .zero
 
+    func contains(_ p: CGPoint) -> Bool {
+        abs(p.x - center.x - pan.width) <= contentSize.width * zoom / 2 &&
+        abs(p.y - center.y - pan.height) <= contentSize.height * zoom / 2
+    }
+
     func normalized(_ p: CGPoint) -> (Float, Float) {
         let w = max(contentSize.width, 1)
         let h = max(contentSize.height, 1)
@@ -39,6 +44,8 @@ struct TouchViewport {
 final class ZoomController: ObservableObject {
     @Published var zoom: CGFloat = 1
     weak var canvas: RemoteCanvasUIView?
+
+    func fill() { canvas?.fillViewport() }
 
     func reset() {
         canvas?.resetZoom()
@@ -177,11 +184,12 @@ final class RemoteCanvasUIView: UIView {
         self.freeDrag = freeDrag
         touchView.freeDrag = freeDrag
         touchView.viewOnly = viewOnly
-        touchView.virtualMouse = virtualMouse
+        touchView.virtualMouse = virtualMouse && !viewOnly
         touchView.smartMouse = smartMouse
         touchView.onCursor = onCursor
         touchView.onActivity = onActivity
         recomputeGeometry()
+        clampPan()
         applyTransform()
     }
 
@@ -203,29 +211,18 @@ final class RemoteCanvasUIView: UIView {
         }
     }
 
-    private func limits(for z: CGFloat) -> (CGFloat, CGFloat) {
-        let mx = max(0, (contentSize.width * z - contentSize.width) / 2)
-        let my = max(0, (contentSize.height * z - contentSize.height) / 2)
-        return (mx, my)
-    }
-
-    /// 把目标 pan 夹到合法范围：普通模式沿用原有限制；键盘打开（freeDrag）时按容器计算——
-    /// 横向比容器小时允许在容器内停靠、比容器大时保证铺满；
-    /// 纵向（0.8.5 按用户反馈）允许一直往上/下拉，哪怕拖出黑边，只保留至少 36pt 画面可见，
-    /// 这样被键盘挡住的输入框也能拖到键盘上方看到。
     private func clampedPan(_ target: CGSize, for z: CGFloat) -> CGSize {
-        // 0.8.10：捏合进行中不夹取——锚点必须严格落在两指中点（否则靠边捏合会被拉回）；
-        // 松手（endPinch）时再夹取回合法范围。
         if pinching { return target }
-        guard freeDrag || z > 1.01 else {
-            let (mx, my) = limits(for: z)
-            return CGSize(width: max(-mx, min(mx, target.width)),
-                          height: max(-my, min(my, target.height)))
-        }
         let W = max(bounds.width, 1)
         let H = max(bounds.height, 1)
         let dispW = contentSize.width * z
         let dispH = contentSize.height * z
+        if !freeDrag {
+            let mx = max(0, (dispW - W) / 2)
+            let my = max(0, (dispH - max(H - topPad, 1)) / 2)
+            return CGSize(width: max(-mx, min(mx, target.width)),
+                          height: max(-my, min(my, target.height)))
+        }
         let keep: CGFloat = 36
         // 纵向：允许一直拖出黑边（至少留 keep 可见）；横向：放大后也允许留边，
         // 这样手指在画面外黑边区域捏合时锚点不会被 clamp 拉回中心造成"甩一下再回来"。
@@ -317,7 +314,7 @@ final class RemoteCanvasUIView: UIView {
     private func endPinch() {
         guard pinching else { return }
         pinching = false
-        // 松手时把位置夹回合法范围（至少保留 36pt 画面可见）
+        // 放大时夹到画面边缘，只有键盘打开时允许额外拖动。
         pan = clampedPan(pan, for: zoom)
         applyTransform()
         zoomController?.update(zoom)
@@ -329,6 +326,17 @@ final class RemoteCanvasUIView: UIView {
         guard zoom > 1.01 || freeDrag || pinching else { return }
         pan = clampedPan(CGSize(width: pan.width + delta.x, height: pan.height + delta.y), for: zoom)
         applyTransform()
+    }
+
+    func fillViewport() {
+        guard contentSize.width > 1, contentSize.height > 1 else { return }
+        stopFling()
+        pinching = false
+        pan = .zero
+        let ratio = max(bounds.width / contentSize.width, (bounds.height - topPad) / contentSize.height)
+        zoom = min(8, max(1, ratio))
+        applyTransform()
+        zoomController?.update(zoom)
     }
 
     func resetZoom() {

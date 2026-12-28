@@ -66,6 +66,69 @@ final class SessionEngine: ObservableObject {
     private var started = false
     private var stopped = false
     private var connGen = 0
+    private var decodeEpoch = 0
+    private var lastMediaAt: UInt64 = 0
+    private var retries = 0
+    private var canRecover = false
+    private var backgrounded = false
+    private var recovery: DispatchWorkItem?
+    var viewOnly = false
+
+    private func isCurrent(_ gen: Int) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return !stopped && connGen == gen
+    }
+
+    private func invalidateConnection() {
+        lock.lock()
+        connGen += 1
+        decodeEpoch += 1
+        lock.unlock()
+        recovery?.cancel()
+        recovery = nil
+        haltNetwork()
+    }
+
+    // 只由主线程决定是否重连。中继关闭本地 TCP 后由同一个断线入口处理。
+    private func failed(_ reason: String, generation: Int) {
+        guard isCurrent(generation) else { return }
+        invalidateConnection()
+        onSessionReset?()
+        if reason.contains("鉴权失败") { canRecover = false }
+        failReason = reason
+        switchingTo = nil
+        guard canRecover && retries < 3 && !backgrounded else {
+            reloading = false
+            state = .failed
+            return
+        }
+        reloading = true
+        state = .connecting
+        let attempt = connGen
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self, self.isCurrent(attempt), !self.backgrounded else { return }
+            self.openConnection()
+        }
+        recovery = work
+        let delay = 1 << retries
+        retries += 1
+        DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(delay), execute: work)
+    }
+
+    func suspendRecovery() {
+        backgrounded = true
+        recovery?.cancel()
+    }
+
+    func resumeConnection() {
+        backgrounded = false
+        if state == .connected {
+            client?.requestKeyframe()
+        } else if canRecover && (state == .failed || recovery != nil) {
+            reconnect()
+        }
+    }
 
     init(cfg: RemoteConfig) {
         self.cfg = cfg
@@ -75,21 +138,14 @@ final class SessionEngine: ObservableObject {
         if started { return }
         started = true
 
-        decoder.onNeedKeyframe = { [weak self] in self?.awaitKeyframe() }
-        decoder.onCodecFallback = { [weak self] in self?.fallbackFrom444() }
-        decoder.onVideoSize = { [weak self] w, h in
-            DispatchQueue.main.async {
-                self?.videoW = w
-                self?.videoH = h
-            }
-        }
         openConnection()
     }
 
     /// 0.8.3：重新加载会话（切后台回来 / 断线 / 换验证码）。保留解码器图层，重建网络与定时器。
     /// 界面先展示「正在重新加载…」，连上后自动恢复画面。
     func reconnect(password: String? = nil) {
-        guard started else { return }
+        guard started && !isStopped else { return }
+        retries = 0
         if let p = password?.trimmingCharacters(in: .whitespacesAndNewlines), !p.isEmpty {
             cfg.password = p
         }
@@ -103,7 +159,12 @@ final class SessionEngine: ObservableObject {
     /// 0.8.23：会话内直接切到另一台电脑——不退出会话、不释放解码器/音频，
     /// 只重建网络连接（同 reconnect），换成新的目标主机配置（host/port/mediaPort/password）。
     func switchHost(to newCfg: RemoteConfig, name: String) {
-        guard started else { return }
+        guard started && !isStopped else { return }
+        canRecover = false
+        retries = 0
+        stats = SessionStats()
+        videoW = 0
+        videoH = 0
         cfg = newCfg
         switchingTo = name
         reloading = false
@@ -113,11 +174,11 @@ final class SessionEngine: ObservableObject {
     }
 
     private func openConnection() {
-        onSessionReset?()
-        connGen += 1
+        if client != nil { onSessionReset?() }
+        invalidateConnection()
         let gen = connGen
-        haltNetwork()
         lock.lock()
+        lastMediaAt = 0
         awaitingKeyframe = true
         awaitingSince = SessionEngine.nowMs()
         lastKfRequest = 0
@@ -126,19 +187,43 @@ final class SessionEngine: ObservableObject {
         // 0.8.22：AVSampleBufferDisplayLayer 的 flush / enqueue 必须在同一串行队列上调用。
         // 以前在调用线程（主线程 / 网络线程）直接 flush，与解码队列的 feed 并发操作图层会在退出或二次连接时崩溃。
         decodeQueue.async { [weak self] in
-            guard let self = self, !self.isStopped else { return }
+            guard let self = self, self.isCurrent(gen) else { return }
+            self.decoder.onNeedKeyframe = { [weak self] in
+                guard let self = self, self.isCurrent(gen) else { return }
+                self.awaitKeyframe()
+            }
+            self.decoder.onCodecFallback = { [weak self] in
+                DispatchQueue.main.async {
+                    guard let self = self, self.isCurrent(gen) else { return }
+                    self.fallbackFrom444()
+                }
+            }
+            self.decoder.onVideoSize = { [weak self] w, h in
+                DispatchQueue.main.async {
+                    guard let self = self, self.isCurrent(gen) else { return }
+                    self.videoW = w
+                    self.videoH = h
+                }
+            }
             self.decoder.resetForReconnect()
         }
 
         let listener = RemoteClient.Listener(
             onConnected: { [weak self] info in
-                guard let self = self, self.connGen == gen else { return }
+                guard let self = self, self.isCurrent(gen) else { return }
                 self.decodeQueue.async { [weak self] in
-                    guard let self = self, !self.isStopped else { return }
+                    guard let self = self, self.isCurrent(gen) else { return }
                     self.decoder.setFallbackSize(Int(info.videoW), Int(info.videoH))
                 }
                 DispatchQueue.main.async {
-                    guard self.connGen == gen else { return }
+                    guard self.isCurrent(gen) else { return }
+                    self.canRecover = true
+                    self.lock.lock()
+                    self.lastMediaAt = SessionEngine.nowMs()
+                    self.lock.unlock()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in
+                        if let self = self, self.isCurrent(gen) { self.retries = 0 }
+                    }
                     self.state = .connected
                     self.reloading = false
                     self.switchingTo = nil
@@ -146,58 +231,54 @@ final class SessionEngine: ObservableObject {
                 }
             },
             onGap: { [weak self] in
-                self?.awaitKeyframe()
+                if let self = self, self.isCurrent(gen) { self.awaitKeyframe() }
             },
             onAccessUnit: { [weak self] au, keyframe in
-                self?.handleAccessUnit(au, keyframe: keyframe)
+                self?.handleAccessUnit(au, keyframe: keyframe, generation: gen)
             },
             onDisconnected: { [weak self] reason in
-                guard let self = self, self.connGen == gen else { return }
-                self.haltNetwork()
-                DispatchQueue.main.async {
-                    guard self.connGen == gen else { return }
-                    self.state = .failed
-                    self.reloading = false
-                    self.switchingTo = nil
-                    self.failReason = reason
-                }
+                DispatchQueue.main.async { self?.failed(reason, generation: gen) }
             },
             onStatsChanged: {},
             onClipboard: { [weak self] text in
-                DispatchQueue.main.async { self?.onClipboard?(text) }
+                DispatchQueue.main.async { if let self = self, self.isCurrent(gen) { self.onClipboard?(text) } }
             },
             onFileResult: { [weak self] id, ok, msg in
-                DispatchQueue.main.async { self?.onFileResult?(id, ok, msg) }
+                DispatchQueue.main.async { if let self = self, self.isCurrent(gen) { self.onFileResult?(id, ok, msg) } }
             },
             onFileAccept: { [weak self] id, val in
-                self?.onFileAccept?(id, val)
+                guard let self = self, self.isCurrent(gen) else { return }
+                self.onFileAccept?(id, val)
             },
             onFileChunk: { [weak self] id, seq, data in
-                self?.onFileChunk?(id, seq, data)
+                guard let self = self, self.isCurrent(gen) else { return }
+                self.onFileChunk?(id, seq, data)
             },
             onFileFinish: { [weak self] id in
-                self?.onFileFinish?(id)
+                guard let self = self, self.isCurrent(gen) else { return }
+                self.onFileFinish?(id)
             },
             onDirList: { [weak self] reqId, ok, msg, path, entries in
-                DispatchQueue.main.async { self?.onDirList?(reqId, ok, msg, path, entries) }
+                DispatchQueue.main.async { if let self = self, self.isCurrent(gen) { self.onDirList?(reqId, ok, msg, path, entries) } }
             },
             onAudioPcm: { [weak self] pcm in
-                self?.onAudioPcm?(pcm)
+                guard let self = self, self.isCurrent(gen) else { return }
+                self.onAudioPcm?(pcm)
             },
             onHostNotice: { [weak self] text in
-                DispatchQueue.main.async { self?.onHostNotice?(text) }
+                DispatchQueue.main.async { if let self = self, self.isCurrent(gen) { self.onHostNotice?(text) } }
             },
             onWindows: { [weak self] wins in
-                DispatchQueue.main.async { self?.onWindows?(wins) }
+                DispatchQueue.main.async { if let self = self, self.isCurrent(gen) { self.onWindows?(wins) } }
             },
             onDisplays: { [weak self] list in
-                DispatchQueue.main.async { self?.onDisplays?(list) }
+                DispatchQueue.main.async { if let self = self, self.isCurrent(gen) { self.onDisplays?(list) } }
             }
         )
 
         let c = RemoteClient(config: cfg, listener: listener)
         client = c
-        startTimers()
+        startTimers(generation: gen)
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             do {
@@ -205,24 +286,22 @@ final class SessionEngine: ObservableObject {
             } catch {
                 c.close()
                 let msg = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-                DispatchQueue.main.async {
-                    guard let self = self, self.connGen == gen else { return }
-                    if self.state != .failed {
-                        self.state = .failed
-                        self.reloading = false
-                        self.switchingTo = nil
-                        self.failReason = msg
-                    }
-                }
+                DispatchQueue.main.async { self?.failed(msg, generation: gen) }
             }
         }
     }
 
+    func sendHorizontalWheel(_ x: Float, _ y: Float, delta: Int16) {
+        if !viewOnly { client?.sendHorizontalWheel(x, y, delta: delta) }
+    }
+
     func sendMouse(_ nx: Float, _ ny: Float, buttons: UInt8, wheel: Int16 = 0) {
+        guard !viewOnly else { return }
         client?.sendMouse(nx: nx, ny: ny, buttons: buttons, wheel: wheel)
     }
 
     func sendKey(_ vk: UInt16, _ scan: UInt16, _ flags: UInt8) {
+        guard !viewOnly else { return }
         client?.sendKey(vk: vk, scan: scan, flags: flags)
     }
 
@@ -244,6 +323,7 @@ final class SessionEngine: ObservableObject {
 
     /// 发送本机剪贴板文本到被控端。
     func sendClipboard(_ text: String) {
+        guard !viewOnly else { return }
         client?.sendClipboard(text: text)
     }
 
@@ -254,21 +334,25 @@ final class SessionEngine: ObservableObject {
 
     /// 切换到被控端指定窗口。
     func switchWindow(hwnd: UInt64) {
+        guard !viewOnly else { return }
         client?.switchWindow(hwnd: hwnd)
     }
 
     /// 系统快捷操作（锁定桌面 / 重启 / 关机）。
     func systemAction(_ action: UInt8) {
+        guard !viewOnly else { return }
         client?.sendSystemAction(action)
     }
 
     /// 主机设置同步。
     func hostConfig(key: UInt8, value: Bool) {
+        guard !viewOnly else { return }
         client?.sendHostConfig(key: key, value: value)
     }
 
     /// 手动解锁被控端安全桌面（密码仅本机保存，用户主动触发才发送）。
     func sendAutoUnlock(_ password: String) {
+        guard !viewOnly else { return }
         client?.sendAutoUnlock(password)
     }
 
@@ -308,8 +392,16 @@ final class SessionEngine: ObservableObject {
     func setMic(_ enabled: Bool) { client?.setMic(enabled) }
     func sendMicPcm(_ pcm: [UInt8]) { client?.sendMicPcm(pcm) }
 
-    private func handleAccessUnit(_ au: [UInt8], keyframe: Bool) {
+    private func handleAccessUnit(_ au: [UInt8], keyframe: Bool, generation: Int) {
         lock.lock()
+        guard !stopped && connGen == generation else { lock.unlock(); return }
+        lastMediaAt = SessionEngine.nowMs()
+        if pendingCount >= 12 {
+            decodeEpoch += 1
+            pendingCount = 0
+            awaitingKeyframe = true
+            awaitingSince = lastMediaAt
+        }
         if awaitingKeyframe {
             if !keyframe {
                 lock.unlock()
@@ -318,22 +410,19 @@ final class SessionEngine: ObservableObject {
             awaitingKeyframe = false
             awaitingSince = 0
         }
-        if pendingCount >= 48 {
-            // 解码排队积压：丢旧帧等下一个关键帧
-            awaitingKeyframe = true
-            awaitingSince = SessionEngine.nowMs()
-            lock.unlock()
-            return
-        }
         pendingCount += 1
+        let epoch = decodeEpoch
         lock.unlock()
 
         decodeQueue.async { [weak self] in
             guard let self = self else { return }
-            if self.isStopped { return }
+            self.lock.lock()
+            let valid = !self.stopped && self.decodeEpoch == epoch
+            self.lock.unlock()
+            guard valid else { return }
             self.decoder.feed(au)
             self.lock.lock()
-            self.pendingCount = max(0, self.pendingCount - 1)
+            if self.decodeEpoch == epoch { self.pendingCount = max(0, self.pendingCount - 1) }
             self.lock.unlock()
         }
     }
@@ -367,21 +456,26 @@ final class SessionEngine: ObservableObject {
         lock.unlock()
     }
 
-    private func startTimers() {
+    private func startTimers(generation: Int) {
         // 看门狗：进入等关键帧状态后，若超过 3s 仍未收到自然关键帧（编码器 GOP=1s），
         // 才向主机请求一次关键帧（主机侧会重启编码器，代价高，需节流）。
-        let wd = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
+        let wd = DispatchSource.makeTimerSource(queue: DispatchQueue.main)
         wd.schedule(deadline: .now() + 0.2, repeating: .milliseconds(200))
         wd.setEventHandler { [weak self] in
-            guard let self = self else { return }
+            guard let self = self, self.isCurrent(generation), self.state == .connected, !self.backgrounded else { return }
             self.lock.lock()
             let awaiting = self.awaitingKeyframe
             let since = self.awaitingSince
             let lastReq = self.lastKfRequest
+            let last = self.lastMediaAt
             self.lock.unlock()
-            if !awaiting || since == 0 { return }
             let now = SessionEngine.nowMs()
-            if now &- since >= 3000 && now &- lastReq >= 3000 {
+            let silence = last > 0 && now > last ? now - last : 0
+            if silence > 12000 {
+                self.failed("画面传输中断，请检查网络或电脑端的编码状态", generation: generation)
+                return
+            }
+            if (silence >= 3000 || (awaiting && since > 0 && now &- since >= 3000)) && now &- lastReq >= 3000 {
                 self.lock.lock()
                 self.lastKfRequest = now
                 self.lock.unlock()
@@ -427,6 +521,7 @@ final class SessionEngine: ObservableObject {
         statsTimer?.cancel()
         statsTimer = nil
         client?.close()
+        client = nil
         lock.lock()
         pendingCount = 0
         lock.unlock()
@@ -439,7 +534,7 @@ final class SessionEngine: ObservableObject {
         lock.lock()
         stopped = true
         lock.unlock()
-        haltNetwork()
+        invalidateConnection()
         let dec = decoder
         decodeQueue.async {
             dec.release()

@@ -146,7 +146,7 @@ final class AppModel: ObservableObject {
             return
         }
         let name = aliasName(keys: [h.hostId], fallback: h.name.isEmpty ? "我的电脑" : h.name)
-        let codeKeys = [h.hostId, h.lanIp, "127.0.0.1"]
+        let codeKeys = [h.hostId]
         let useLan = usableLanDevice(forCloud: h) != nil
         if let saved = Prefs.savedCode(keys: codeKeys), !saved.isEmpty {
             connectCloudWithCode(h, name: name, code: saved)
@@ -183,14 +183,18 @@ final class AppModel: ObservableObject {
         pendingCloudTunnel = tunnel
         showToast("正在建立云端连接…")
         tunnel.start { [weak self, weak tunnel] result in
-            guard let self = self else { tunnel?.stop(); return }
-            if self.pendingCloudTunnel === tunnel { self.pendingCloudTunnel = nil }
+            guard let self = self, let tunnel = tunnel,
+                  self.pendingCloudTunnel === tunnel, self.session == nil else {
+                tunnel?.stop()
+                return
+            }
+            self.pendingCloudTunnel = nil
             switch result {
             case .success(let eps):
                 self.startSession(host: "127.0.0.1", port: eps.controlPort, mediaPort: eps.mediaPort,
                                   name: name, idForRecent: h.hostId, code: code, recordRecent: false, relay: tunnel)
             case .failure(let err):
-                tunnel?.stop()
+                tunnel.stop()
                 let msg = (err as? LocalizedError)?.errorDescription ?? "无法连接云端中继，请稍后重试"
                 self.showToast(msg)
             }
@@ -408,6 +412,8 @@ final class AppModel: ObservableObject {
 
     func startSession(host: String, port: UInt16, mediaPort: UInt16, name: String, idForRecent: String, code: String,
                       recordRecent: Bool = true, relay: CloudRelayTunnel? = nil) {
+        pendingCloudTunnel?.stop()
+        pendingCloudTunnel = nil
         let preset = QualityPresets.byKey(quality)
         let cfg = RemoteConfig(
             host: host,
@@ -415,8 +421,8 @@ final class AppModel: ObservableObject {
             mediaPort: mediaPort,
             password: code,
             clientName: "GVRC-iOS-" + UIDevice.current.model.replacingOccurrences(of: " ", with: "") + "-v" + (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"),
-            fps: preset.fps,
-            kbps: preset.kbps
+            fps: relay == nil ? preset.fps : 15,
+            kbps: relay == nil ? preset.kbps : 1500
         )
         if recordRecent {
             pushRecent(name: name, id: idForRecent, host: host)

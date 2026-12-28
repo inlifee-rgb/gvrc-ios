@@ -134,7 +134,10 @@ final class RemoteClient {
     /// 阻塞完成握手并启动收发线程；失败抛异常（消息可直接展示）。在后台线程调用。
     func connect() throws {
         let conn = try TcpConnection(host: cfg.host, port: cfg.port, timeout: 6.0)
+        closedLock.lock()
+        if closedFlag { closedLock.unlock(); conn.close(); return }
         tcp = conn
+        closedLock.unlock()
         let deadline = Date().addingTimeInterval(8.0)
 
         try conn.write(Data(Wire.frameBytes(type: MsgType.hello.rawValue, body: Msg.hello(clientName: cfg.clientName))))
@@ -164,7 +167,7 @@ final class RemoteClient {
         statsLock.unlock()
         sessionId = inf.sessionId
 
-        if cfg.prefer444 && RemoteClient.h264444Allowed {
+        if inf.codecSupported && cfg.prefer444 && RemoteClient.h264444Allowed {
             // 0.8.51：先于 SetVideo 下发，主机在 300ms 启动延迟内切到 H.264 High 4:4:4 真彩；
             // 4:2:0 色度减半会在放大平移时让小图标/彩色文字出现鱼鳞状彩色闪烁。
             try conn.write(Data(Wire.frameBytes(type: MsgType.setCodec.rawValue, body: Msg.setCodec(2))))
@@ -174,7 +177,10 @@ final class RemoteClient {
         }
 
         let media = try UdpSocket(broadcast: false)
+        closedLock.lock()
+        if closedFlag { closedLock.unlock(); media.close(); return }
         udp = media
+        closedLock.unlock()
         let bind = MediaPacket.encodeBind(sessionId: inf.sessionId)
         for _ in 0..<3 {
             media.send(bind, to: cfg.host, port: cfg.mediaPort)
@@ -196,7 +202,7 @@ final class RemoteClient {
         while !isClosed {
             let frame: Frame?
             do {
-                frame = try Wire.readFrame(conn, deadline: nil)
+                frame = try Wire.readFrame(conn, deadline: Date().addingTimeInterval(15))
             } catch {
                 break
             }
@@ -410,8 +416,12 @@ final class RemoteClient {
         let data = Data(Wire.frameBytes(type: type, body: body))
         writerQueue.async { [weak self] in
             guard let self = self, !self.isClosed, let conn = self.tcp else { return }
-            try? conn.write(data)
+            do { try conn.write(data) } catch { self.notifyDisconnected() }
         }
+    }
+
+    func sendHorizontalWheel(_ x: Float, _ y: Float, delta: Int16) {
+        sendFrame(type: MsgType.mouseHWheel.rawValue, body: Msg.horizontalWheel(nx: x, ny: y, delta: delta))
     }
 
     func sendMouse(nx: Float, ny: Float, buttons: UInt8, wheel: Int16 = 0) {
@@ -614,11 +624,8 @@ final class RemoteClient {
         statsLock.lock()
         _connected = false
         statsLock.unlock()
-        if let conn = tcp {
-            let disc = Data(Wire.frameBytes(type: MsgType.disconnect.rawValue, body: []))
-            try? conn.write(disc)
-            conn.close()
-        }
+        // TCP EOF 使 Host 清理会话。主线程不等待可能堵塞的写锁。
+        tcp?.close()
         udp?.close()
     }
 }

@@ -144,9 +144,20 @@ enum Prefs {
         (UserDefaults.standard.dictionary(forKey: kSavedCodes) as? [String: String]) ?? [:]
     }
 
+    // 只按设备记住验证码。中继回环地址由所有设备共用，局域网 IP 也可能被复用。
+    static func codeKeys(_ keys: [String]) -> [String] {
+        let usable = keys.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter {
+            !$0.isEmpty && !$0.hasPrefix("127.") && $0 != "::1" && $0.lowercased() != "localhost"
+        }
+        if let id = usable.first(where: { $0.utf8.count == 9 && $0.utf8.allSatisfy { (48...57).contains($0) } }) {
+            return [id]
+        }
+        return usable
+    }
+
     static func savedCode(keys: [String]) -> String? {
         let map = codeMap()
-        for k in keys where !k.isEmpty {
+        for k in codeKeys(keys) {
             if let c = map[k], !c.isEmpty { return c }
         }
         return nil
@@ -156,13 +167,15 @@ enum Prefs {
         let c = code.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !c.isEmpty else { return }
         var map = codeMap()
-        for k in keys where !k.isEmpty { map[k] = c }
+        map.removeValue(forKey: "127.0.0.1")
+        for k in codeKeys(keys) { map[k] = c }
         UserDefaults.standard.set(map, forKey: kSavedCodes)
     }
 
     static func clearCode(keys: [String]) {
         var map = codeMap()
-        for k in keys where !k.isEmpty { map.removeValue(forKey: k) }
+        map.removeValue(forKey: "127.0.0.1")
+        for k in codeKeys(keys) { map.removeValue(forKey: k) }
         UserDefaults.standard.set(map, forKey: kSavedCodes)
     }
 

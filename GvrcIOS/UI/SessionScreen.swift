@@ -85,11 +85,6 @@ struct SessionScreen: View {
         self.onExit = onExit
         let e = SessionEngine(cfg: req.cfg)
         _engine = StateObject(wrappedValue: e)
-        // 0.8.52：云端中继 WebSocket 中途断开时自动重连整个会话（显示「正在重新加载…」），
-        // 不再把画面踢到「连接已断开 / 重试」浮层。
-        req.relay?.onDrop = { [weak e] in
-            DispatchQueue.main.async { e?.reconnect() }
-        }
         let o = OpsState(engine: e, isCloudRelay: req.relay != nil)
         if req.relay != nil {
             // 0.8.43：云端中继默认走低码率（ipfrp 基础版实测稳定吞吐约 1.2~1.6Mbps），
@@ -111,7 +106,7 @@ struct SessionScreen: View {
         ZStack {
             Color.black.ignoresSafeArea()
 
-            GeometryReader { _ in
+            GeometryReader { geometry in
                 // 0.8.4：键盘打开时不再压缩/遮罩画面——远端界面保持全屏流在下方（透过半透明面板可见），
                 // freeDrag 允许单指整块拖动画面滑到键盘上方/任意位置，边打字边拖看内容。
                 RemoteCanvas(
@@ -131,32 +126,11 @@ struct SessionScreen: View {
                     },
                     onActivity: { markActivity() }
                 )
+                .overlay(alignment: .topTrailing) {
+                    zoomButton(in: geometry.size)
+                }
             }
             .ignoresSafeArea()
-
-            // 缩放倍率浮标 + 一键还原（仅放大且非快捷键编辑态时显示）
-            if zoomCtl.zoom > 1.01 && !shortcutEditing {
-                VStack {
-                    HStack {
-                        Spacer(minLength: 0)
-                        Button {
-                            zoomCtl.reset()
-                        } label: {
-                            Text(String(format: "%.1f× · 还原", zoomCtl.zoom))
-                                .font(.system(size: 12, weight: .semibold))
-                                .foregroundColor(.white)
-                                .padding(.horizontal, 12)
-                                .padding(.vertical, 7)
-                                .background(Color(hex: 0x000000, alpha: 0.8))
-                                .clipShape(Capsule())
-                        }
-                        .buttonStyle(PlainButtonStyle())
-                    }
-                    Spacer(minLength: 0)
-                }
-                .padding(.top, 8)
-                .padding(.trailing, 12)
-            }
 
             // 鼠标按键浮层（「显示鼠标按键」开启时）
             if engine.state == .connected && ops.showMouseButtons && !ops.viewOnly && !showKbPanel && !shortcutEditing && ops.panel.isEmpty {
@@ -274,7 +248,7 @@ struct SessionScreen: View {
             }
 
             // 0.8.25：悬浮快捷键层（快捷键页激活时常驻；长按或点「编辑」进入抖动编辑态）
-            if engine.state == .connected && ((showKbPanel && kbTab == 1) || shortcutEditing) {
+            if engine.state == .connected && !ops.viewOnly && ((showKbPanel && kbTab == 1) || shortcutEditing) {
                 FloatingShortcutLayer(
                     engine: engine,
                     shortcuts: $shortcuts,
@@ -326,6 +300,10 @@ struct SessionScreen: View {
                     if authFailed {
                         TextField("请输入新的 6 位验证码", text: $retryCode)
                             .keyboardType(.numberPad)
+                            .onChange(of: retryCode) { value in
+                                let digits = String(value.filter { $0.isASCII && $0.isNumber }.prefix(6))
+                                if digits != value { retryCode = digits }
+                            }
                             .multilineTextAlignment(.center)
                             .font(.system(size: 15))
                             .foregroundColor(.white)
@@ -337,11 +315,13 @@ struct SessionScreen: View {
                             .padding(.top, 14)
                         Button("重新连接") {
                             let code = retryCode.trimmingCharacters(in: .whitespacesAndNewlines)
-                            if code.isEmpty { return }
+                            guard code.count == 6 else { return }
                             hideKeyboard()
                             engine.reconnect(password: code)
                         }
                         .buttonStyle(PrimaryButtonStyle(height: 42, fillWidth: false))
+                        .disabled(retryCode.count != 6)
+                        .opacity(retryCode.count == 6 ? 1 : 0.5)
                         .padding(.top, 14)
                     } else {
                         Button("重试") {
@@ -397,18 +377,21 @@ struct SessionScreen: View {
                     Spacer(minLength: 0)
                     HStack(spacing: 0) {
                         ToolItem(icon: "square.grid.2x2", label: "展示所有窗口", active: false) {
+                            guard !ops.viewOnly else { ops.toast("仅观看已开启，关闭后可控制电脑"); return }
                             ops.lastActivityAt = Date()
                             ops.panel = ""
                             Keys.winTab(engine)
                             ops.toast("已发送 Win+Tab：展示所有窗口")
                         }
                         ToolItem(icon: "desktopcomputer", label: "显示桌面", active: desktopView) {
+                            guard !ops.viewOnly else { ops.toast("仅观看已开启，关闭后可控制电脑"); return }
                             ops.lastActivityAt = Date()
                             Keys.winD(engine)
                             desktopView.toggle()
                             ops.toast(desktopView ? "已发送「显示桌面」：进入桌面全屏视图" : "已恢复控制视图")
                         }
                         ToolItem(icon: "keyboard", label: "键盘", active: showKbPanel) {
+                            guard !ops.viewOnly else { ops.toast("仅观看已开启，关闭后可控制电脑"); return }
                             ops.lastActivityAt = Date()
                             showKbPanel.toggle()
                             if showKbPanel { kbTab = 0 } else { hideKeyboard() }
@@ -518,6 +501,15 @@ struct SessionScreen: View {
             }
         }
         .onAppear { setup() }
+        .onChange(of: ops.viewOnly) { enabled in
+            engine.viewOnly = enabled
+            if enabled {
+                showKbPanel = false
+                desktopView = false
+                shortcutEditing = false
+                hideKeyboard()
+            }
+        }
         .onChange(of: curName) { ops.currentDeviceName = $0 }
         .onDisappear {
             uiTimer?.invalidate()
@@ -527,6 +519,7 @@ struct SessionScreen: View {
             hideKeyboard()
             // 0.8.24：先停网络，再释放音频（stopAll 已改为后台队列停 AVAudioEngine，不再卡主线程）
             engine.stop()
+            req.relay?.stop()
             audio.stopAll()
         }
         .onChange(of: engine.state) { newState in
@@ -567,14 +560,14 @@ struct SessionScreen: View {
             if phase == .background {
                 // 程序切到后台：系统会挂起网络，连接随之断开
                 wasBackground = true
+                engine.suspendRecovery()
                 // 0.8.30：后台释放音频会话，不能占着音频通道把其他 App 的音乐挤到听筒
                 audio.suspendForBackground()
             } else if phase == .active, wasBackground {
                 wasBackground = false
                 // 0.8.30：回前台先恢复音频会话，再重连
                 audio.resumeAfterForeground()
-                // 0.8.3：切回来不退出、不报断开，直接显示「正在重新加载…」并自动重连
-                engine.reconnect()
+                engine.resumeConnection()
             }
         }
         .onChange(of: showKbPanel) { on in
@@ -584,6 +577,32 @@ struct SessionScreen: View {
         }
         .onChange(of: kbTab) { t in
             if t != 0 { hideKeyboard() }
+        }
+    }
+
+    @ViewBuilder
+    private func zoomButton(in size: CGSize) -> some View {
+        let width = CGFloat(engine.videoW > 0 ? engine.videoW : (engine.stats.videoW > 0 ? engine.stats.videoW : 16))
+        let height = CGFloat(engine.videoH > 0 ? engine.videoH : (engine.stats.videoH > 0 ? engine.stats.videoH : 9))
+        let ratio = (width / max(height, 1)) * max(size.height - (ops.adaptiveSafe ? 52 : 0), 1) / max(size.width, 1)
+        let zoomed = zoomCtl.zoom > 1.01
+        if engine.state == .connected && !shortcutEditing && !showKbPanel && ops.panel.isEmpty &&
+            (zoomed || (toolbarVisible && !ops.scaleFill && max(ratio, 1 / max(ratio, 0.01)) > 1.22)) {
+            Button {
+                markActivity()
+                if zoomed { zoomCtl.reset() } else { zoomCtl.fill() }
+            } label: {
+                Text(zoomed ? String(format: "%.1f× · 还原", zoomCtl.zoom) : "铺满画面")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 15)
+                    .frame(minHeight: 40)
+                    .background(Color(hex: 0x171A23, alpha: 0.88))
+                    .clipShape(Capsule())
+            }
+            .buttonStyle(PlainButtonStyle())
+            .padding(.top, size.height > size.width ? 110 : 66)
+            .padding(.trailing, 16)
         }
     }
 
@@ -745,6 +764,7 @@ struct SessionScreen: View {
                 SessionPrefs.displayIndex = act.index
             }
         }
+        engine.viewOnly = ops.viewOnly
         engine.start()
         // 预览图只在会话退出那一刻由被控端生成模糊快照；会话期间不再轮询预览画面
         // 自动隐藏工具栏（无操作 N 秒后隐藏，触摸画面或点击工具栏重新显示）
@@ -808,13 +828,12 @@ struct SessionScreen: View {
     }
 
     private func handleClipboard(_ text: String) {
-        let preview = String(text.prefix(24)).replacingOccurrences(of: "\n", with: " ")
         if clipEnabled {
             UIPasteboard.general.string = text
-            ops.toast("已同步被控端剪贴板：" + preview)
+            ops.toast("已同步电脑剪贴板")
         } else {
             // 同步开关关闭时不写入本机剪贴板，提示也如实说明未同步
-            ops.toast("被控端复制了新内容（同步剪贴板已关闭）：" + preview)
+            ops.toast("电脑剪贴板有更新，同步已关闭")
         }
     }
 
@@ -836,6 +855,8 @@ struct SessionScreen: View {
         backTarget = SessionSwitchTarget(cfg: engine.cfg, name: curName, deviceId: curDeviceId)
         model.pushRecent(name: name, id: deviceKey)
         Prefs.addKnownHost(host)
+        zoomCtl.reset()
+        ops.displays = []
         curName = name
         curDeviceId = deviceKey
         pendingSwitchToast = name
@@ -847,6 +868,7 @@ struct SessionScreen: View {
     private func switchBack() {
         guard let b = backTarget else { return }
         backTarget = nil
+        zoomCtl.reset()
         curName = b.name
         curDeviceId = b.deviceId
         pendingSwitchToast = b.name

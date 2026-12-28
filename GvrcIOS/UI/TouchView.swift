@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 
 /// 触控层（三种模式 + 双指缩放/平移，与 Android 端一致）：
-///  - 平板触控（默认）：单指轻点=左键单击，长按=右键，滑动=按住左键拖动，双指捏合=缩放，双指平移=滚轮；
+///  - 平板触控（默认）：单指轻点=左键单击，长按=右键，滑动=滚动，长按后拖动=框选，双指捏合=缩放，双指平移=滚轮；
 ///    放大状态（>1x）下单指拖动改为平移画面，轻点仍按缩放后坐标精确点击。
 ///  - 游戏模式（智能鼠标关闭）：按下立即左键按住，拖动即拖拽，无长按延迟（放大时同样先平移，轻点点击）。
 ///  - 虚拟鼠标：触控板式，单指滑动相对移动指针，轻点=左键，双指轻点=右键，双指滑动=滚轮 / 捏合缩放。
@@ -47,7 +47,9 @@ final class RemoteTouchUIView: UIView {
     private var lastPoint: CGPoint = .zero
     private var downAt: TimeInterval = 0
     private var mode: Mode = .none
-    private var scrollLastY: CGFloat = 0
+    private var beganOnImage = false
+    private var horizontalScroll = false
+    private var scrollLast = CGPoint.zero
     private var scrollAcc: CGFloat = 0
     private var longPressWork: DispatchWorkItem?
     /// 0.8.12：长按触发时的锚点，用于长按后拖动从原位置开始左键框选。
@@ -81,8 +83,32 @@ final class RemoteTouchUIView: UIView {
     }
 
     private func sendMouse(_ p: CGPoint, buttons: UInt8, wheel: Int16 = 0) {
+        guard !viewOnly else { return }
         let (x, y) = viewport.normalized(p)
         engine.sendMouse(x, y, buttons: buttons, wheel: wheel)
+        onCursor?(x, y)
+    }
+
+    private func beginScroll(from start: CGPoint, to p: CGPoint) {
+        horizontalScroll = abs(p.x - start.x) > abs(p.y - start.y) * 1.3
+        scrollLast = start
+        scrollAcc = 0
+    }
+
+    private func scroll(_ p: CGPoint) {
+        guard !viewOnly, virtualMouse || viewport.contains(p) else { return }
+        scrollAcc += horizontalScroll ? scrollLast.x - p.x : p.y - scrollLast.y
+        scrollLast = p
+        let steps = max(-8, min(8, Int(scrollAcc / 26)))
+        guard steps != 0 else { return }
+        scrollAcc -= CGFloat(steps) * 26
+        let (x, y) = virtualMouse ? (curNx, curNy) : viewport.normalized(p)
+        let delta = Int16(steps * 120)
+        if horizontalScroll {
+            engine.sendHorizontalWheel(x, y, delta: delta)
+        } else {
+            engine.sendMouse(x, y, buttons: 0, wheel: delta)
+        }
         onCursor?(x, y)
     }
 
@@ -94,7 +120,7 @@ final class RemoteTouchUIView: UIView {
     private func scheduleLongPress() {
         cancelLongPress()
         let work = DispatchWorkItem { [weak self] in
-            guard let self = self, self.mode == .pending, !self.virtualMouse, self.smartMouse else { return }
+            guard let self = self, self.mode == .pending, !self.virtualMouse, self.smartMouse, !self.viewOnly, self.beganOnImage else { return }
             // 0.8.12：长按先「解锁」为待判定态，暂不发任何鼠标键，彻底避免右键与左键框选冲突：
             //  - 长按后拖动 → 左键按下保持 + 移动 = 框选文字/文件（从长按锚点开始）；
             //  - 长按后原地抬手 → 右键点击 = 弹出右键菜单（复制等）。
@@ -107,12 +133,12 @@ final class RemoteTouchUIView: UIView {
 
     private func remaining(_ event: UIEvent?, excluding touches: Set<UITouch>) -> [UITouch] {
         let all = Array(event?.allTouches ?? touches)
-        return all.filter { $0.phase != .ended && $0.phase != .cancelled }
+        return all.filter { $0.view === self && $0.phase != .ended && $0.phase != .cancelled }
     }
 
     private func activeTouches(_ event: UIEvent?, _ touches: Set<UITouch>) -> [UITouch] {
         let all = Array(event?.allTouches ?? touches)
-        return all.filter { $0.phase != .ended && $0.phase != .cancelled }
+        return all.filter { $0.view === self && $0.phase != .ended && $0.phase != .cancelled }
     }
 
     private func fingerDistance(_ t0: UITouch, _ t1: UITouch) -> CGFloat {
@@ -139,7 +165,7 @@ final class RemoteTouchUIView: UIView {
         cancelLongPress()
         if mode == .drag {
             sendMouse(lastPoint, buttons: 0)
-        } else if mode == .pan && (abs(panAccum.width) > 0.5 || abs(panAccum.height) > 0.5) {
+        } else if mode == .pan && Date().timeIntervalSince1970 - downAt < 0.16 && (abs(panAccum.width) > 0.5 || abs(panAccum.height) > 0.5) {
             // 第二根手指落下前单指已拖动的那一点先回滚，捏合起点从双指同时位置算
             onPan?(CGPoint(x: -panAccum.width, y: -panAccum.height))
         }
@@ -163,9 +189,14 @@ final class RemoteTouchUIView: UIView {
         onActivity?()
         onTouchDown?()
         panSamples.removeAll()
-        if viewOnly { return }
         let active = activeTouches(event, touches)
-        if active.count >= 2 {
+        if active.count > 2 {
+            if twoMode == .pinch { onZoomEnded?() }
+            cancelLongPress()
+            twoMode = .done
+            return
+        }
+        if active.count == 2 {
             beginTwo(active)
             return
         }
@@ -181,24 +212,19 @@ final class RemoteTouchUIView: UIView {
         scrollAcc = 0
         panAccum = .zero
         showDotIfNeeded(p)
-        if !smartMouse && viewport.zoom <= 1.01 && !freeDrag {
+        beganOnImage = viewport.contains(p)
+        if !viewOnly && beganOnImage && !smartMouse && viewport.zoom <= 1.01 && !freeDrag {
             // 游戏模式：按下立即按住左键
             mode = .drag
             sendMouse(p, buttons: 1)
         } else {
             mode = .pending
-            // 0.8.11：放大状态 / 键盘打开（freeDrag）下按下只是准备平移画面，不向远端发鼠标移动，
-            // 避免拖动画面时远端鼠标跟着乱动（轻点仍在 touchesEnded 时按坐标点击）。
-            if viewport.zoom <= 1.01 && !freeDrag {
-                sendMouse(p, buttons: 0)
-            }
-            scheduleLongPress()
+            if !viewOnly && beganOnImage { scheduleLongPress() }
         }
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
         onActivity?()
-        if viewOnly { return }
         let active = activeTouches(event, touches)
         if twoMode != .none {
             if twoMode == .done { return }
@@ -208,44 +234,25 @@ final class RemoteTouchUIView: UIView {
             let dist = fingerDistance(t0, t1)
             let scale = dist / startDist
             let m = fingerMid(t0, t1)
-            if twoMode == .undecided {
-                if abs(scale - 1) > 0.08 {
-                    twoMode = .pinch
-                    twoMoved = true
-                    onZoomBegan?(startMid)
-                } else if sqrt((m.x - startMid.x) * (m.x - startMid.x) + (m.y - startMid.y) * (m.y - startMid.y)) > slop * 1.6 {
-                    twoMode = .scroll
-                    twoMoved = true
-                    scrollLastY = m.y
-                    scrollAcc = 0
-                }
+            if (twoMode == .undecided || twoMode == .scroll) &&
+                abs(scale - 1) > (twoMode == .undecided ? 0.04 : 0.10) {
+                twoMode = .pinch
+                twoMoved = true
+                onZoomBegan?(startMid)
+            } else if twoMode == .undecided && hypot(m.x - startMid.x, m.y - startMid.y) > slop * 1.6 {
+                twoMode = .scroll
+                twoMoved = true
+                beginScroll(from: startMid, to: m)
             }
             if twoMode == .pinch {
                 // 0.8.9：逐帧增量——先按两指中点位移平移，再按两指距离增量缩放；锚点用当前中点，稳定不甩。
                 let pdx = m.x - prevMid.x
                 let pdy = m.y - prevMid.y
                 if pdx != 0 || pdy != 0 { onPan?(CGPoint(x: pdx, y: pdy)) }
-                if prevDist > 1 {
-                    onZoomDelta?(dist / prevDist, m)
-                    prevDist = dist
-                }
+                if prevDist > 1 && dist > 1 { onZoomDelta?(dist / prevDist, m) }
+                prevDist = dist
             } else if twoMode == .scroll {
-                let dy = m.y - scrollLastY
-                scrollLastY = m.y
-                scrollAcc += dy
-                var notches = 0
-                while scrollAcc >= 26 && notches < 4 {
-                    scrollAcc -= 26
-                    notches += 1
-                }
-                while scrollAcc <= -26 && notches > -4 {
-                    scrollAcc += 26
-                    notches -= 1
-                }
-                if notches != 0 {
-                    let wheel = Int16(max(-1200, min(1200, notches * 120)))
-                    sendMouse(m, buttons: 0, wheel: wheel)
-                }
+                scroll(m)
             }
             prevMid = m
             return
@@ -295,18 +302,25 @@ final class RemoteTouchUIView: UIView {
                     mode = .pan
                     panSamples.removeAll()
                     recordPanSample(t.timestamp, p)
+                } else if !beganOnImage || viewOnly {
+                    mode = .done
+                } else if smartMouse {
+                    mode = .scroll
+                    beginScroll(from: downPoint, to: p)
+                    scroll(p)
                 } else {
                     mode = .drag
                     sendMouse(p, buttons: 1)
                 }
             }
+        } else if mode == .scroll {
+            scroll(p)
         } else if mode == .drag && active.count == 1 {
             sendMouse(p, buttons: 1)
         }
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-        if viewOnly { return }
         cancelLongPress()
         let active = activeTouches(event, touches)
         if twoMode != .none {
@@ -317,7 +331,7 @@ final class RemoteTouchUIView: UIView {
             let now = Date().timeIntervalSince1970
             if twoMode == .pinch {
                 onZoomEnded?()
-            } else if twoMode == .undecided && !twoMoved && now - twoDownAt < 0.6 {
+            } else if !viewOnly && twoMode == .undecided && !twoMoved && now - twoDownAt < 0.56 && (virtualMouse || viewport.contains(startMid)) {
                 // 0.8.8：双指轻点（两根手指先后轻触同一时段内）→ 鼠标右键，触屏模式与虚拟鼠标都生效
                 if virtualMouse {
                     engine.sendMouse(curNx, curNy, buttons: 2)
@@ -338,7 +352,7 @@ final class RemoteTouchUIView: UIView {
         }
         if active.isEmpty { onDot?(nil) }
         if mode == .scroll {
-            mode = .done
+            mode = .none
             return
         }
         guard let t = touches.first else {
@@ -352,11 +366,11 @@ final class RemoteTouchUIView: UIView {
             if let v = panReleaseVelocity(now: t.timestamp) { onPanFling?(v) }
         case .drag:
             sendMouse(p, buttons: 0)
-        case .longArmed:
+        case .longArmed where viewport.contains(p):
             // 长按不动抬手 = 右键点击（弹出右键菜单，可选「复制」）
             sendMouse(p, buttons: 2)
             sendMouse(p, buttons: 0)
-        case .pending:
+        case .pending where beganOnImage && viewport.contains(p):
             sendMouse(p, buttons: 1)
             sendMouse(p, buttons: 0)
         default:

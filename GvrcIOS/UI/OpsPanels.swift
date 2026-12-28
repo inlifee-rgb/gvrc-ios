@@ -645,10 +645,11 @@ struct OpsMainPage: View {
                                 ops.onSpeaker(ops.speakerOn)
                                 ops.toast(ops.speakerOn ? "已开启被控端声音（GVA1 48kHz 立体声）" : "已关闭被控端声音")
                             }
-                            QuickChip(label: "仅观看", icon: "eye", active: ops.viewOnly, badge: "限免") {
+                            QuickChip(label: "仅观看", icon: "eye", active: ops.viewOnly) {
                                 ops.viewOnly.toggle()
+                                ops.engine.viewOnly = ops.viewOnly
                                 SessionPrefs.viewOnly = ops.viewOnly
-                                ops.toast(ops.viewOnly ? "已开启仅观看：本机触控不再控制被控端" : "已关闭仅观看")
+                                ops.toast(ops.viewOnly ? "仅观看已开启，可双指缩放、单指移动画面" : "已关闭仅观看")
                             }
                             QuickChip(label: "小窗模式", icon: "pip") { ops.onPip() }
                             if ops.micQuickBar {
@@ -835,9 +836,9 @@ struct MorePage: View {
                     }
                     OpsGroupLabel("操控")
                     OpsCard {
-                        OpsSwitchRow(title: "智能鼠标", sub: "自适应软件使用场景，若玩《梦幻西游》等游戏可关闭此功能", isOn: $ops.smartMouse) { v in
+                        OpsSwitchRow(title: "智能鼠标", sub: "滑动滚动页面，长按后拖动可框选。关闭后按下即拖动", isOn: $ops.smartMouse) { v in
                             SessionPrefs.smartMouse = v
-                            ops.toast(v ? "智能鼠标：轻点左键 / 长按右键 / 拖动按住左键" : "游戏模式：按下即左键、拖动即拖拽（无长按延迟）")
+                            ops.toast(v ? "智能鼠标：单指滚动，长按后拖动框选" : "游戏模式：按下即左键、拖动即拖拽（无长按延迟）")
                         }
                         OpsDivider()
                         OpsRow(title: "操控指南", sub: "触控手势与虚拟鼠标说明", icon: "info.circle", action: { ops.open("guide") })
@@ -1300,9 +1301,13 @@ struct GuidePage: View {
                         OpsDivider()
                         OpsRow(title: "单指长按", sub: "弹出右键菜单（按住约 0.5 秒）")
                         OpsDivider()
-                        OpsRow(title: "单指拖动", sub: "按住左键拖动（选择文字 / 拖窗口）")
+                        OpsRow(title: "单指滑动", sub: "原始比例下滚动页面，左右滑动可横向滚动表格")
                         OpsDivider()
-                        OpsRow(title: "双指上下滑动", sub: "鼠标滚轮")
+                        OpsRow(title: "长按后拖动", sub: "选择文字或拖动窗口")
+                        OpsDivider()
+                        OpsRow(title: "双指捏合", sub: "缩放 1× 到 8×，放大后单指移动画面")
+                        OpsDivider()
+                        OpsRow(title: "双指平行滑动", sub: "上下或左右滚动页面，放大后也可用")
                     }
                     OpsGroupLabel("虚拟鼠标")
                     OpsCard {

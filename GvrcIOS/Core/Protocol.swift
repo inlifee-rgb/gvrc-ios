@@ -244,6 +244,7 @@ struct HostInfo {
     var videoH: UInt16 = 0
     var fps: UInt16 = 0
     var bitrateKbps: UInt32 = 0
+    var codecSupported = false
 }
 
 struct HostStats {
@@ -330,6 +331,7 @@ enum Msg {
         info.videoH = try r.u16()
         info.fps = try r.u16()
         info.bitrateKbps = try r.u32()
+        info.codecSupported = r.hasMore
         return AuthResult(ok: true, message: msg, info: info)
     }
 
@@ -339,6 +341,10 @@ enum Msg {
 
     static func setCodec(_ codec: UInt8) -> [UInt8] {
         BodyWriter().u8(codec).toBytes()
+    }
+
+    static func horizontalWheel(nx: Float, ny: Float, delta: Int16) -> [UInt8] {
+        BodyWriter().f32(nx).f32(ny).i16(delta).toBytes()
     }
 
     static func mouse(nx: Float, ny: Float, buttons: UInt8, wheel: Int16) -> [UInt8] {

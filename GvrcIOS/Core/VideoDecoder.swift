@@ -22,7 +22,6 @@ final class VideoDecoder {
     private var pts: Int64 = 0
     private var lastPts: Int64 = 0
     private var released = false
-    private var needsFlush = false
     private var streamIs444 = false
 
     init() {
@@ -46,7 +45,6 @@ final class VideoDecoder {
         // 0.8.19：pts 绝不归零——layer 的媒体时间轴不会随 flush 回退，
         // 重连后从 0 重新计数会让新帧被判「迟到」而整段丢弃；只重置帧间隔基准
         lastPts = 0
-        needsFlush = false
         streamIs444 = false
     }
 
@@ -60,16 +58,18 @@ final class VideoDecoder {
             if was444 { onCodecFallback?() } else { onNeedKeyframe?() }
             return
         }
-        if needsFlush {
-            resetDecoderState()
-            onNeedKeyframe?()
-        }
         if layer.requiresFlushToResumeDecoding {
             layer.flush()
         }
 
         let parsed = VideoDecoder.parseAnnexB(au)
         if parsed.nals.isEmpty { return }
+        // 切屏、分辨率或 4:4:4 回退时参数集会改变，旧格式不能继续解码新画面。
+        if formatDesc != nil && parsed.nals.contains(where: {
+            ($0.type == 7 && $0.bytes != sps) || ($0.type == 8 && $0.bytes != pps)
+        }) {
+            resetDecoderState()
+        }
         for nal in parsed.nals {
             if nal.type == 7 && sps == nil {
                 sps = nal.bytes
@@ -81,7 +81,12 @@ final class VideoDecoder {
 
         if formatDesc == nil {
             guard let s = sps, let p = pps else { return }
-            guard let fd = VideoDecoder.makeFormatDescription(sps: s, pps: p) else { return }
+            guard let fd = VideoDecoder.makeFormatDescription(sps: s, pps: p) else {
+                let was444 = streamIs444
+                resetDecoderState()
+                if was444 { onCodecFallback?() } else { onNeedKeyframe?() }
+                return
+            }
             formatDesc = fd
             let dims = CMVideoFormatDescriptionGetDimensions(fd)
             let w = Int(dims.width)
@@ -116,8 +121,9 @@ final class VideoDecoder {
                                                      isSync: parsed.hasIDR) else { return }
 
         if layer.status == .failed {
-            needsFlush = true
-            onNeedKeyframe?()
+            let was444 = streamIs444
+            resetDecoderState()
+            if was444 { onCodecFallback?() } else { onNeedKeyframe?() }
             return
         }
         layer.enqueue(sb)
@@ -139,7 +145,9 @@ final class VideoDecoder {
     func resetForReconnect() {
         if released { return }
         resetDecoderState()
-        layer.flush()
+        width = 0
+        height = 0
+        layer.flushAndRemoveImage()
     }
 
     // MARK: - Annex-B 解析

@@ -32,8 +32,6 @@ final class CloudRelayTunnel: NSObject, URLSessionWebSocketDelegate, URLSessionT
     private var startTimer: DispatchWorkItem?
     private var reconnectWork: DispatchWorkItem?
     private var pingTimer: DispatchSourceTimer?
-    /// 0.8.52：中继 WebSocket 意外断开时通知会话层自动重连（不再停在「重试」浮层等人点）。
-    var onDrop: (() -> Void)?
     private let sendQueue = DispatchQueue(label: "gvrc.cloudrelay.ws.send")
 
     init(hostId: String, token: String) {
@@ -50,7 +48,9 @@ final class CloudRelayTunnel: NSObject, URLSessionWebSocketDelegate, URLSessionT
     func start(completion: @escaping (Result<Endpoints, Error>) -> Void) {
         do {
             let tcp = try Self.bindLoopbackTCP()
-            let udp = try Self.bindLoopbackUDP()
+            let udp: (fd: Int32, port: UInt16)
+            do { udp = try Self.bindLoopbackUDP() }
+            catch { Darwin.close(tcp.fd); throw error }
             lock.lock()
             if stopped {
                 lock.unlock()
@@ -110,7 +110,9 @@ final class CloudRelayTunnel: NSObject, URLSessionWebSocketDelegate, URLSessionT
         pingTimer?.cancel(); pingTimer = nil
         let lf = listenFd; listenFd = -1
         let uf = udpFd; udpFd = -1
-        let cf = clientFd; clientFd = -1
+        // 读循环独占 close，其他线程只 shutdown 唤醒它，避免重复关闭被系统复用的描述符。
+        if clientFd >= 0 { _ = Darwin.shutdown(clientFd, SHUT_RDWR); clientFd = -1 }
+        udpPeer = nil
         let t = task; task = nil
         let s = session; session = nil
         let sc = startCompletion; startCompletion = nil
@@ -118,7 +120,6 @@ final class CloudRelayTunnel: NSObject, URLSessionWebSocketDelegate, URLSessionT
         lock.unlock()
         if lf >= 0 { Darwin.close(lf) }
         if uf >= 0 { Darwin.close(uf) }
-        if cf >= 0 { closeSocket(cf) }
         t?.cancel(with: .goingAway, reason: nil)
         s?.invalidateAndCancel()
         if let sc = sc {
@@ -161,7 +162,7 @@ final class CloudRelayTunnel: NSObject, URLSessionWebSocketDelegate, URLSessionT
         req.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
         let t = s.webSocketTask(with: req)
         lock.lock()
-        if stopped { lock.unlock(); t.cancel(with: .goingAway, reason: nil); return }
+        if stopped || task != nil { lock.unlock(); t.cancel(with: .goingAway, reason: nil); return }
         task = t
         wsOpen = false
         lock.unlock()
@@ -173,6 +174,7 @@ final class CloudRelayTunnel: NSObject, URLSessionWebSocketDelegate, URLSessionT
     /// 0.8.52：每 15 秒发一次 WebSocket Ping，既保活运营商 NAT / ipfrp，也能尽快发现死连接。
     private func startPing(_ t: URLSessionWebSocketTask) {
         lock.lock()
+        guard !stopped, task === t else { lock.unlock(); return }
         pingTimer?.cancel()
         let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
         timer.schedule(deadline: .now() + 15, repeating: .seconds(15))
@@ -204,7 +206,7 @@ final class CloudRelayTunnel: NSObject, URLSessionWebSocketDelegate, URLSessionT
                 if !current { return }
                 switch message {
                 case .data(let d):
-                    self.handleIncoming(d)
+                    self.handleIncoming(d, from: t)
                 case .string:
                     break
                 @unknown default:
@@ -246,11 +248,13 @@ final class CloudRelayTunnel: NSObject, URLSessionWebSocketDelegate, URLSessionT
 
     private func handleSocketDown(_ t: URLSessionWebSocketTask, error: Error?) {
         lock.lock()
-        pingTimer?.cancel(); pingTimer = nil
         if task !== t { lock.unlock(); return }
+        pingTimer?.cancel(); pingTimer = nil
         task = nil
         wsOpen = false
-        let cf = clientFd; clientFd = -1
+        // 读循环独占 close，其他线程只 shutdown 唤醒它，避免重复关闭被系统复用的描述符。
+        if clientFd >= 0 { _ = Darwin.shutdown(clientFd, SHUT_RDWR); clientFd = -1 }
+        udpPeer = nil
         let wasOpened = opened
         let isStopped = stopped
         let sc = startCompletion
@@ -260,8 +264,8 @@ final class CloudRelayTunnel: NSObject, URLSessionWebSocketDelegate, URLSessionT
             startTimer = nil
         }
         lock.unlock()
-        if cf >= 0 { closeSocket(cf) }
         timer?.cancel()
+        t.cancel(with: .goingAway, reason: nil)
         if let sc = sc {
             let msg = Self.friendlyError(error)
             DispatchQueue.main.async { sc(.failure(TunnelError(msg))) }
@@ -269,9 +273,7 @@ final class CloudRelayTunnel: NSObject, URLSessionWebSocketDelegate, URLSessionT
         }
         if !wasOpened || isStopped { return }
         scheduleReconnect()
-        // 0.8.52：已连上的会话中途掉线，自动重连会话（界面显示「正在重新加载…」），不弹「重试」。
-        let cb = onDrop
-        if cb != nil { DispatchQueue.main.async { cb?() } }
+        // TCP 的 EOF 统一交给 SessionEngine 处理，避免两条回调同时重连。
     }
 
     private func scheduleReconnect() {
@@ -292,18 +294,6 @@ final class CloudRelayTunnel: NSObject, URLSessionWebSocketDelegate, URLSessionT
         DispatchQueue.global().asyncAfter(deadline: .now() + 1.0, execute: work)
     }
 
-    /// 本地 RemoteClient 断开后，主动换一条新的中继会话，避免新握手复用旧会话状态。
-    private func rotateRelaySession() {
-        lock.lock()
-        if stopped { lock.unlock(); return }
-        let old = task
-        task = nil
-        wsOpen = false
-        lock.unlock()
-        old?.cancel(with: .goingAway, reason: nil)
-        scheduleReconnect()
-    }
-
     private static func friendlyError(_ error: Error?) -> String {
         guard let err = error as NSError? else {
             return "电脑端云通道未连接，请确认电脑端已升级到最新版并保持在线"
@@ -318,20 +308,21 @@ final class CloudRelayTunnel: NSObject, URLSessionWebSocketDelegate, URLSessionT
 
     // MARK: - 数据转发
 
-    private func handleIncoming(_ data: Data) {
+    private func handleIncoming(_ data: Data, from source: URLSessionWebSocketTask) {
         guard data.count >= 2 else { return }
         let channel = data[data.startIndex]
         let body = data[data.startIndex + 1..<data.endIndex]
         if channel == 0x01 {
             lock.lock()
-            let fd = clientFd
+            let fd = task === source && clientFd >= 0 ? Darwin.dup(clientFd) : -1
             lock.unlock()
             guard fd >= 0 else { return }
+            defer { Darwin.close(fd) }
             writeAll(fd, Data(body))
         } else if channel == 0x02 {
             lock.lock()
             let fd = udpFd
-            let peer = udpPeer
+            let peer = task === source ? udpPeer : nil
             lock.unlock()
             guard fd >= 0, var p = peer else { return }
             let bytes = Data(body)
@@ -347,8 +338,15 @@ final class CloudRelayTunnel: NSObject, URLSessionWebSocketDelegate, URLSessionT
     }
 
     private func sendWs(_ t: URLSessionWebSocketTask, _ data: Data) {
-        sendQueue.async {
-            t.send(.data(data)) { _ in }
+        sendQueue.async { [weak self] in
+            guard let self = self else { return }
+            self.lock.lock()
+            let current = self.task === t && self.wsOpen && !self.stopped
+            self.lock.unlock()
+            if !current { return }
+            t.send(.data(data)) { [weak self] error in
+                if let error = error { self?.handleSocketDown(t, error: error) }
+            }
         }
     }
 
@@ -380,15 +378,19 @@ final class CloudRelayTunnel: NSObject, URLSessionWebSocketDelegate, URLSessionT
             _ = setsockopt(cfd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
             _ = setsockopt(cfd, IPPROTO_TCP, TCP_NODELAY, &one, socklen_t(MemoryLayout<Int32>.size))
             lock.lock()
-            let old = clientFd
+            guard !stopped, wsOpen, let current = task else {
+                lock.unlock()
+                closeSocket(cfd)
+                continue
+            }
             clientFd = cfd
             lock.unlock()
-            if old >= 0 { closeSocket(old) }
-            DispatchQueue.global(qos: .userInitiated).async { [weak self] in self?.tcpReadLoop(cfd) }
+            // 当前代理只有一个控制客户端，下一轮 accept 等旧会话完全退出。
+            tcpReadLoop(cfd, over: current)
         }
     }
 
-    private func tcpReadLoop(_ fd: Int32) {
+    private func tcpReadLoop(_ fd: Int32, over connection: URLSessionWebSocketTask) {
         var buf = [UInt8](repeating: 0, count: 16384)
         while true {
             lock.lock()
@@ -397,7 +399,7 @@ final class CloudRelayTunnel: NSObject, URLSessionWebSocketDelegate, URLSessionT
             let open = wsOpen
             let t = task
             lock.unlock()
-            if stop || !same || !open || t == nil { break }
+            if stop || !same || !open || t !== connection { break }
             var pfd = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
             let pr = poll(&pfd, 1, 300)
             if pr <= 0 { continue }
@@ -407,7 +409,7 @@ final class CloudRelayTunnel: NSObject, URLSessionWebSocketDelegate, URLSessionT
                 var packet = Data(capacity: n + 1)
                 packet.append(0x01)
                 packet.append(contentsOf: buf[0..<n])
-                sendWs(t!, packet)
+                sendWs(connection, packet)
             } else if n == 0 {
                 break
             } else {
@@ -415,17 +417,12 @@ final class CloudRelayTunnel: NSObject, URLSessionWebSocketDelegate, URLSessionT
                 break
             }
         }
-        // 本地会话结束（退出/重连）→ 关闭旧中继会话，等待下一次连接
         lock.lock()
-        let cf = clientFd
-        if cf == fd { clientFd = -1 }
-        let stop = stopped
+        let rotate = clientFd == fd && task === connection && !stopped
+        if clientFd == fd { clientFd = -1 }
         lock.unlock()
         closeSocket(fd)
-        // 0.8.52：只有当前活跃的本地连接结束时才轮换中继会话；被中继掉线踢掉的旧 fd 不再误杀新 WS。
-        if !stop && cf == fd {
-            rotateRelaySession()
-        }
+        if rotate { handleSocketDown(connection, error: nil) }
     }
 
     private func udpLoop() {
