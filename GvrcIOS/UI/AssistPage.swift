@@ -9,7 +9,7 @@ struct AssistPage: View {
 
     private var canGo: Bool {
         let idOk = DeviceIds.isEndpoint(pid)
-        let codeOk = !pcode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let codeOk = CodeEntry.valid(pcode)
         return idOk && codeOk && !model.connecting
     }
 
@@ -44,14 +44,6 @@ struct AssistPage: View {
             }
             .padding(.horizontal, 16)
         }
-        .onChange(of: pid) { v in
-            // 输入的设备 ID/IP 曾连接过时，自动带出已记住的验证码
-            if pcode.isEmpty {
-                let t = v.trimmingCharacters(in: .whitespacesAndNewlines)
-                let key = DeviceIds.isValid(t) ? DeviceIds.normalize(t) : t
-                if let c = Prefs.savedCode(keys: [key]) { pcode = c }
-            }
-        }
         .onAppear {
             // 从会话退回后清掉旧的错误提示
             if err != nil { err = nil }
@@ -83,14 +75,17 @@ struct AssistPage: View {
 
             V2Field(
                 placeholder: "9 位设备 ID 或 IP",
-                text: $pid,
-                limit: 21,
-                filter: { raw in
-                    String(raw.filter { $0.isNumber || $0 == " " || $0 == "." || $0 == ":" })
-                }
+                text: Binding(get: { pid }, set: { next in
+                    pcode = CodeEntry.afterTargetEdit(pid, next, pcode) { key in Prefs.savedCode(keys: [key]) }
+                    pid = next
+                    err = next.count >= 9 && !DeviceIds.isEndpoint(next) && !next.contains(".")
+                        ? "设备 ID 应为 9 位数字" : nil
+                }),
+                filter: { String($0.trimmingCharacters(in: .whitespacesAndNewlines).prefix(64)) }
             )
+            .frame(maxWidth: .infinity).frame(height: 52)
 
-            Text("验证码")
+            Text("电脑验证码")
                 .font(.system(size: 12.5, weight: .semibold))
                 .foregroundColor(Theme.ink2)
                 .padding(.top, 14)
@@ -98,11 +93,14 @@ struct AssistPage: View {
 
             V2Field(
                 placeholder: "6 位数字",
-                text: $pcode,
+                text: Binding(get: { pcode }, set: {
+                    pcode = $0
+                    err = CodeEntry.malformed($0) ? "电脑验证码只能是 6 位数字" : nil
+                }),
                 numeric: true,
-                limit: 6,
-                filter: { raw in String(raw.filter { $0.isNumber }) }
+                filter: CodeEntry.compact
             )
+            .frame(maxWidth: .infinity).frame(height: 52)
 
             if let e = err {
                 Text(e)
@@ -161,8 +159,8 @@ struct AssistPage: View {
         let idOk = DeviceIds.isEndpoint(pid)
         if !idOk {
             err = "请输入 9 位设备 ID（或局域网 IP，可加 :端口）"
-        } else if pcode.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            err = "请输入设备验证码"
+        } else if !CodeEntry.valid(pcode) {
+            err = "请输入电脑上的 6 位数字验证码"
         } else if model.connecting {
             err = "正在查找设备，请稍候…"
         } else {

@@ -717,12 +717,11 @@ struct SessionScreen: View {
                         .padding(.horizontal, 36)
                         .padding(.top, 6)
                     if authFailed {
-                        TextField("", text: $retryCode, prompt: Text("电脑上的 6 位验证码").foregroundColor(.white.opacity(0.75)))
+                        TextField("", text: Binding(get: { retryCode }, set: { retryCode = CodeEntry.compact($0) }),
+                                  prompt: Text("电脑上的 6 位验证码").foregroundColor(.white.opacity(0.75)))
                             .keyboardType(.numberPad)
-                            .onChange(of: retryCode) { value in
-                                let digits = String(value.filter { $0.isASCII && $0.isNumber }.prefix(6))
-                                if digits != value { retryCode = digits }
-                            }
+                            .tint(.white)
+                            .accessibilityLabel("电脑验证码")
                             .multilineTextAlignment(.center)
                             .font(.system(size: 15))
                             .foregroundColor(.white)
@@ -730,16 +729,19 @@ struct SessionScreen: View {
                             .frame(width: 200, height: 40)
                             .background(Color(hex: 0x1D2129, alpha: 0.9))
                             .cornerRadius(10)
-                            .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.white.opacity(0.25), lineWidth: 1))
+                            .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.white.opacity(0.35), lineWidth: 1).allowsHitTesting(false))
                             .padding(.top, 14)
+                        if CodeEntry.malformed(retryCode) {
+                            Text("电脑验证码只能是 6 位数字").font(.system(size: 13)).foregroundColor(.white)
+                        }
                         Button("重新连接") {
                             let code = retryCode.trimmingCharacters(in: .whitespacesAndNewlines)
-                            guard code.count == 6 else { return }
+                            guard CodeEntry.valid(code) else { return }
                             hideKeyboard()
                             engine.reconnect(password: code)
                         }
                         .buttonStyle(PrimaryButtonStyle(height: 42, fillWidth: false))
-                        .disabled(retryCode.count != 6)
+                        .disabled(!CodeEntry.valid(retryCode))
                         .opacity(retryCode.count == 6 ? 1 : 0.5)
                         .padding(.top, 14)
                     } else {

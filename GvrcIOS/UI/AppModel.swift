@@ -427,9 +427,9 @@ final class AppModel: ObservableObject {
     func connectByTarget(_ targetRaw: String, code: String, known: DiscoveredDevice? = nil, initialPanel: String = "") {
         guard session == nil else { return }
         let target = targetRaw.trimmingCharacters(in: .whitespacesAndNewlines)
-        let pwd = code.trimmingCharacters(in: .whitespacesAndNewlines)
-        if pwd.isEmpty {
-            showToast("请输入验证码")
+        let pwd = CodeEntry.compact(code)
+        if !CodeEntry.valid(pwd) {
+            showToast("请输入电脑上的 6 位数字验证码")
             return
         }
         // 只对设备 ID 使用云端路由，手动输入的 IP 不被同名设备代替。
@@ -508,8 +508,8 @@ final class AppModel: ObservableObject {
             fields: [DlgField(key: "code", label: "验证码", placeholder: "请输入 6 位验证码", numeric: true)],
             confirmText: "连接"
         ) { [weak self] vals in
-            let code = (vals["code"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            if code.isEmpty { return "请输入验证码" }
+            let code = CodeEntry.compact(vals["code"] ?? "")
+            if !CodeEntry.valid(code) { return "请输入电脑上的 6 位数字验证码" }
             onSubmit(code)
             return nil
         }
@@ -526,7 +526,7 @@ final class AppModel: ObservableObject {
             confirmText: "连接"
         ) { [weak self] vals in
             let ip = (vals["ip"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            let code = (vals["code"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let code = CodeEntry.compact(vals["code"] ?? "")
             let endpointOk: Bool = {
                 if DeviceIds.isIPv4Literal(ip) { return true }
                 guard let i = ip.firstIndex(of: ":") else { return false }
@@ -535,7 +535,7 @@ final class AppModel: ObservableObject {
                 return DeviceIds.isIPv4Literal(host) && (UInt16(portStr) ?? 0) > 0
             }()
             if !endpointOk { return "请输入正确的 IPv4 地址（可加 :端口）" }
-            if code.isEmpty { return "请输入验证码" }
+            if !CodeEntry.valid(code) { return "请输入电脑上的 6 位数字验证码" }
             self?.connectByTarget(ip, code: code)
             return nil
         }
@@ -585,7 +585,7 @@ final class AppModel: ObservableObject {
         let isAdd = index < 0
         inputDialog = InputDialogState(
             title: isAdd ? "添加收藏设备" : "编辑收藏设备",
-            subtitle: "保存后可在「远程协助」页的收藏设备里一键连接；验证码可留空，连接时再输入。",
+            subtitle: isAdd ? "验证码可留空，连接时再输入。" : "修改设备 ID 会清除原电脑的验证码，连接时可再输入。",
             fields: [
                 DlgField(key: "name", label: "备注名称", placeholder: "例如 书房电脑", initial: initial?.name ?? ""),
                 DlgField(key: "id", label: "设备 ID / IP 地址", placeholder: "9 位设备 ID 或 IP（可加 :端口）", initial: initial?.deviceId ?? ""),
@@ -596,7 +596,8 @@ final class AppModel: ObservableObject {
             guard let self = self else { return nil }
             let name = (vals["name"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let rawId = (vals["id"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            let pwd = (vals["password"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let pwd = CodeEntry.compact(vals["password"] ?? "")
+            if !pwd.isEmpty && !CodeEntry.valid(pwd) { return "请输入 6 位数字验证码，或留空" }
             if name.isEmpty { return "请填写备注名称" }
             let id: String
             if DeviceIds.isValid(rawId) {
@@ -605,6 +606,9 @@ final class AppModel: ObservableObject {
                 id = rawId
             } else {
                 return "设备 ID 应为 9 位数字，或局域网 IP（可加 :端口）"
+            }
+            if self.favorites.enumerated().contains(where: { $0.offset != index && CodeEntry.key($0.element.deviceId) == CodeEntry.key(id) }) {
+                return "这台电脑已收藏，请编辑原记录"
             }
             let fav = FavoriteDevice(name: name, deviceId: id, password: pwd)
             if isAdd {

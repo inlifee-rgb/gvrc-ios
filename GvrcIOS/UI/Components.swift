@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 // MARK: - 基础组件（UU 远控风格）
 
@@ -280,6 +281,7 @@ struct UuField: View {
                 Text(placeholder)
                     .font(.system(size: 15))
                     .foregroundColor(Theme.placeholder)
+                    .allowsHitTesting(false)
             }
             TextField("", text: Binding(get: { text }, set: { raw in
                 var v = filter?(raw) ?? raw
@@ -663,44 +665,140 @@ struct DeviceListRow: View {
 }
 
 /// 大号等宽输入框：聚焦时白底 + 主色描边。
-struct V2Field: View {
+// Keep one native editor while focus, masking and the insertion point change.
+struct V2Field: UIViewRepresentable {
     let placeholder: String
     @Binding var text: String
     var numeric: Bool = false
-    var limit: Int? = nil
-    var filter: ((String) -> String)? = nil
-    @FocusState private var focused: Bool
+    var filter: (String) -> String = { $0 }
 
-    var body: some View {
-        ZStack(alignment: .leading) {
-            if text.isEmpty {
-                Text(placeholder)
-                    .font(.system(size: 15))
-                    .foregroundColor(Theme.placeholder)
-            }
-            TextField("", text: Binding(get: { text }, set: { raw in
-                var v = filter?(raw) ?? raw
-                if let limit = limit, v.count > limit { v = String(v.prefix(limit)) }
-                text = v
-            }))
-            .focused($focused)
-            .keyboardType(numeric ? .numberPad : .numbersAndPunctuation)
-            .textInputAutocapitalization(.never)
-            .autocorrectionDisabled()
-            .font(.system(size: 20, weight: .medium, design: .monospaced))
-            .foregroundColor(Theme.ink)
+    final class Coordinator: NSObject, UITextFieldDelegate {
+        var owner: V2Field
+        weak var input: UITextField?
+        weak var reveal: UIButton?
+        private var timer: Timer?
+
+        init(_ owner: V2Field) { self.owner = owner }
+
+        func updateAppearance() {
+            guard let input = input else { return }
+            let active = input.isFirstResponder
+            input.backgroundColor = UIColor(active ? Theme.card : Theme.field)
+            input.layer.borderColor = UIColor(active ? Theme.accent : Color.clear).cgColor
+            input.attributedPlaceholder = active ? nil : NSAttributedString(string: owner.placeholder,
+                attributes: [.foregroundColor: UIColor(Theme.placeholder), .font: UIFont.systemFont(ofSize: 15)])
+            reveal?.isEnabled = !(input.text ?? "").isEmpty
+            reveal?.setTitle(input.isSecureTextEntry ? "显示" : "隐藏", for: .normal)
+            reveal?.accessibilityLabel = input.isSecureTextEntry ? "显示电脑验证码" : "隐藏电脑验证码"
         }
-        .padding(.horizontal, 14)
-        .frame(height: 52)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(focused ? Theme.card : Theme.field)
-        .overlay(
-            RoundedRectangle(cornerRadius: 13)
-                .stroke(focused ? Theme.accent : Color.clear, lineWidth: 1.5)
-        )
-        .clipShape(RoundedRectangle(cornerRadius: 13))
-        .contentShape(Rectangle())
-        .onTapGesture { focused = true }
+
+        func textFieldDidBeginEditing(_ textField: UITextField) { updateAppearance() }
+        func textFieldDidEndEditing(_ textField: UITextField) { conceal(); updateAppearance() }
+
+        @objc func changed(_ field: UITextField) {
+            guard field.markedTextRange == nil else { return }
+            let raw = field.text ?? ""
+            let value = owner.filter(raw)
+            if raw != value {
+                let index = field.selectedTextRange.map { field.offset(from: field.beginningOfDocument, to: $0.start) }
+                field.text = value
+                if let index = index {
+                    let prefix = String(decoding: raw.utf16.prefix(max(0, index)), as: UTF16.self)
+                    let count = min(value.utf16.count, owner.filter(prefix).utf16.count)
+                    if let pos = field.position(from: field.beginningOfDocument, offset: count) {
+                        field.selectedTextRange = field.textRange(from: pos, to: pos)
+                    }
+                }
+            }
+            if value.isEmpty { conceal() }
+            if owner.text != value { owner.text = value }
+            updateAppearance()
+        }
+
+        private func mask(_ enabled: Bool) {
+            guard owner.numeric, let field = input, field.isSecureTextEntry != enabled else { return }
+            let selection = field.selectedTextRange
+            let value = field.text
+            field.isSecureTextEntry = enabled
+            if field.text != value { field.text = value }
+            if let selection = selection { field.selectedTextRange = selection }
+            updateAppearance()
+        }
+
+        @objc func suspended(_ notification: Notification) { conceal() }
+
+        func conceal() {
+            timer?.invalidate()
+            timer = nil
+            mask(true)
+        }
+
+        @objc func toggle() {
+            guard let field = input, !(field.text ?? "").isEmpty else { return }
+            if !field.isSecureTextEntry { conceal(); return }
+            field.becomeFirstResponder()
+            mask(false)
+            timer?.invalidate()
+            timer = Timer.scheduledTimer(withTimeInterval: 15, repeats: false) { [weak self] _ in self?.conceal() }
+        }
+
+        @objc func done() { input?.resignFirstResponder() }
+        deinit { timer?.invalidate(); NotificationCenter.default.removeObserver(self) }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeUIView(context: Context) -> UITextField {
+        let field = UITextField()
+        let coordinator = context.coordinator
+        coordinator.input = field
+        field.delegate = coordinator
+        field.textColor = UIColor(Theme.ink)
+        field.tintColor = UIColor(Theme.accent)
+        field.font = UIFont.monospacedDigitSystemFont(ofSize: 20, weight: .medium)
+        field.keyboardType = numeric ? .numberPad : .numbersAndPunctuation
+        field.autocapitalizationType = .none
+        field.autocorrectionType = .no
+        field.spellCheckingType = .no
+        field.accessibilityLabel = numeric ? "电脑验证码" : "设备 ID 或 IP 地址"
+        field.isSecureTextEntry = numeric
+        field.layer.cornerRadius = 13
+        field.layer.borderWidth = 1.5
+        field.leftView = UIView(frame: CGRect(x: 0, y: 0, width: 14, height: 1))
+        field.leftViewMode = .always
+        field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        field.addTarget(coordinator, action: #selector(Coordinator.changed(_:)), for: .editingChanged)
+        if numeric {
+            let button = UIButton(type: .system)
+            button.frame = CGRect(x: 0, y: 0, width: 60, height: 48)
+            button.tintColor = UIColor(Theme.accent)
+            button.addTarget(coordinator, action: #selector(Coordinator.toggle), for: .touchUpInside)
+            field.rightView = button
+            field.rightViewMode = .always
+            coordinator.reveal = button
+            NotificationCenter.default.addObserver(coordinator, selector: #selector(Coordinator.suspended(_:)),
+                name: UIApplication.willResignActiveNotification, object: nil)
+        } else {
+            field.clearButtonMode = .whileEditing
+        }
+        let bar = UIToolbar()
+        bar.sizeToFit()
+        bar.items = [
+            UIBarButtonItem(barButtonSystemItem: .flexibleSpace, target: nil, action: nil),
+            UIBarButtonItem(title: "完成", style: .done, target: coordinator, action: #selector(Coordinator.done))
+        ]
+        field.inputAccessoryView = bar
+        return field
+    }
+
+    func updateUIView(_ field: UITextField, context: Context) {
+        let coordinator = context.coordinator
+        coordinator.owner = self
+        if field.markedTextRange == nil && field.text != text {
+            coordinator.conceal()
+            field.text = text
+        }
+        coordinator.updateAppearance()
     }
 }
 

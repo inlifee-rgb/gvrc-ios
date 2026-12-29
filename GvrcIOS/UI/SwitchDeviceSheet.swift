@@ -475,8 +475,12 @@ struct SwitchDeviceSheet: View {
                 .frame(minWidth: 48, minHeight: 44)
             }
             HStack(spacing: 10) {
-                TextField("6 位电脑验证码", text: $codeInput)
+                TextField("6 位电脑验证码", text: Binding(get: { codeInput }, set: {
+                    codeInput = CodeEntry.compact($0)
+                    codeError = CodeEntry.malformed(codeInput) ? "电脑验证码只能是 6 位数字" : ""
+                }))
                     .keyboardType(.numberPad)
+                    .tint(Glass.accent)
                     .focused($codeFocused)
                     .font(.system(size: 18, weight: .semibold))
                     .multilineTextAlignment(.center)
@@ -485,12 +489,11 @@ struct SwitchDeviceSheet: View {
                     .frame(height: 46)
                     .background(Glass.field)
                     .cornerRadius(10)
-                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(Glass.border, lineWidth: 1))
-                    .onChange(of: codeInput) { value in
-                        let digits = String(value.filter { $0.isASCII && $0.isNumber }.prefix(6))
-                        if value != digits { codeInput = digits }
-                        codeError = ""
-                    }
+                    .overlay(RoundedRectangle(cornerRadius: 10)
+                        .stroke(codeFocused ? Glass.accent : Glass.border, lineWidth: codeFocused ? 1.5 : 1)
+                        .allowsHitTesting(false))
+                    .contentShape(Rectangle())
+                    .onTapGesture { codeFocused = true }
                     .onSubmit { verify(t) }
                 Button { verify(t) } label: {
                     Text("切换")
@@ -509,7 +512,7 @@ struct SwitchDeviceSheet: View {
     }
 
     private func verify(_ target: SwitchCandidate) {
-        guard codeInput.count == 6 else {
+        guard CodeEntry.valid(codeInput) else {
             codeError = "请输入 6 位电脑验证码"
             return
         }

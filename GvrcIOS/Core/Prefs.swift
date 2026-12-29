@@ -4,6 +4,47 @@ import Combine
 import UIKit
 import ImageIO
 
+// Input for computer and email codes. A pasted value must never be silently shortened to a usable code.
+enum CodeEntry {
+    static func compact(_ raw: String) -> String {
+        String(raw.lazy.filter { !$0.isWhitespace }.prefix(64))
+    }
+
+    static func valid(_ code: String) -> Bool {
+        code.utf8.count == 6 && code.utf8.allSatisfy { (48...57).contains($0) }
+    }
+
+    static func malformed(_ code: String) -> Bool {
+        code.utf8.count > 6 || !code.utf8.allSatisfy { (48...57).contains($0) }
+    }
+
+    static func key(_ raw: String) -> String {
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return DeviceIds.isValid(text) ? DeviceIds.normalize(text) : text
+    }
+
+    static func afterTargetEdit(_ previous: String, _ current: String, _ code: String,
+                                saved: (String) -> String?) -> String {
+        let from = key(previous)
+        let to = key(current)
+        if from == to { return code }
+        let keep = DeviceIds.isEndpoint(from) ? "" : code
+        if DeviceIds.isEndpoint(to), let raw = saved(to) {
+            let value = compact(raw)
+            if valid(value) { return value }
+        }
+        return keep
+    }
+
+    static func emailValid(_ email: String) -> Bool {
+        let parts = email.split(separator: "@", omittingEmptySubsequences: false)
+        guard parts.count == 2, !parts[0].isEmpty,
+              !email.contains(where: { $0.isWhitespace }),
+              email.rangeOfCharacter(from: .controlCharacters) == nil else { return false }
+        let labels = parts[1].split(separator: ".", omittingEmptySubsequences: false)
+        return labels.count >= 2 && !labels.contains(where: { $0.isEmpty })
+    }
+}
 struct FavoriteDevice: Codable, Identifiable {
     var name: String = ""
     var deviceId: String = ""

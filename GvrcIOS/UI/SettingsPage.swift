@@ -156,6 +156,10 @@ struct AccountSheet: View {
     @State private var cooldown = 0
     @State private var notice: String?
     @State private var error: String?
+    @FocusState private var loginFocus: String?
+    private var idle: Bool { !sending && !verifying }
+    private var canSend: Bool { idle && cooldown <= 0 && !cleanEmail.isEmpty }
+    private var canVerify: Bool { idle && !cleanEmail.isEmpty && CodeEntry.valid(code) }
 
     private let timer = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
@@ -236,10 +240,12 @@ struct AccountSheet: View {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button("完成") { presentationMode.wrappedValue.dismiss() }
                         .foregroundColor(Theme.accent)
+                        .disabled(verifying)
                 }
             }
         }
         .preferredColorScheme(.light)
+        .interactiveDismissDisabled(verifying)
         .onAppear {
             if email.isEmpty { email = account.snapshot.email }
         }
@@ -261,6 +267,16 @@ struct AccountSheet: View {
                     .foregroundColor(Theme.ink)
                 TextField("name@qq.com", text: $email)
                     .keyboardType(.emailAddress)
+                    .focused($loginFocus, equals: "email")
+                    .tint(Theme.accent)
+                    .disabled(!idle)
+                    .onChange(of: email) { _ in
+                        code = ""
+                        error = nil
+                        notice = nil
+                    }
+                    .submitLabel(.next)
+                    .onSubmit { loginFocus = "code" }
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled(true)
                     .font(.system(size: 15))
@@ -269,7 +285,11 @@ struct AccountSheet: View {
                     .padding(.vertical, 12)
                     .background(Color.white)
                     .cornerRadius(10)
-                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.border, lineWidth: 0.8))
+                    .overlay(RoundedRectangle(cornerRadius: 10)
+                        .stroke(loginFocus == "email" ? Theme.accent : Theme.border, lineWidth: loginFocus == "email" ? 1.5 : 0.8)
+                        .allowsHitTesting(false))
+                    .contentShape(Rectangle())
+                    .onTapGesture { if idle { loginFocus = "email" } }
             }
 
             Button(action: sendCode) {
@@ -280,21 +300,28 @@ struct AccountSheet: View {
                     Text(sending ? "发送中..." : (cooldown > 0 ? "\(cooldown)s 后可重发" : "获取邮箱验证码"))
                         .font(.system(size: 14, weight: .semibold))
                 }
-                .foregroundColor((sending || cooldown > 0 || cleanEmail.isEmpty) ? Theme.muted : Theme.accent)
+                .foregroundColor((!canSend) ? Theme.muted : Theme.accent)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 12)
-                .background((sending || cooldown > 0 || cleanEmail.isEmpty) ? Color(hex: 0xF2F3F5) : Theme.accentSoft)
+                .background((!canSend) ? Color(hex: 0xF2F3F5) : Theme.accentSoft)
                 .cornerRadius(10)
             }
             .buttonStyle(PlainButtonStyle())
-            .disabled(sending || cooldown > 0 || cleanEmail.isEmpty)
+            .disabled(!canSend)
 
             VStack(alignment: .leading, spacing: 6) {
                 Text("邮箱验证码")
                     .font(.system(size: 13, weight: .medium))
                     .foregroundColor(Theme.ink)
-                TextField("6 位数字验证码", text: $code)
+                TextField("6 位数字验证码", text: Binding(get: { code }, set: {
+                    code = CodeEntry.compact($0)
+                    error = CodeEntry.malformed(code) ? "邮箱验证码只能是 6 位数字" : nil
+                }))
                     .keyboardType(.numberPad)
+                    .focused($loginFocus, equals: "code")
+                    .tint(Theme.accent)
+                    .disabled(verifying)
+                    .onSubmit { verify() }
                     .textContentType(.oneTimeCode)
                     .font(.system(size: 17, weight: .medium))
                     .foregroundColor(Theme.ink)
@@ -302,12 +329,11 @@ struct AccountSheet: View {
                     .padding(.vertical, 12)
                     .background(Color.white)
                     .cornerRadius(10)
-                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.border, lineWidth: 0.8))
-                    .onChange(of: code) { v in
-                        let digits = v.filter { $0.isNumber }
-                        if digits.count > 6 { code = String(digits.prefix(6)) }
-                        else if digits != v { code = digits }
-                    }
+                    .overlay(RoundedRectangle(cornerRadius: 10)
+                        .stroke(loginFocus == "code" ? Theme.accent : Theme.border, lineWidth: loginFocus == "code" ? 1.5 : 0.8)
+                        .allowsHitTesting(false))
+                    .contentShape(Rectangle())
+                    .onTapGesture { if !verifying { loginFocus = "code" } }
             }
 
             if let notice = notice {
@@ -340,11 +366,11 @@ struct AccountSheet: View {
                 .foregroundColor(.white)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 13)
-                .background((verifying || cleanEmail.isEmpty || code.count != 6) ? Theme.accent.opacity(0.45) : Theme.accent)
+                .background((!canVerify) ? Theme.accent.opacity(0.45) : Theme.accent)
                 .cornerRadius(11)
             }
             .buttonStyle(PlainButtonStyle())
-            .disabled(verifying || cleanEmail.isEmpty || code.count != 6)
+            .disabled(!canVerify)
 
             Text("验证码 10 分钟内有效，请勿告诉他人。发送后若未收到，请检查垃圾邮件；60 秒后可重新发送。")
                 .font(.system(size: 11))
@@ -354,10 +380,12 @@ struct AccountSheet: View {
     }
 
     private func sendCode() {
+        guard canSend else { return }
         error = nil
         notice = nil
         let e = cleanEmail
-        guard e.contains("@") else {
+        guard CodeEntry.emailValid(e) else {
+            loginFocus = "email"
             error = "请输入正确的邮箱地址"
             return
         }
@@ -377,7 +405,8 @@ struct AccountSheet: View {
                     case .success(let data):
                         cooldown = (data["cooldown"] as? Int) ?? 60
                         let mins = ((data["expiresIn"] as? Int) ?? 600) / 60
-                        notice = "验证码已发送到 \(e)，\(mins) 分钟内有效"
+                    notice = "邮箱验证码已发送，\(mins) 分钟内有效"
+                    loginFocus = "code"
                     case .failure(let err):
                         error = err.message
                     }
@@ -387,6 +416,14 @@ struct AccountSheet: View {
     }
 
     private func verify() {
+        guard idle else { return }
+        guard CodeEntry.emailValid(cleanEmail) else {
+            error = "请输入正确的邮箱地址"; loginFocus = "email"; return
+        }
+        guard CodeEntry.valid(code) else {
+            error = "请输入 6 位数字邮箱验证码"; loginFocus = "code"; return
+        }
+        loginFocus = nil
         error = nil
         notice = nil
         verifying = true
