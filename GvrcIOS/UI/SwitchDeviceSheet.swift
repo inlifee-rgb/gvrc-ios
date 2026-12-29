@@ -123,6 +123,11 @@ enum SwitchCandidateBuilder {
                     host = ep.ip
                     port = ep.port ?? Limits.defaultControlPort
                 }
+                if DeviceIds.isValid(raw) {
+                    guard seenDevIds.insert(DeviceIds.normalize(raw)).inserted else { continue }
+                } else if let ip = host {
+                    guard seenEndpoints.insert(ip + ":" + String(port)).inserted else { continue }
+                }
                 favoritesOut.append(SwitchCandidate(
                     id: "fav:" + raw,
                     name: Prefs.alias(keys: [raw]) ?? (fav.name.isEmpty ? raw : fav.name),
@@ -135,7 +140,7 @@ enum SwitchCandidateBuilder {
                     deviceKey: raw,
                     previewKey: raw,
                     favPassword: saved,
-                    isCurrent: false
+                    isCurrent: matchesCurrent(host: host, port: port, key: raw)
                 ))
             }
         }
@@ -160,7 +165,8 @@ enum SwitchCandidateBuilder {
             let raw = r.deviceId.trimmingCharacters(in: .whitespacesAndNewlines)
             if raw.isEmpty { continue }
             if DeviceIds.isValid(raw), seenDevIds.contains(DeviceIds.normalize(raw)) { continue }
-            if seenEndpoints.contains(raw) { continue }
+            if let ep = parseEndpoint(raw),
+               seenEndpoints.contains(ep.ip + ":" + String(ep.port ?? Limits.defaultControlPort)) { continue }
             if let d = findOnline(key: raw) {
                 if seenDevIds.contains(d.announce.deviceId) { continue }
                 recentsOut.append(fromOnline(d, nameOverride: r.name, keyOverride: raw, favPwd: ""))
@@ -185,7 +191,7 @@ enum SwitchCandidateBuilder {
                     deviceKey: raw,
                     previewKey: raw,
                     favPassword: "",
-                    isCurrent: false
+                    isCurrent: matchesCurrent(host: host, port: port, key: raw)
                 ))
             }
         }
@@ -212,6 +218,7 @@ struct SwitchDeviceSheet: View {
     @State private var confirmTarget: SwitchCandidate?
     @State private var confirmCode: String = ""
     @FocusState private var codeFocused: Bool
+    @State private var keyboardTop: CGFloat = .greatestFiniteMagnitude
 
     private var activeTransferCount: Int {
         transfer.records.filter { $0.state == .waiting || $0.state == .running || $0.state == .paused }.count
@@ -219,25 +226,36 @@ struct SwitchDeviceSheet: View {
 
     var body: some View {
         GeometryReader { pg in
-            let h = min(pg.size.height * 0.62, max(pg.size.height - 70, 220))
+            let bottom = pg.frame(in: .global).maxY
+            let overlap = max(0, min(pg.size.height, bottom - keyboardTop))
             VStack(spacing: 0) {
                 Spacer(minLength: 0)
-                VStack(spacing: 0) {
-                    header
-                    if let t = codeTarget {
-                        codeEntry(t)
-                    } else {
+                if let target = codeTarget {
+                    codeEntry(target)
+                        .background(Glass.bg)
+                        .clipShape(RoundedRectangle(cornerRadius: 18))
+                        .padding(.bottom, overlap)
+                } else {
+                    VStack(spacing: 0) {
+                        header
                         listContent
+                        footer
                     }
-                    footer
+                    .frame(width: pg.size.width, height: pg.size.height * 0.66)
+                    .background(Glass.bg)
+                    .clipShape(RoundedRectangle(cornerRadius: 18))
                 }
-                .frame(width: pg.size.width, height: h)
-                .background(Glass.bg)
-                .clipShape(RoundedRectangle(cornerRadius: 18))
             }
-            .frame(width: pg.size.width, height: pg.size.height)
+            .frame(width: pg.size.width, height: pg.size.height, alignment: .bottom)
         }
         .ignoresSafeArea(.keyboard, edges: .bottom)
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
+            guard let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
+            keyboardTop = frame.minY
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+            keyboardTop = .greatestFiniteMagnitude
+        }
         .onAppear {
             // 打开面板时补一次静默扫描（会话期间首页自动扫描会停）
             model.scan(silent: true)
@@ -274,7 +292,7 @@ struct SwitchDeviceSheet: View {
                     Image(systemName: "arrow.clockwise")
                         .font(.system(size: 15, weight: .semibold))
                         .foregroundColor(Glass.ink)
-                        .frame(width: 42, height: 36)
+                        .frame(width: 44, height: 44)
                 }
                 .accessibilityLabel("刷新云端和局域网设备")
                 .disabled(account.hostingBusy)
@@ -286,6 +304,9 @@ struct SwitchDeviceSheet: View {
                     .frame(width: 32, height: 32)
                     .background(Glass.field)
                     .clipShape(Circle())
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+                    .accessibilityLabel("关闭切换电脑")
             }
             .buttonStyle(PlainButtonStyle())
         }
@@ -340,145 +361,157 @@ struct SwitchDeviceSheet: View {
     private func row(_ c: SwitchCandidate) -> some View {
         let remote = CloudHost.match(c.deviceKey, in: account.cloudHosts)
         let thumb = c.viaCloud ? remote.flatMap { account.cloudPreview(for: $0) } : model.previews[c.previewKey]
-        let route = c.viaCloud ? (remote.map { account.cloudStatus($0) } ?? "云端未知") :
-            !c.online ? "离线" : (c.busy ? "局域网使用中" : "局域网直连") +
+        let visible = c.online || c.isCurrent
+        let missing = account.cloudAvailable == false ? "状态未知" : "未发现"
+        let route: String
+        if c.isCurrent && !c.online {
+            route = "已连接"
+        } else if c.viaCloud {
+            route = remote.map { account.cloudStatus($0) } ?? "云端未知"
+        } else {
+            route = !c.online ? missing : (c.busy ? "局域网使用中" : "局域网直连") +
                 (remote.map { " · " + account.cloudStatus($0) } ?? "")
-        return Button {
-            tap(c)
-        } label: {
-            HStack(spacing: 12) {
-                ZStack {
-                    if let img = thumb {
-                        Image(uiImage: img)
-                            .resizable()
-                            .scaledToFill()
-                    } else {
-                        Glass.accentSoft
-                        Image(systemName: "desktopcomputer")
-                            .font(.system(size: 20, weight: .medium))
-                            .foregroundColor(Glass.accent)
-                    }
-                }
-                .frame(width: 96, height: 58)
-                .clipShape(RoundedRectangle(cornerRadius: 10))
-
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(c.name)
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundColor(c.online ? Glass.ink : Glass.muted)
-                        .lineLimit(1)
-                    HStack(spacing: 4) {
-                        Circle()
-                            .fill(c.online ? (c.busy ? opsOrange : Glass.green) : Glass.chevron)
-                            .frame(width: 6, height: 6)
-                        Text(route)
-                            .font(.system(size: 11))
-                            .foregroundColor(Glass.muted)
-                            .lineLimit(1).minimumScaleFactor(0.8)
-                    }
-                }
-                Spacer(minLength: 4)
-                if c.isCurrent {
-                    HStack(spacing: 3) {
-                        Image(systemName: "checkmark")
-                            .font(.system(size: 11, weight: .bold))
-                        Text("当前")
-                            .font(.system(size: 12, weight: .semibold))
-                    }
-                    .foregroundColor(Glass.accent)
-                } else if c.online {
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundColor(Glass.chevron)
-                        .padding(.trailing, 6)
-                }
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-            .background(Glass.card)
-            .cornerRadius(12)
-            .opacity(c.online ? 1.0 : 0.55)
-            .contentShape(Rectangle())
         }
-        .buttonStyle(PlainButtonStyle())
-        .disabled(!c.online || c.isCurrent)
-        .contextMenu {
-            if !c.viaCloud && !c.isCurrent, let remote = remote, remote.online {
+        return HStack(spacing: 0) {
+            Button {
+                tap(c)
+            } label: {
+                HStack(spacing: 12) {
+                    ZStack {
+                        if let img = thumb {
+                            Image(uiImage: img)
+                                .resizable()
+                                .scaledToFill()
+                        } else {
+                            Glass.accentSoft
+                            Image(systemName: "desktopcomputer")
+                                .font(.system(size: 20, weight: .medium))
+                                .foregroundColor(Glass.accent)
+                        }
+                    }
+                    .frame(width: 96, height: 58)
+                    .clipShape(RoundedRectangle(cornerRadius: 10))
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(c.name)
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundColor(visible ? Glass.ink : Glass.muted)
+                            .lineLimit(1)
+                        HStack(spacing: 4) {
+                            Circle()
+                                .fill(visible ? (c.busy ? opsOrange : Glass.green) : Glass.chevron)
+                                .frame(width: 6, height: 6)
+                            Text(route)
+                                .font(.system(size: 11))
+                                .foregroundColor(Glass.muted)
+                                .lineLimit(1).minimumScaleFactor(0.8)
+                        }
+                    }
+                    Spacer(minLength: 4)
+                    if c.isCurrent {
+                        HStack(spacing: 3) {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 11, weight: .bold))
+                            Text("当前")
+                                .font(.system(size: 12, weight: .semibold))
+                        }
+                        .foregroundColor(Glass.accent)
+                    } else if c.online {
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundColor(Glass.chevron)
+                            .padding(.trailing, 6)
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(PlainButtonStyle())
+            .disabled(!c.online || c.isCurrent)
+            if !c.viaCloud && !c.isCurrent, let remote = remote, remote.online, account.cloudAvailable == true {
                 Button {
                     var cloud = c
                     cloud.viaCloud = true
                     cloud.accountId = account.snapshot.accountId
                     tap(cloud)
-                } label: { Label("通过云端连接", systemImage: "icloud") }
+                } label: {
+                    Text("走云端")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundColor(Glass.accent)
+                        .padding(.horizontal, 10)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(PlainButtonStyle())
+                .accessibilityLabel("通过云端连接" + c.name)
             }
         }
+        .background(Glass.card)
+        .cornerRadius(12)
+        .opacity(visible ? 1.0 : 0.68)
     }
 
     private func codeEntry(_ t: SwitchCandidate) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("连接到 \(t.name)")
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundColor(Glass.ink)
-            Text("请输入被控电脑上显示的 6 位验证码；切换成功后会自动记住，下次直接切。")
-                .font(.system(size: 12))
-                .foregroundColor(Glass.muted)
-                .lineSpacing(3)
-            TextField("6 位验证码", text: $codeInput)
-                .keyboardType(.numberPad)
-                .focused($codeFocused)
-                .font(.system(size: 20, weight: .semibold))
-                .multilineTextAlignment(.center)
-                .foregroundColor(.white)
-                .frame(height: 46)
-                .background(Glass.field)
-                .cornerRadius(10)
-                .overlay(RoundedRectangle(cornerRadius: 10).stroke(Glass.border, lineWidth: 1))
-            if !codeError.isEmpty {
-                Text(codeError)
-                    .font(.system(size: 12))
-                    .foregroundColor(Glass.red)
-            }
-            HStack(spacing: 10) {
-                Button {
+        VStack(spacing: 6) {
+            HStack {
+                Text(codeError.isEmpty ? "连接到 " + t.name : codeError)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundColor(codeError.isEmpty ? Glass.ink : Glass.red)
+                    .lineLimit(1)
+                Spacer()
+                Button("取消") {
                     codeTarget = nil
                     codeInput = ""
                     codeError = ""
                     hideKeyboard()
-                } label: {
-                    Text("取消")
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundColor(Glass.ink)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 42)
-                        .background(Glass.field)
-                        .cornerRadius(10)
                 }
-                .buttonStyle(PlainButtonStyle())
-                Button {
-                    let code = codeInput.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if code.isEmpty {
-                        codeError = "请输入验证码"
-                        return
+                .foregroundColor(Glass.accent)
+                .frame(minWidth: 48, minHeight: 44)
+            }
+            HStack(spacing: 10) {
+                TextField("6 位电脑验证码", text: $codeInput)
+                    .keyboardType(.numberPad)
+                    .focused($codeFocused)
+                    .font(.system(size: 18, weight: .semibold))
+                    .multilineTextAlignment(.center)
+                    .foregroundColor(.white)
+                    .colorScheme(.dark)
+                    .frame(height: 46)
+                    .background(Glass.field)
+                    .cornerRadius(10)
+                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(Glass.border, lineWidth: 1))
+                    .onChange(of: codeInput) { value in
+                        let digits = String(value.filter { $0.isASCII && $0.isNumber }.prefix(6))
+                        if value != digits { codeInput = digits }
+                        codeError = ""
                     }
-                    codeError = ""
-                    hideKeyboard()
-                    proceed(t, code)
-                } label: {
+                    .onSubmit { verify(t) }
+                Button { verify(t) } label: {
                     Text("切换")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundColor(.white)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 42)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundColor(Glass.bg)
+                        .frame(width: 82, height: 46)
                         .background(Glass.accent)
                         .cornerRadius(10)
                 }
                 .buttonStyle(PlainButtonStyle())
             }
-            Spacer(minLength: 0)
         }
-        .padding(.horizontal, 18)
-        .padding(.top, 8)
+        .padding(.horizontal, 16)
+        .padding(.bottom, 10)
         .onAppear { codeFocused = true }
+    }
+
+    private func verify(_ target: SwitchCandidate) {
+        guard codeInput.count == 6 else {
+            codeError = "请输入 6 位电脑验证码"
+            return
+        }
+        let code = codeInput
+        codeError = ""
+        hideKeyboard()
+        proceed(target, code)
     }
 
     private func tap(_ c: SwitchCandidate) {

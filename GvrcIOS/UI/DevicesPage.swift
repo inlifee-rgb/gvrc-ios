@@ -124,8 +124,9 @@ struct DevicesPage: View {
             if onlineIds.contains(rec.deviceId) || cloudIds.contains(rec.deviceId) { return false }
             // 同名或跨网段复用私网地址时保留原记录。仅合并本地已确认的端点。
             if !DeviceIds.isValid(rec.deviceId), let h = gvrcHostPart(rec.deviceId), onlineAddrs.contains(h) {
-                if !rec.deviceId.contains(":") || lanDevices.contains(where: {
-                    $0.address == h && rec.deviceId == h + ":" + String($0.announce.controlPort)
+                if lanDevices.contains(where: {
+                    $0.address == h && (rec.deviceId == h + ":" + String($0.announce.controlPort) ||
+                        (rec.deviceId == h && $0.announce.controlPort == Limits.defaultControlPort))
                 }) { return false }
             }
             return true

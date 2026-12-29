@@ -546,14 +546,14 @@ struct SessionScreen: View {
                 if (!everConnected || pendingSwitchToast != nil) &&
                     (pendingSwitchToast != nil || req.recordRecent || (ops.isCloudRelay && DeviceIds.isValid(curDeviceId))) {
                     let host = ops.isCloudRelay ? nil : engine.cfg.host
-                    model.pushRecent(name: curName, id: curDeviceId, host: host)
+                    model.pushRecent(name: curName, id: curDeviceId, host: host, port: engine.cfg.port)
                     if let host = host { Prefs.addKnownHost(host) }
                 }
                 if let previous = backTarget?.relay, previous !== activeRelay { previous.stop() }
                 everConnected = true
                 retryCode = ""
                 // 0.8.3：连接成功后记住验证码，下次直接进入会话（0.8.23：按当前设备 key 保存，切电脑后跟着换）
-                Prefs.saveCode(engine.cfg.password, keys: [curDeviceId, engine.cfg.host])
+                Prefs.saveCode(engine.cfg.password, keys: [curDeviceId])
                 if let switched = pendingSwitchToast {
                     pendingSwitchToast = nil
                     backTarget = nil
@@ -574,7 +574,7 @@ struct SessionScreen: View {
                 shortcutAdd = false
                 // 验证码已失效（被控端改了长期验证码）：清掉旧记录，提示重新输入
                 if (engine.failReason ?? "").contains("鉴权失败") {
-                    Prefs.clearCode(keys: [curDeviceId, engine.cfg.host])
+                    Prefs.clearCode(keys: [curDeviceId])
                 }
             }
         }
@@ -986,6 +986,7 @@ struct SessionScreen: View {
             guard let relay = relay, openingRelay === relay, !exiting else { relay?.stop(); return }
             openingRelay = nil
             guard showSwitch, engine.state == .connected, account.cloudToken == token,
+                  account.snapshot.accountId == target.accountId, account.cloudAvailable == true,
                   CloudHost.match(peer.hostId, in: account.cloudHosts)?.online == true else {
                 relay.stop()
                 showSwitch = false

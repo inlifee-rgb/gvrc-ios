@@ -355,7 +355,7 @@ final class AppModel: ObservableObject {
 
     /// 设备详情页点击「进入桌面 / 重新连接」。
     func enterDesktop(target: DeviceTarget, initialPanel: String = "") {
-        let saved = Prefs.savedCode(keys: [target.deviceId, target.ip ?? ""])
+        let saved = Prefs.savedCode(keys: [target.deviceId])
         let code: String
         if let s = saved, !s.isEmpty {
             // 已记住验证码：直接连接，不再每次输入
@@ -441,7 +441,7 @@ final class AppModel: ObservableObject {
         let (ip, port) = parseEndpoint(target)
         if let ip = ip {
             // 0.8.26：如果这台 IP 正是已发现的设备，直接用 9 位设备 ID 记账，不再生成一条 IP 版历史记录
-            if let d = devices.first(where: { $0.address == ip && (!target.contains(":") || port == $0.announce.controlPort) }) {
+            if let d = devices.first(where: { $0.address == ip && port == $0.announce.controlPort }) {
                 let did = d.announce.deviceId
                 startSession(
                     host: d.address,
@@ -543,13 +543,13 @@ final class AppModel: ObservableObject {
 
     // MARK: - 最近连接
 
-    func pushRecent(name: String, id: String, host: String? = nil) {
+    func pushRecent(name: String, id: String, host: String? = nil, port: UInt16 = Limits.defaultControlPort) {
         recent.removeAll(where: { $0.deviceId == id })
         // 0.8.26：连的是 9 位设备 ID 时，顺手清掉同一台机器按 IP 存下的旧历史记录（避免列表里出现重名/离线的幽灵项）
         if let h = host, DeviceIds.isValid(id) {
             recent.removeAll(where: { rec in
                 guard !DeviceIds.isValid(rec.deviceId), let rh = gvrcHostPart(rec.deviceId) else { return false }
-                return rh == h
+                return rh == h && (rec.deviceId == h + ":" + String(port) || (rec.deviceId == h && port == Limits.defaultControlPort))
             })
         }
         let rec = RecentDevice(name: name, deviceId: id, timeUnix: Int64(Date().timeIntervalSince1970))
