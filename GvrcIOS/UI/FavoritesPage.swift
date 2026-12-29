@@ -9,6 +9,7 @@ private let recentDialogTimeFormatter: DateFormatter = {
 /// 最近连接弹窗（在「远程协助」页点击「最近连接」弹出）。
 struct RecentDialogView: View {
     @ObservedObject var model: AppModel
+    @State private var confirmClear = false
 
     var body: some View {
         ZStack {
@@ -23,12 +24,25 @@ struct RecentDialogView: View {
                         .foregroundColor(Theme.ink)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     if !model.recent.isEmpty {
-                        Button("清空") {
-                            model.clearRecent()
+                        Button {
+                            confirmClear = true
+                        } label: {
+                            Text("清空")
+                                .font(.system(size: 13))
+                                .foregroundColor(Theme.muted)
+                                .frame(minWidth: 44, minHeight: 44)
+                                .contentShape(Rectangle())
                         }
-                        .font(.system(size: 13))
-                        .foregroundColor(Theme.muted)
                         .buttonStyle(PlainButtonStyle())
+                        .alert("清空最近连接？", isPresented: $confirmClear) {
+                            Button("取消", role: .cancel) {}
+                            Button("清空", role: .destructive) {
+                                model.clearRecent()
+                                model.recentOpen = false
+                            }
+                        } message: {
+                            Text("将移除本机的全部最近连接记录。收藏设备和保存的验证码会保留。")
+                        }
                     }
                 }
                 .padding(.bottom, 8)
@@ -90,6 +104,7 @@ struct RecentDialogView: View {
             .padding(.vertical, 16)
             .background(Theme.card)
             .cornerRadius(20)
+            .frame(maxWidth: 540)
             .padding(.horizontal, 24)
         }
     }

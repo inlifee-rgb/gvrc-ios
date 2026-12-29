@@ -6,7 +6,13 @@ struct InputDialogView: View {
 
     @State private var values: [String: String] = [:]
     @State private var error: String?
-    @FocusState private var focusedKey: String?
+    @State private var focusedKey: String?
+    @State private var requests: [String: Int] = [:]
+
+    private func focus(_ key: String) {
+        focusedKey = key
+        requests[key, default: 0] += 1
+    }
 
     private func binding(_ f: DlgField) -> Binding<String> {
         Binding(get: { values[f.key] ?? f.initial }, set: { raw in
@@ -22,36 +28,27 @@ struct InputDialogView: View {
         })
     }
 
-    @ViewBuilder private func editor(_ f: DlgField) -> some View {
-        let active = focusedKey == f.key
-        Group {
-            if f.key == "password" {
-                SecureField(active ? "" : f.placeholder, text: binding(f))
-            } else {
-                TextField(active ? "" : f.placeholder, text: binding(f))
+    private func editor(_ f: DlgField) -> some View {
+        let code = f.key == "code" || f.key == "password"
+        let index = state.fields.firstIndex(where: { $0.key == f.key }) ?? 0
+        let next = index + 1 < state.fields.count ? state.fields[index + 1].key : nil
+        return V2Field(
+            placeholder: f.placeholder,
+            text: binding(f),
+            numeric: code,
+            filter: { value in code ? CodeEntry.compact(value) : value },
+            invalid: code && CodeEntry.malformed(values[f.key] ?? f.initial),
+            focusRequest: requests[f.key, default: 0],
+            actionTitle: next == nil ? state.confirmText : "下一项",
+            dialogLabel: f.label,
+            plainKeyboard: !code && f.key != "id" && f.key != "ip",
+            onFocus: { focusedKey = f.key },
+            onAction: {
+                if let target = next { focus(target) }
+                else { submit() }
             }
-        }
-        .focused($focusedKey, equals: f.key)
-        .accessibilityLabel(Text(f.label))
-        .keyboardType(f.numeric ? .numberPad : (f.key == "id" || f.key == "ip" ? .numbersAndPunctuation : .default))
-        .textInputAutocapitalization(.never)
-        .autocorrectionDisabled()
-        .tint(Theme.accent)
-        .font(.system(size: 15))
-        .foregroundColor(Theme.ink)
-        .padding(.horizontal, 14)
-        .frame(height: 48)
-        .background(active ? Theme.card : Theme.field)
-        .cornerRadius(12)
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(active ? Theme.accent : Color.clear, lineWidth: 1.5)
-            .allowsHitTesting(false))
-        .contentShape(Rectangle())
-        .onTapGesture { focusedKey = f.key }
-        .onSubmit {
-            if let index = state.fields.firstIndex(where: { $0.key == f.key }), index + 1 < state.fields.count {
-                focusedKey = state.fields[index + 1].key
-            } else { submit() }
-        }
+        )
+        .frame(maxWidth: .infinity).frame(height: 48)
     }
 
     private func submit() {
@@ -62,7 +59,7 @@ struct InputDialogView: View {
             if field.key == "password" && value.isEmpty { continue }
             guard CodeEntry.valid(value) else {
                 error = "请输入 6 位数字验证码"
-                focusedKey = field.key
+                focus(field.key)
                 return
             }
         }
@@ -70,7 +67,7 @@ struct InputDialogView: View {
             error = err
             if let field = state.fields.first(where: { err.contains($0.label) ||
                 ($0.numeric && err.contains("验证码")) || ($0.key == "id" && (err.contains("ID") || err.contains("收藏"))) }) {
-                focusedKey = field.key
+                focus(field.key)
             }
         } else { onClose() }
     }
@@ -119,6 +116,7 @@ struct InputDialogView: View {
                         .padding(.bottom, 18)
                         .background(Theme.card)
                         .cornerRadius(22)
+                        .frame(maxWidth: 560)
                         .padding(.horizontal, 24)
                         .padding(.vertical, 10)
                         .frame(minHeight: geo.size.height, alignment: .center)
@@ -130,7 +128,7 @@ struct InputDialogView: View {
                 }
             }
         }
-        .onChange(of: state.id) { _ in values = [:]; error = nil; focusedKey = nil }
+        .onChange(of: state.id) { _ in values = [:]; error = nil; focusedKey = nil; requests = [:] }
     }
 }
 

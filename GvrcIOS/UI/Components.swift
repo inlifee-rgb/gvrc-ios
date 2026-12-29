@@ -675,6 +675,9 @@ struct V2Field: UIViewRepresentable {
     var invalid = false
     var focusRequest = 0
     var actionTitle = "完成"
+    var dialogLabel: String? = nil
+    var plainKeyboard = false
+    var onFocus: (() -> Void)? = nil
     var onAction: (() -> Void)?
 
     final class Coordinator: NSObject, UITextFieldDelegate {
@@ -712,7 +715,10 @@ struct V2Field: UIViewRepresentable {
             reveal?.accessibilityLabel = input.isSecureTextEntry ? "显示电脑验证码" : "隐藏电脑验证码"
         }
 
-        func textFieldDidBeginEditing(_ textField: UITextField) { updateAppearance() }
+        func textFieldDidBeginEditing(_ textField: UITextField) {
+            updateAppearance()
+            owner.onFocus?()
+        }
         func textFieldDidEndEditing(_ textField: UITextField) { conceal(); updateAppearance() }
 
         @objc func changed(_ field: UITextField) {
@@ -786,13 +792,14 @@ struct V2Field: UIViewRepresentable {
         field.textColor = UIColor(sessionStyle ? Glass.ink : Theme.ink)
         field.tintColor = UIColor(sessionStyle ? Color.white : Theme.accent)
         field.keyboardAppearance = sessionStyle ? .dark : .default
-        field.font = UIFont.monospacedDigitSystemFont(ofSize: sessionStyle ? 17 : 20, weight: .medium)
-        field.returnKeyType = !numeric && onAction != nil ? .next : .done
-        field.keyboardType = numeric ? .numberPad : .numbersAndPunctuation
+        field.font = dialogLabel != nil ? .systemFont(ofSize: 16) :
+            UIFont.monospacedDigitSystemFont(ofSize: sessionStyle ? 17 : 20, weight: .medium)
+        field.returnKeyType = actionTitle == "下一项" ? .next : .done
+        field.keyboardType = numeric ? .numberPad : (plainKeyboard ? .default : .numbersAndPunctuation)
         field.autocapitalizationType = .none
         field.autocorrectionType = .no
         field.spellCheckingType = .no
-        field.accessibilityLabel = numeric ? "电脑验证码" : "设备 ID 或 IP 地址"
+        field.accessibilityLabel = dialogLabel ?? (numeric ? "电脑验证码" : "设备 ID 或 IP 地址")
         field.isSecureTextEntry = numeric
         field.layer.cornerRadius = 13
         field.layer.borderWidth = 1.5

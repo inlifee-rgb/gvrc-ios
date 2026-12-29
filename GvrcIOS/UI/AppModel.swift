@@ -505,7 +505,7 @@ final class AppModel: ObservableObject {
         inputDialog = InputDialogState(
             title: title,
             subtitle: subtitle,
-            fields: [DlgField(key: "code", label: "验证码", placeholder: "请输入 6 位验证码", numeric: true)],
+            fields: [DlgField(key: "code", label: "电脑验证码", placeholder: "6 位数字", numeric: true)],
             confirmText: "连接"
         ) { [weak self] vals in
             let code = CodeEntry.compact(vals["code"] ?? "")
@@ -517,11 +517,11 @@ final class AppModel: ObservableObject {
 
     func openManualConnect() {
         inputDialog = InputDialogState(
-            title: "全部设备 · 手动添加",
-            subtitle: "同一 Wi-Fi 下的被控电脑会自动出现在列表里；也可以直接填写局域网 IP（可加 :端口，例如 192.168.0.100:21116）连接。",
+            title: "手动连接电脑",
+            subtitle: "同一网络下可直接输入电脑的局域网 IPv4 地址。自定义端口时，在地址后加英文冒号和端口号。",
             fields: [
-                DlgField(key: "ip", label: "IP 地址", placeholder: "例如 192.168.0.100 或 IP:端口"),
-                DlgField(key: "code", label: "验证码", placeholder: "6 位验证码", numeric: true)
+                DlgField(key: "ip", label: "IP 地址", placeholder: "IPv4 地址或 IP:端口"),
+                DlgField(key: "code", label: "电脑验证码", placeholder: "6 位数字", numeric: true)
             ],
             confirmText: "连接"
         ) { [weak self] vals in
@@ -589,7 +589,7 @@ final class AppModel: ObservableObject {
             fields: [
                 DlgField(key: "name", label: "备注名称", placeholder: "例如 书房电脑", initial: initial?.name ?? ""),
                 DlgField(key: "id", label: "设备 ID / IP 地址", placeholder: "9 位设备 ID 或 IP（可加 :端口）", initial: initial?.deviceId ?? ""),
-                DlgField(key: "password", label: "验证码（可选）", placeholder: "6 位验证码", initial: initial?.password ?? "", numeric: true)
+                DlgField(key: "password", label: "电脑验证码（可选）", placeholder: "6 位数字", initial: initial?.password ?? "", numeric: true)
             ],
             confirmText: "保存"
         ) { [weak self] vals in
@@ -696,7 +696,7 @@ final class AppModel: ObservableObject {
     func showHelp() {
         infoDialog = InfoDialogState(
             title: "如何获取 ID 和验证码？",
-            message: "1. 在需要被控制的电脑上打开无限猫远程（一个 exe 既可被控也可控别人），主界面「我的电脑」会显示 9 位本机 ID。\n\n2. 让对方在电脑上点击「允许控制本机」，即可生成 6 位验证码。\n\n3. 在手机「远程协助」页填入伙伴的设备 ID 和验证码，点击「开始远控」。\n\n4. 同一 Wi-Fi 下的电脑会自动出现在「可控设备」列表里，也可以直接填写局域网 IP 地址连接。"
+            message: "1. 在电脑上打开无限猫远程，进入「开始协助」，确认已允许协助。点「显示」查看 6 位电脑验证码。只把验证码提供给可信任的人。\n\n2. 在手机「远程协助」输入电脑的 9 位设备 ID 和电脑验证码，点「开始远控」。在同一网络下也能填写局域网 IP。\n\n3. 在外面时，两端登录同一账号，从「我的设备」选择云端在线的电脑。邮箱验证码仅用于登录。"
         )
     }
 }
