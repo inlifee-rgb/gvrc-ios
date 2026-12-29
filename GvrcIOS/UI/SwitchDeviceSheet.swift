@@ -226,6 +226,7 @@ struct SwitchDeviceSheet: View {
 
     var body: some View {
         GeometryReader { pg in
+            let compact = pg.size.height < 500
             let bottom = pg.frame(in: .global).maxY
             let overlap = max(0, min(pg.size.height, bottom - keyboardTop))
             VStack(spacing: 0) {
@@ -237,11 +238,11 @@ struct SwitchDeviceSheet: View {
                         .padding(.bottom, overlap)
                 } else {
                     VStack(spacing: 0) {
-                        header
-                        listContent
+                        header(compact: compact)
+                        listContent(compact: compact)
                         footer
                     }
-                    .frame(width: pg.size.width, height: pg.size.height * 0.66)
+                    .frame(width: pg.size.width, height: pg.size.height * (compact ? 0.94 : 0.66))
                     .background(Glass.bg)
                     .clipShape(RoundedRectangle(cornerRadius: 18))
                 }
@@ -278,7 +279,7 @@ struct SwitchDeviceSheet: View {
         }
     }
 
-    private var header: some View {
+    private func header(compact: Bool) -> some View {
         HStack {
             Text("切换电脑")
                 .font(.system(size: 17, weight: .bold))
@@ -311,7 +312,7 @@ struct SwitchDeviceSheet: View {
             .buttonStyle(PlainButtonStyle())
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 12)
+        .padding(.vertical, compact ? 2 : 12)
     }
 
     private var footer: some View {
@@ -322,15 +323,19 @@ struct SwitchDeviceSheet: View {
             .padding(.vertical, 10)
     }
 
-    private var listContent: some View {
+    private func listContent(compact: Bool) -> some View {
         let lists = SwitchCandidateBuilder.build(model: model, cfg: cfg, currentDeviceId: currentDeviceId,
             cloudHosts: account.cloudHosts, accountId: account.snapshot.accountId)
+        let groups = [lists.favorites, lists.cloud, lists.online, lists.recents]
+        let rows = compact ? groups.map { $0.filter { $0.online && !$0.isCurrent } } : groups
+        let remaining = compact ? groups.flatMap { $0 }.filter { !$0.online || $0.isCurrent } : []
         return ScrollView {
             VStack(alignment: .leading, spacing: 8) {
-                section("收藏", lists.favorites)
-                section("云设备", lists.cloud)
-                section("局域网直连", lists.online)
-                section("最近连接", lists.recents)
+                section("收藏", rows[0])
+                section("云设备", rows[1])
+                section("局域网直连", rows[2])
+                section("最近连接", rows[3])
+                section("其他电脑", remaining)
                 if lists.favorites.isEmpty && lists.cloud.isEmpty && lists.online.isEmpty && lists.recents.isEmpty {
                     Text(account.snapshot.isBound ? "暂无可切换的电脑，请确认电脑端已登录同一账号" : "未找到电脑，请先登录账号或连接同一局域网")
                         .font(.system(size: 13))
