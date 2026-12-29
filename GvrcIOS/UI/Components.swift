@@ -671,22 +671,42 @@ struct V2Field: UIViewRepresentable {
     @Binding var text: String
     var numeric: Bool = false
     var filter: (String) -> String = { $0 }
+    var sessionStyle = false
+    var invalid = false
+    var focusRequest = 0
+    var actionTitle = "完成"
+    var onAction: (() -> Void)?
 
     final class Coordinator: NSObject, UITextFieldDelegate {
         var owner: V2Field
         weak var input: UITextField?
         weak var reveal: UIButton?
         private var timer: Timer?
+        private var lastFocusRequest = 0
 
         init(_ owner: V2Field) { self.owner = owner }
 
         func updateAppearance() {
             guard let input = input else { return }
             let active = input.isFirstResponder
-            input.backgroundColor = UIColor(active ? Theme.card : Theme.field)
-            input.layer.borderColor = UIColor(active ? Theme.accent : Color.clear).cgColor
+            let dark = owner.sessionStyle
+            let normal = dark ? Glass.field : Theme.field
+            let focused = dark ? Glass.card : Theme.card
+            let accent = dark ? Glass.accent : Theme.accent
+            let outline = active ? accent : (dark ? Glass.muted : Color.clear)
+            input.backgroundColor = UIColor(active ? focused : normal)
+            input.layer.borderColor = UIColor(owner.invalid ? (dark ? Glass.red : Theme.red) : outline).cgColor
             input.attributedPlaceholder = active ? nil : NSAttributedString(string: owner.placeholder,
-                attributes: [.foregroundColor: UIColor(Theme.placeholder), .font: UIFont.systemFont(ofSize: 15)])
+                attributes: [.foregroundColor: UIColor(dark ? Glass.muted : Theme.placeholder), .font: UIFont.systemFont(ofSize: 15)])
+            if owner.focusRequest > 0 && owner.focusRequest != lastFocusRequest {
+                let request = owner.focusRequest
+                lastFocusRequest = request
+                DispatchQueue.main.async { [weak self, weak input] in
+                    guard let self = self, let input = input, self.owner.focusRequest == request,
+                          input.window != nil, !input.isFirstResponder else { return }
+                    input.becomeFirstResponder()
+                }
+            }
             reveal?.isEnabled = !(input.text ?? "").isEmpty
             reveal?.setTitle(input.isSecureTextEntry ? "显示" : "隐藏", for: .normal)
             reveal?.accessibilityLabel = input.isSecureTextEntry ? "显示电脑验证码" : "隐藏电脑验证码"
@@ -742,7 +762,17 @@ struct V2Field: UIViewRepresentable {
             timer = Timer.scheduledTimer(withTimeInterval: 15, repeats: false) { [weak self] _ in self?.conceal() }
         }
 
-        @objc func done() { input?.resignFirstResponder() }
+        @objc func dismissKeyboard() { input?.resignFirstResponder() }
+
+        @objc func done() {
+            if let action = owner.onAction { action() }
+            else { input?.resignFirstResponder() }
+        }
+
+        func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+            done()
+            return false
+        }
         deinit { timer?.invalidate(); NotificationCenter.default.removeObserver(self) }
     }
 
@@ -753,9 +783,11 @@ struct V2Field: UIViewRepresentable {
         let coordinator = context.coordinator
         coordinator.input = field
         field.delegate = coordinator
-        field.textColor = UIColor(Theme.ink)
-        field.tintColor = UIColor(Theme.accent)
-        field.font = UIFont.monospacedDigitSystemFont(ofSize: 20, weight: .medium)
+        field.textColor = UIColor(sessionStyle ? Glass.ink : Theme.ink)
+        field.tintColor = UIColor(sessionStyle ? Color.white : Theme.accent)
+        field.keyboardAppearance = sessionStyle ? .dark : .default
+        field.font = UIFont.monospacedDigitSystemFont(ofSize: sessionStyle ? 17 : 20, weight: .medium)
+        field.returnKeyType = !numeric && onAction != nil ? .next : .done
         field.keyboardType = numeric ? .numberPad : .numbersAndPunctuation
         field.autocapitalizationType = .none
         field.autocorrectionType = .no
@@ -764,14 +796,25 @@ struct V2Field: UIViewRepresentable {
         field.isSecureTextEntry = numeric
         field.layer.cornerRadius = 13
         field.layer.borderWidth = 1.5
-        field.leftView = UIView(frame: CGRect(x: 0, y: 0, width: 14, height: 1))
+        if sessionStyle {
+            let hint = UILabel(frame: CGRect(x: 0, y: 0, width: 46, height: 44))
+            hint.text = "6 位"
+            hint.textColor = UIColor(Glass.muted)
+            hint.textAlignment = .center
+            hint.font = .systemFont(ofSize: 12, weight: .medium)
+            hint.isAccessibilityElement = false
+            field.leftView = hint
+        } else {
+            field.leftView = UIView(frame: CGRect(x: 0, y: 0, width: 14, height: 1))
+        }
         field.leftViewMode = .always
         field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         field.addTarget(coordinator, action: #selector(Coordinator.changed(_:)), for: .editingChanged)
         if numeric {
             let button = UIButton(type: .system)
-            button.frame = CGRect(x: 0, y: 0, width: 60, height: 48)
-            button.tintColor = UIColor(Theme.accent)
+            button.frame = CGRect(x: 0, y: 0, width: sessionStyle ? 52 : 60, height: 46)
+            button.tintColor = UIColor(sessionStyle ? Glass.accent : Theme.accent)
+            button.titleLabel?.font = .systemFont(ofSize: 14, weight: .medium)
             button.addTarget(coordinator, action: #selector(Coordinator.toggle), for: .touchUpInside)
             field.rightView = button
             field.rightViewMode = .always
@@ -782,13 +825,21 @@ struct V2Field: UIViewRepresentable {
             field.clearButtonMode = .whileEditing
         }
         let bar = UIToolbar()
+        if sessionStyle { bar.barStyle = .black; bar.tintColor = UIColor(Glass.accent) }
         bar.sizeToFit()
         bar.items = [
+            UIBarButtonItem(title: "收起", style: .plain, target: coordinator, action: #selector(Coordinator.dismissKeyboard)),
             UIBarButtonItem(barButtonSystemItem: .flexibleSpace, target: nil, action: nil),
-            UIBarButtonItem(title: "完成", style: .done, target: coordinator, action: #selector(Coordinator.done))
+            UIBarButtonItem(title: actionTitle, style: .done, target: coordinator, action: #selector(Coordinator.done))
         ]
         field.inputAccessoryView = bar
         return field
+    }
+
+    static func dismantleUIView(_ field: UITextField, coordinator: Coordinator) {
+        field.resignFirstResponder()
+        coordinator.conceal()
+        field.delegate = nil
     }
 
     func updateUIView(_ field: UITextField, context: Context) {

@@ -265,7 +265,7 @@ struct AccountSheet: View {
                 Text("邮箱")
                     .font(.system(size: 13, weight: .medium))
                     .foregroundColor(Theme.ink)
-                TextField("name@qq.com", text: $email)
+                TextField(loginFocus == "email" ? "" : "name@qq.com", text: $email)
                     .keyboardType(.emailAddress)
                     .focused($loginFocus, equals: "email")
                     .tint(Theme.accent)
@@ -313,7 +313,7 @@ struct AccountSheet: View {
                 Text("邮箱验证码")
                     .font(.system(size: 13, weight: .medium))
                     .foregroundColor(Theme.ink)
-                TextField("6 位数字验证码", text: Binding(get: { code }, set: {
+                TextField(loginFocus == "code" ? "" : "6 位数字验证码", text: Binding(get: { code }, set: {
                     code = CodeEntry.compact($0)
                     error = CodeEntry.malformed(code) ? "邮箱验证码只能是 6 位数字" : nil
                 }))

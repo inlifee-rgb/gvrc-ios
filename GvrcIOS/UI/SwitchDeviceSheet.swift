@@ -217,7 +217,7 @@ struct SwitchDeviceSheet: View {
     @State private var codeError: String = ""
     @State private var confirmTarget: SwitchCandidate?
     @State private var confirmCode: String = ""
-    @FocusState private var codeFocused: Bool
+    @State private var requestCodeFocus = 0
     @State private var keyboardTop: CGFloat = .greatestFiniteMagnitude
 
     private var activeTransferCount: Int {
@@ -233,6 +233,7 @@ struct SwitchDeviceSheet: View {
                 Spacer(minLength: 0)
                 if let target = codeTarget {
                     codeEntry(target)
+                        .frame(maxWidth: 640)
                         .background(Glass.bg)
                         .clipShape(RoundedRectangle(cornerRadius: 18))
                         .padding(.bottom, overlap)
@@ -475,26 +476,21 @@ struct SwitchDeviceSheet: View {
                 .frame(minWidth: 48, minHeight: 44)
             }
             HStack(spacing: 10) {
-                TextField("6 位电脑验证码", text: Binding(get: { codeInput }, set: {
-                    codeInput = CodeEntry.compact($0)
-                    codeError = CodeEntry.malformed(codeInput) ? "电脑验证码只能是 6 位数字" : ""
-                }))
-                    .keyboardType(.numberPad)
-                    .tint(Glass.accent)
-                    .focused($codeFocused)
-                    .font(.system(size: 18, weight: .semibold))
-                    .multilineTextAlignment(.center)
-                    .foregroundColor(.white)
-                    .colorScheme(.dark)
-                    .frame(height: 46)
-                    .background(Glass.field)
-                    .cornerRadius(10)
-                    .overlay(RoundedRectangle(cornerRadius: 10)
-                        .stroke(codeFocused ? Glass.accent : Glass.border, lineWidth: codeFocused ? 1.5 : 1)
-                        .allowsHitTesting(false))
-                    .contentShape(Rectangle())
-                    .onTapGesture { codeFocused = true }
-                    .onSubmit { verify(t) }
+                V2Field(
+                    placeholder: "电脑验证码",
+                    text: Binding(get: { codeInput }, set: { next in
+                        codeInput = next
+                        codeError = CodeEntry.malformed(next) ? "电脑验证码只能是 6 位数字" : ""
+                    }),
+                    numeric: true,
+                    filter: CodeEntry.compact,
+                    sessionStyle: true,
+                    invalid: !codeError.isEmpty,
+                    focusRequest: requestCodeFocus,
+                    actionTitle: "切换",
+                    onAction: { verify(t) }
+                )
+                .frame(maxWidth: .infinity).frame(height: 46)
                 Button { verify(t) } label: {
                     Text("切换")
                         .font(.system(size: 15, weight: .semibold))
@@ -508,12 +504,13 @@ struct SwitchDeviceSheet: View {
         }
         .padding(.horizontal, 16)
         .padding(.bottom, 10)
-        .onAppear { codeFocused = true }
+        .onAppear { requestCodeFocus += 1 }
     }
 
     private func verify(_ target: SwitchCandidate) {
         guard CodeEntry.valid(codeInput) else {
             codeError = "请输入 6 位电脑验证码"
+            requestCodeFocus += 1
             return
         }
         let code = codeInput

@@ -1,10 +1,12 @@
 import SwiftUI
+import UIKit
 
 /// 远程协助（UI v2：ID + 验证码卡片 + 收藏设备列表）。
 struct AssistPage: View {
     @ObservedObject var model: AppModel
     @State private var pid = ""
     @State private var pcode = ""
+    @State private var focusCode = 0
     @State private var err: String?
 
     private var canGo: Bool {
@@ -83,7 +85,12 @@ struct AssistPage: View {
                     err = next.count >= 9 && !DeviceIds.isEndpoint(next) && !next.contains(".")
                         ? "设备 ID 应为 9 位数字" : nil
                 }),
-                filter: { String($0.trimmingCharacters(in: .whitespacesAndNewlines).prefix(64)) }
+                filter: { String($0.trimmingCharacters(in: .whitespacesAndNewlines).prefix(64)) },
+                actionTitle: "下一项",
+                onAction: {
+                    if DeviceIds.isEndpoint(pid) { focusCode += 1 }
+                    else { err = "请输入 9 位设备 ID 或完整的局域网 IP 地址" }
+                }
             )
             .frame(maxWidth: .infinity).frame(height: 52)
 
@@ -100,7 +107,11 @@ struct AssistPage: View {
                     err = CodeEntry.malformed($0) ? "电脑验证码只能是 6 位数字" : nil
                 }),
                 numeric: true,
-                filter: CodeEntry.compact
+                filter: CodeEntry.compact,
+                invalid: CodeEntry.malformed(pcode),
+                focusRequest: focusCode,
+                actionTitle: "连接",
+                onAction: { submit() }
             )
             .frame(maxWidth: .infinity).frame(height: 52)
 
@@ -166,6 +177,7 @@ struct AssistPage: View {
         } else if model.connecting {
             err = "正在查找设备，请稍候…"
         } else {
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
             model.connectByTarget(pid, code: pcode)
         }
     }

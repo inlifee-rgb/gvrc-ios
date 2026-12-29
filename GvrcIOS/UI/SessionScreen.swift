@@ -58,6 +58,7 @@ struct SessionScreen: View {
     @State private var everConnected = false
     @State private var wasBackground = false
     @State private var retryCode = ""
+    @State private var retryInputError = false
     @State private var toolbarVisible = true
     @StateObject private var zoomCtl = ZoomController()
     @State private var kbTab = 0      // 0 输入法(inputAccessoryView 页签条) / 1 快捷键 / 2 电脑键盘
@@ -496,6 +497,7 @@ struct SessionScreen: View {
                 if let previous = backTarget?.relay, previous !== activeRelay { previous.stop() }
                 everConnected = true
                 retryCode = ""
+                retryInputError = false
                 // 0.8.3：连接成功后记住验证码，下次直接进入会话（0.8.23：按当前设备 key 保存，切电脑后跟着换）
                 Prefs.saveCode(engine.cfg.password, keys: [curDeviceId])
                 model.refreshFavoriteCode(curDeviceId)
@@ -696,6 +698,17 @@ struct SessionScreen: View {
         .buttonStyle(PlainButtonStyle())
     }
 
+    private func retryWithCode() {
+        guard engine.state == .failed else { return }
+        guard CodeEntry.valid(retryCode) else {
+            retryInputError = true
+            return
+        }
+        retryInputError = false
+        hideKeyboard()
+        engine.reconnect(password: retryCode)
+    }
+
     private var connectionFailure: some View {
         GeometryReader { geometry in
             ScrollView {
@@ -719,32 +732,28 @@ struct SessionScreen: View {
                         .padding(.horizontal, 36)
                         .padding(.top, 6)
                     if authFailed {
-                        TextField("", text: Binding(get: { retryCode }, set: { retryCode = CodeEntry.compact($0) }),
-                                  prompt: Text("电脑上的 6 位验证码").foregroundColor(.white.opacity(0.75)))
-                            .keyboardType(.numberPad)
-                            .tint(.white)
-                            .accessibilityLabel("电脑验证码")
-                            .multilineTextAlignment(.center)
-                            .font(.system(size: 15))
-                            .foregroundColor(.white)
-                            .padding(.horizontal, 14)
-                            .frame(width: 200, height: 40)
-                            .background(Color(hex: 0x1D2129, alpha: 0.9))
-                            .cornerRadius(10)
-                            .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.white.opacity(0.35), lineWidth: 1).allowsHitTesting(false))
-                            .padding(.top, 14)
-                        if CodeEntry.malformed(retryCode) {
-                            Text("电脑验证码只能是 6 位数字").font(.system(size: 13)).foregroundColor(.white)
+                        V2Field(
+                            placeholder: "电脑验证码",
+                            text: Binding(get: { retryCode }, set: { next in
+                                retryCode = next
+                                retryInputError = CodeEntry.malformed(next)
+                            }),
+                            numeric: true,
+                            filter: CodeEntry.compact,
+                            sessionStyle: true,
+                            invalid: retryInputError,
+                            actionTitle: "重新连接",
+                            onAction: { retryWithCode() }
+                        )
+                        .frame(width: 252, height: 46)
+                        .padding(.top, 14)
+                        if retryInputError {
+                            Text("请输入 6 位数字电脑验证码").font(.system(size: 13)).foregroundColor(Glass.red)
                         }
-                        Button("重新连接") {
-                            let code = retryCode.trimmingCharacters(in: .whitespacesAndNewlines)
-                            guard CodeEntry.valid(code) else { return }
-                            hideKeyboard()
-                            engine.reconnect(password: code)
-                        }
+                        Button("重新连接") { retryWithCode() }
                         .buttonStyle(PrimaryButtonStyle(height: 42, fillWidth: false))
                         .disabled(!CodeEntry.valid(retryCode))
-                        .opacity(retryCode.count == 6 ? 1 : 0.5)
+                        .opacity(CodeEntry.valid(retryCode) ? 1 : 0.5)
                         .padding(.top, 14)
                     } else {
                         Button("重试") {
