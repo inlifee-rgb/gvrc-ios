@@ -94,6 +94,10 @@ struct RootView: View {
             updates.check()
             AccountCenter.shared.bootstrap()
         }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            AccountCenter.shared.refreshCloudHosts()
+            if model.session == nil { model.scan(silent: true) }
+        }
         .onReceive(updates.$message.compactMap { $0 }) { msg in
             model.showToast(msg)
             updates.message = nil

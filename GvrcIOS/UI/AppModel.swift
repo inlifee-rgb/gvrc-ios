@@ -116,16 +116,17 @@ final class AppModel: ObservableObject {
     }
 
     /// 0.8.42：点击云同步主机 → 同一 Wi-Fi 且地址确实同网段才走局域网直连，否则自动走云端中继（不再拿 192.168.x.x 硬连超时）。
-    func connectCloud(_ h: CloudHost) {
-        guard h.online || usableLanDevice(forCloud: h) != nil else {
+    func connectCloud(_ h: CloudHost, cloudOnly: Bool = false) {
+        guard h.online || (!cloudOnly && usableLanDevice(forCloud: h) != nil) else {
             showToast("电脑当前离线，请确认电脑端已打开新版无限猫并登录同一账号")
             return
         }
         let name = aliasName(keys: [h.hostId], fallback: h.name.isEmpty ? "我的电脑" : h.name)
         let codeKeys = [h.hostId]
-        let useLan = usableLanDevice(forCloud: h) != nil
+        let useLan = !cloudOnly && usableLanDevice(forCloud: h) != nil
+        let identity = AccountCenter.shared.snapshot.accountId
         if let saved = Prefs.savedCode(keys: codeKeys), !saved.isEmpty {
-            connectCloudWithCode(h, name: name, code: saved)
+            connectCloudWithCode(h, name: name, code: saved, cloudOnly: cloudOnly)
             return
         }
         askCode(
@@ -134,13 +135,14 @@ final class AppModel: ObservableObject {
                 ? "请输入被控电脑上显示的 6 位验证码；同一 Wi-Fi 下将直接局域网连接，连接成功后会自动记住。"
                 : "请输入被控电脑上显示的 6 位验证码；将通过云端中继连接，连接成功后会自动记住。"
         ) { [weak self] code in
-            self?.connectCloudWithCode(h, name: name, code: code)
+            guard identity == AccountCenter.shared.snapshot.accountId else { return }
+            self?.connectCloudWithCode(h, name: name, code: code, cloudOnly: cloudOnly)
         }
     }
 
-    private func connectCloudWithCode(_ h: CloudHost, name: String, code: String, initialPanel: String = "") {
+    private func connectCloudWithCode(_ h: CloudHost, name: String, code: String, initialPanel: String = "", cloudOnly: Bool = false) {
         guard session == nil else { return }
-        if let d = usableLanDevice(forCloud: h) {
+        if !cloudOnly, let d = usableLanDevice(forCloud: h) {
             startSession(host: d.address, port: d.announce.controlPort, mediaPort: d.announce.mediaPort,
                          name: name, idForRecent: h.hostId, code: code, initialPanel: initialPanel)
             return
@@ -172,6 +174,12 @@ final class AppModel: ObservableObject {
                 return
             }
             self.pendingCloudTunnel = nil
+            guard token == AccountCenter.shared.cloudToken,
+                  self.cloudHost(for: h.hostId)?.online == true else {
+                tunnel.stop()
+                self.showToast("云设备状态已变化，请刷新后重试")
+                return
+            }
             switch result {
             case .success(let eps):
                 self.startSession(host: "127.0.0.1", port: eps.controlPort, mediaPort: eps.mediaPort,
@@ -406,9 +414,10 @@ final class AppModel: ObservableObject {
             mediaPort: mediaPort,
             password: code,
             clientName: "GVRC-iOS-" + UIDevice.current.model.replacingOccurrences(of: " ", with: "") + "-v" + (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"),
-            fps: relay == nil ? preset.fps : 15,
-            kbps: relay == nil ? preset.kbps : 1500,
-            expectedDeviceId: idForRecent
+            fps: relay == nil ? preset.fps : RelayVideoBudget.initial.fps,
+            kbps: relay == nil ? preset.kbps : RelayVideoBudget.initial.kbps,
+            expectedDeviceId: idForRecent,
+            relayAuto: relay != nil
         )
         detail = nil
         session = SessionRequest(cfg: cfg, displayName: name.isEmpty ? idForRecent : name,
@@ -444,7 +453,7 @@ final class AppModel: ObservableObject {
                 )
                 return
             }
-            startSession(host: ip, port: port, mediaPort: Limits.defaultMediaPort,
+            startSession(host: ip, port: port, mediaPort: port == 22116 ? 22117 : Limits.defaultMediaPort,
                          name: aliasName(keys: [target, ip], fallback: ip), idForRecent: target, code: pwd, initialPanel: initialPanel)
             return
         }

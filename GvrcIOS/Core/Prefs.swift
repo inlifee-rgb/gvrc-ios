@@ -406,11 +406,36 @@ struct AccountSnapshot: Codable {
     var deviceToken: String = ""
     var deviceCount: Int = 1
     var isBound: Bool { !email.isEmpty }
+
+    // A transient failure is never permission to switch principals. When a
+    // bound access token expires, only the same verified device can resume.
+    func verified(_ data: [String: Any]) -> AccountSnapshot? {
+        guard let account = data["account"] as? [String: Any],
+              let id = account["id"] as? String, !id.isEmpty,
+              let address = account["email"] as? String, !address.isEmpty,
+              !isBound || (address.lowercased() == email.lowercased() && (accountId.isEmpty || accountId == id))
+        else { return nil }
+        var result = self
+        result.accountId = id
+        result.email = address
+        if let devices = data["devices"] as? [[String: Any]] { result.deviceCount = max(1, devices.count) }
+        return result
+    }
+
+    func withRegistration(_ data: [String: Any]) -> AccountSnapshot {
+        if isBound && verified(data) == nil { return self }
+        var s = self
+        if !isBound && accessToken.isEmpty { s = verified(data) ?? s }
+        s.deviceId = data["deviceId"] as? String ?? deviceId
+        if let value = data["deviceToken"] as? String, !value.isEmpty { s.deviceToken = value }
+        return s
+    }
 }
 
 struct AccountError: Error {
     let message: String
-    init(_ message: String) { self.message = message }
+    let status: Int
+    init(_ message: String, status: Int = 0) { self.message = message; self.status = status }
 }
 
 // Only the configured HTTPS origin receives account headers. A preview response
@@ -463,7 +488,8 @@ enum AccountAPI {
             completion(.failure(AccountError("账号服务地址无效")))
             return
         }
-        var req = URLRequest(url: url)
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
+        req.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
         req.httpMethod = method
         req.timeoutInterval = 15
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -473,7 +499,11 @@ enum AccountAPI {
         if let body = body {
             req.httpBody = try? JSONSerialization.data(withJSONObject: body, options: [])
         }
+        let reply = completion
         URLSession.shared.dataTask(with: req) { data, resp, err in
+            func completion(_ result: Result<[String: Any], AccountError>) {
+                DispatchQueue.main.async { reply(result) }
+            }
             if let err = err {
                 let ns = err as NSError
                 if ns.domain == NSURLErrorDomain && ns.code == NSURLErrorNotConnectedToInternet {
@@ -493,11 +523,8 @@ enum AccountAPI {
             if (200..<300).contains(http.statusCode) && (obj["success"] as? Bool == true) {
                 completion(.success(obj["data"] as? [String: Any] ?? [:]))
             } else {
-                if http.statusCode == 429 {
-                    completion(.failure(AccountError((obj["message"] as? String) ?? "发送太频繁，请稍后再试")))
-                } else {
-                    completion(.failure(AccountError((obj["message"] as? String) ?? "账号服务暂时不可用（\(http.statusCode)）")))
-                }
+                let hint = http.statusCode == 429 ? "发送太频繁，请稍后再试" : "账号服务暂时不可用（\(http.statusCode)）"
+                completion(.failure(AccountError((obj["message"] as? String) ?? hint, status: http.statusCode)))
             }
         }.resume()
     }
@@ -536,7 +563,10 @@ enum AccountAPI {
         request("/hosts", method: "GET", token: token, body: nil) { result in
             switch result {
             case .success(let data):
-                let arr = data["hosts"] as? [[String: Any]] ?? []
+                guard let arr = data["hosts"] as? [[String: Any]] else {
+                    completion(.failure(AccountError("云设备列表格式异常")))
+                    return
+                }
                 completion(.success(arr))
             case .failure(let err):
                 completion(.failure(err))
@@ -628,14 +658,37 @@ final class AccountCenter: ObservableObject {
     @Published private(set) var cloudAvailable: Bool?
     @Published var cloudPreviews: [String: UIImage] = [:]
     private var cloudTimer: Timer?
-    private var hostingBusy = false
+    @Published private(set) var hostingBusy = false
+    @Published private(set) var loginExpired = false
+    @Published private(set) var accessDenied = false
+    private var retryRequested = false
+    private var recovering = false
+    var statusText: String {
+        if loginExpired { return "登录已失效，请重新登录" }
+        if accessDenied { return "账号无权访问云设备" }
+        if cloudAvailable == false { return "云端暂不可用" }
+        if cloudAvailable == nil { return "正在同步云设备…" }
+        return "云端在线 \(cloudHosts.filter { $0.online }.count) / \(cloudHosts.count) 台"
+    }
+
+    func cloudStatus(_ host: CloudHost) -> String {
+        if loginExpired { return "云端待登录" }
+        if accessDenied { return "云端无权限" }
+        if cloudAvailable == false { return "云端未知" }
+        return host.online ? "云端在线" : "云端离线"
+    }
     private var previewLoading: Set<String> = []
     private var cloudGeneration = 0
 
     private func resetCloud() {
         cloudGeneration &+= 1
+        recovering = false
+        syncing = false
         cloudAvailable = nil
         hostingBusy = false
+        retryRequested = false
+        loginExpired = false
+        accessDenied = false
         previewLoading.removeAll()
         if !cloudHosts.isEmpty { cloudHosts = [] }
         if !cloudPreviews.isEmpty { cloudPreviews.removeAll() }
@@ -687,57 +740,79 @@ final class AccountCenter: ObservableObject {
 
     /// App 启动时静默注册匿名设备身份；不弹窗、不阻塞主流程。
     func bootstrap() {
-        if syncing { return }
+        guard !syncing else { return }
         syncing = true
+        let generation = cloudGeneration
         AccountAPI.register(installId: installId) { [weak self] result in
-            guard let self = self else { return }
+            guard let self = self, generation == self.cloudGeneration else { return }
+            if case .success(let data) = result {
+                self.persist(self.snapshot.withRegistration(data))
+            }
+            self.refreshMe()
+        }
+    }
+
+    private func refreshMe() {
+        let token = cloudToken
+        guard !token.isEmpty else { syncing = false; return }
+        let generation = cloudGeneration
+        AccountAPI.me(token: token) { [weak self] result in
+            guard let self = self, generation == self.cloudGeneration else { return }
+            self.syncing = false
             switch result {
             case .success(let data):
-                var s = self.snapshot
-                if let acc = data["account"] as? [String: Any] {
-                    s.accountId = acc["id"] as? String ?? s.accountId
-                    s.email = acc["email"] as? String ?? ""
+                guard let verified = self.snapshot.verified(data) else {
+                    if self.snapshot.isBound { self.markUnavailable(status: 401) }
+                    return
                 }
-                s.deviceId = data["deviceId"] as? String ?? s.deviceId
-                s.deviceToken = data["deviceToken"] as? String ?? s.deviceToken
-                self.persist(s)
-                DispatchQueue.main.async { self.refreshMe(preferAccess: true) }
-            case .failure:
-                DispatchQueue.main.async { self.syncing = false }
+                self.persist(verified)
+                self.refreshCloudHosts()
+            case .failure(let error):
+                if error.status == 401 {
+                    self.recoverAccess(generation)
+                } else if error.status == 403 {
+                    self.markUnavailable(status: 403)
+                } else if self.snapshot.isBound {
+                    self.refreshCloudHosts()
+                }
             }
         }
     }
 
-    /// 刷新账号信息与已关联设备数；accessToken 失效时回退到设备令牌。
-    private func refreshMe(preferAccess: Bool) {
-        let token = preferAccess && !snapshot.accessToken.isEmpty ? snapshot.accessToken : snapshot.deviceToken
-        guard !token.isEmpty else {
-            syncing = false
+    private func markUnavailable(status: Int) {
+        cloudAvailable = false
+        if status == 401 { loginExpired = true }
+        if status == 403 { accessDenied = true }
+        if status == 401 || status == 403 {
+            cloudHosts.removeAll()
+            cloudPreviews.removeAll()
+        } else if cloudHosts.contains(where: { $0.online }) {
+            cloudHosts = cloudHosts.map { var h = $0; h.online = false; return h }
+        }
+    }
+
+    private func recoverAccess(_ generation: Int) {
+        guard !loginExpired, !recovering else { return }
+        guard snapshot.isBound, !snapshot.accessToken.isEmpty, !snapshot.deviceToken.isEmpty,
+              !snapshot.accountId.isEmpty else {
+            markUnavailable(status: 401)
             return
         }
-        AccountAPI.me(token: token) { [weak self] result in
-            guard let self = self else { return }
+        recovering = true
+        AccountAPI.me(token: snapshot.deviceToken) { [weak self] result in
+            guard let self = self, self.cloudGeneration == generation else { return }
+            self.recovering = false
             switch result {
             case .success(let data):
-                DispatchQueue.main.async {
-                    var s = self.snapshot
-                    if let acc = data["account"] as? [String: Any] {
-                        s.accountId = acc["id"] as? String ?? s.accountId
-                        s.email = acc["email"] as? String ?? s.email
-                    }
-                    if let devs = data["devices"] as? [[String: Any]] {
-                        s.deviceCount = max(1, devs.count)
-                    }
-                    self.persist(s)
-                    self.syncing = false
-                    self.refreshCloudHosts()
+                guard var verified = self.snapshot.verified(data) else {
+                    self.markUnavailable(status: 401)
+                    return
                 }
-            case .failure:
-                if preferAccess && !self.snapshot.accessToken.isEmpty {
-                    self.refreshMe(preferAccess: false)
-                } else {
-                    DispatchQueue.main.async { self.syncing = false }
-                }
+                verified.accessToken = ""
+                self.persist(verified)
+                self.refreshCloudHosts()
+            case .failure(let error):
+                self.markUnavailable(status: error.status)
             }
         }
     }
@@ -758,26 +833,34 @@ final class AccountCenter: ObservableObject {
     }
 
     /// 0.8.38：拉取 /hosts 并下载每台主机的壁纸预览（带 Bearer）。
-    func refreshCloudHosts() {
+    func refreshCloudHosts(manual: Bool = false) {
         let token = cloudToken
-        guard !snapshot.email.isEmpty else { resetCloud(); return }
-        guard !token.isEmpty else { resetCloud(); cloudAvailable = false; return }
-        guard !hostingBusy else { return }
+        guard snapshot.isBound else { return }
+        guard !token.isEmpty else { markUnavailable(status: 401); return }
+        guard !loginExpired, !recovering else { return }
+        guard !hostingBusy else { retryRequested = retryRequested || manual; return }
         let generation = cloudGeneration
         hostingBusy = true
         AccountAPI.listHosts(token: token) { [weak self] result in
             DispatchQueue.main.async {
                 guard let self = self, self.cloudGeneration == generation else { return }
                 self.hostingBusy = false
+                defer {
+                    if self.retryRequested {
+                        self.retryRequested = false
+                        self.refreshCloudHosts()
+                    }
+                }
                 guard case .success(let raw) = result else {
-                    self.cloudAvailable = false
-                    // Keep the list across temporary outages without showing stale cloud reachability.
-                    if self.cloudHosts.contains(where: { $0.online }) {
-                        self.cloudHosts = self.cloudHosts.map { var h = $0; h.online = false; return h }
+                    if case .failure(let error) = result {
+                        if error.status == 401 { self.recoverAccess(generation) }
+                        else { self.markUnavailable(status: error.status) }
                     }
                     return
                 }
+                guard !self.recovering, !self.loginExpired else { return }
                 if self.cloudAvailable != true { self.cloudAvailable = true }
+                if self.accessDenied { self.accessDenied = false }
                 var seen = Set<String>()
                 let hosts = raw.map { CloudHost(dict: $0) }.filter {
                     DeviceIds.isValid($0.hostId) && seen.insert($0.hostId).inserted
@@ -813,19 +896,14 @@ final class AccountCenter: ObservableObject {
             completion(snapshot.deviceToken)
             return
         }
+        let generation = cloudGeneration
         AccountAPI.register(installId: installId) { [weak self] result in
-            guard let self = self else { return }
+            guard let self = self, self.cloudGeneration == generation else { completion(nil); return }
             switch result {
             case .success(let data):
-                var s = self.snapshot
-                if let acc = data["account"] as? [String: Any] {
-                    s.accountId = acc["id"] as? String ?? s.accountId
-                    s.email = acc["email"] as? String ?? ""
-                }
-                s.deviceId = data["deviceId"] as? String ?? s.deviceId
-                s.deviceToken = data["deviceToken"] as? String ?? s.deviceToken
+                let s = self.snapshot.withRegistration(data)
                 self.persist(s)
-                completion(s.deviceToken)
+                completion(data["deviceToken"] as? String)
             case .failure:
                 completion(nil)
             }
@@ -849,20 +927,30 @@ final class AccountCenter: ObservableObject {
                 completion(.failure(AccountError("设备尚未连接账号服务，请检查网络后重试")))
                 return
             }
+            let generation = self.cloudGeneration
             AccountAPI.bindEmail(email: cleanEmail, code: cleanCode, deviceToken: token) { result in
+                guard generation == self.cloudGeneration else {
+                    completion(.failure(AccountError("账号状态已更改，请重新登录")))
+                    return
+                }
                 switch result {
                 case .success(let data):
-                    var s = self.snapshot
-                    if let acc = data["account"] as? [String: Any] {
-                        s.accountId = acc["id"] as? String ?? s.accountId
-                        s.email = acc["email"] as? String ?? cleanEmail
-                    } else {
-                        s.email = cleanEmail
+                    guard let access = data["accessToken"] as? String, !access.isEmpty,
+                          let acc = data["account"] as? [String: Any],
+                          let id = acc["id"] as? String, !id.isEmpty,
+                          let bound = acc["email"] as? String, bound.lowercased() == cleanEmail else {
+                        completion(.failure(AccountError("登录信息不完整，请重新登录")))
+                        return
                     }
-                    s.accessToken = data["accessToken"] as? String ?? s.accessToken
+                    var s = self.snapshot
+                    s.accountId = id
+                    s.email = bound
+                    s.accessToken = access
+                    s.deviceToken = token
+                    s.deviceCount = 1
+                    self.resetCloud()
                     self.persist(s)
-                    self.refreshMe(preferAccess: true)
-                    DispatchQueue.main.async { self.startCloudSync() }
+                    self.refreshMe()
                     completion(.success(()))
                 case .failure(let msg):
                     completion(.failure(AccountError(msg.message)))

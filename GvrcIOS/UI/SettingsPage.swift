@@ -87,7 +87,7 @@ struct MePage: View {
                         .foregroundColor(Theme.ink)
                         .lineLimit(1)
                     Text(account.snapshot.isBound
-                         ? "已同步 \(account.snapshot.deviceCount) 台设备 · 本机 \(UIDevice.current.model)"
+                          ? account.statusText + " · 本机 " + UIDevice.current.model
                          : "免密码登录，自动同步账号下的电脑")
                         .font(.system(size: 12))
                         .foregroundColor(Theme.muted)
@@ -144,11 +144,12 @@ struct MePage: View {
 
 
 /// 邮箱验证码免密登录 / 绑定（0.8.34）
-private struct AccountSheet: View {
+struct AccountSheet: View {
     @ObservedObject private var account = AccountCenter.shared
     @Environment(\.presentationMode) private var presentationMode
 
     @State private var email = ""
+    @State private var changingAccount = false
     @State private var code = ""
     @State private var sending = false
     @State private var verifying = false
@@ -166,12 +167,12 @@ private struct AccountSheet: View {
         NavigationView {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
-                    if account.snapshot.isBound {
+                    if account.snapshot.isBound && !account.loginExpired {
                         HStack(spacing: 10) {
                             Image(systemName: "checkmark.seal.fill")
                                 .foregroundColor(Theme.greenText)
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("当前已绑定邮箱")
+                                Text("已登录")
                                     .font(.system(size: 14, weight: .semibold))
                                     .foregroundColor(Theme.ink)
                                 Text(account.snapshot.email)
@@ -185,106 +186,46 @@ private struct AccountSheet: View {
                         .cornerRadius(12)
                     }
 
-                    Text("无需密码，输入邮箱收到的 6 位验证码即可登录并绑定这台设备。若邮箱已在其他设备使用，会自动合并为同一账号。")
-                        .font(.system(size: 13))
-                        .foregroundColor(Theme.muted)
-                        .lineSpacing(4)
-
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("邮箱")
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundColor(Theme.ink)
-                        TextField("name@qq.com", text: $email)
-                            .keyboardType(.emailAddress)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled(true)
-                            .font(.system(size: 15))
-                            .foregroundColor(Theme.ink)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 12)
-                            .background(Color.white)
-                            .cornerRadius(10)
-                            .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.border, lineWidth: 0.8))
-                    }
-
-                    Button(action: sendCode) {
-                        HStack(spacing: 6) {
-                            if sending {
-                                ProgressView().scaleEffect(0.8)
-                            }
-                            Text(sending ? "发送中..." : (cooldown > 0 ? "\(cooldown)s 后可重发" : "获取验证码"))
-                                .font(.system(size: 14, weight: .semibold))
-                        }
-                        .foregroundColor((sending || cooldown > 0 || cleanEmail.isEmpty) ? Theme.muted : Theme.accent)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 12)
-                        .background((sending || cooldown > 0 || cleanEmail.isEmpty) ? Color(hex: 0xF2F3F5) : Theme.accentSoft)
-                        .cornerRadius(10)
-                    }
-                    .buttonStyle(PlainButtonStyle())
-                    .disabled(sending || cooldown > 0 || cleanEmail.isEmpty)
-
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("验证码")
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundColor(Theme.ink)
-                        TextField("6 位数字验证码", text: $code)
-                            .keyboardType(.numberPad)
-                            .textContentType(.oneTimeCode)
-                            .font(.system(size: 17, weight: .medium))
-                            .foregroundColor(Theme.ink)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 12)
-                            .background(Color.white)
-                            .cornerRadius(10)
-                            .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.border, lineWidth: 0.8))
-                            .onChange(of: code) { v in
-                                let digits = v.filter { $0.isNumber }
-                                if digits.count > 6 { code = String(digits.prefix(6)) }
-                                else if digits != v { code = digits }
-                            }
-                    }
-
-                    if let notice = notice {
-                        Text(notice)
-                            .font(.system(size: 12))
-                            .foregroundColor(Theme.greenText)
-                            .padding(10)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(Theme.greenSoft)
-                            .cornerRadius(8)
-                    }
-                    if let error = error {
-                        Text(error)
-                            .font(.system(size: 12))
-                            .foregroundColor(Color(hex: 0xDC2626))
-                            .padding(10)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(Color(hex: 0xFEF2F2))
-                            .cornerRadius(8)
-                    }
-
-                    Button(action: verify) {
-                        HStack(spacing: 6) {
-                            if verifying {
-                                ProgressView().scaleEffect(0.8)
-                            }
-                            Text(verifying ? "正在验证..." : "验证并登录")
+                    if account.snapshot.isBound && !account.loginExpired && !changingAccount {
+                        VStack(alignment: .leading, spacing: 12) {
+                            Label(account.statusText, systemImage: account.cloudAvailable == false ? "icloud.slash" : "icloud")
                                 .font(.system(size: 15, weight: .semibold))
+                                .foregroundColor(Theme.ink)
+                            Text("用同一账号登录 Windows 端，即可在设备页查看已绑定的电脑。连接时按需输入电脑上的验证码。")
+                                .font(.system(size: 12.5))
+                                .foregroundColor(Theme.muted)
+                                .fixedSize(horizontal: false, vertical: true)
+                            Button {
+                                account.refreshCloudHosts(manual: true)
+                            } label: {
+                                Text(account.hostingBusy ? "正在同步…" : "刷新云设备")
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundColor(Theme.accent)
+                                    .frame(maxWidth: .infinity).padding(.vertical, 12)
+                                    .background(Theme.accentSoft).cornerRadius(10)
+                            }
+                            .disabled(account.hostingBusy)
                         }
-                        .foregroundColor(.white)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 13)
-                        .background((verifying || cleanEmail.isEmpty || code.count != 6) ? Theme.accent.opacity(0.45) : Theme.accent)
-                        .cornerRadius(11)
+                        .padding(16)
+                        .background(Color.white).cornerRadius(14)
+                        Button("切换账号") {
+                            code = ""; email = ""; error = nil; notice = nil
+                            changingAccount = true
+                        }
+                        .foregroundColor(Theme.accent)
+                        .frame(maxWidth: .infinity).padding(.vertical, 10)
+                    } else {
+                        if account.loginExpired {
+                            Text("登录已失效，请验证邮箱后重新登录。")
+                                .font(.system(size: 14, weight: .medium)).foregroundColor(Theme.ink)
+                        } else if changingAccount {
+                            Button("取消切换") {
+                                changingAccount = false
+                                email = account.snapshot.email; code = ""
+                            }.disabled(verifying || sending)
+                        }
+                        signInForm
                     }
-                    .buttonStyle(PlainButtonStyle())
-                    .disabled(verifying || cleanEmail.isEmpty || code.count != 6)
-
-                    Text("验证码 10 分钟内有效，请勿告诉他人。发送后若未收到，请检查垃圾邮件；60 秒后可重新发送。")
-                        .font(.system(size: 11))
-                        .foregroundColor(Theme.muted)
-                        .lineSpacing(3)
                 }
                 .padding(20)
             }
@@ -304,6 +245,111 @@ private struct AccountSheet: View {
         }
         .onReceive(timer) { _ in
             if cooldown > 0 { cooldown -= 1 }
+        }
+    }
+
+    @ViewBuilder private var signInForm: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("无需密码，输入邮箱收到的 6 位验证码即可登录并绑定这台设备。若邮箱已在其他设备使用，会自动合并为同一账号。")
+                .font(.system(size: 13))
+                .foregroundColor(Theme.muted)
+                .lineSpacing(4)
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("邮箱")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundColor(Theme.ink)
+                TextField("name@qq.com", text: $email)
+                    .keyboardType(.emailAddress)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled(true)
+                    .font(.system(size: 15))
+                    .foregroundColor(Theme.ink)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 12)
+                    .background(Color.white)
+                    .cornerRadius(10)
+                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.border, lineWidth: 0.8))
+            }
+
+            Button(action: sendCode) {
+                HStack(spacing: 6) {
+                    if sending {
+                        ProgressView().scaleEffect(0.8)
+                    }
+                    Text(sending ? "发送中..." : (cooldown > 0 ? "\(cooldown)s 后可重发" : "获取邮箱验证码"))
+                        .font(.system(size: 14, weight: .semibold))
+                }
+                .foregroundColor((sending || cooldown > 0 || cleanEmail.isEmpty) ? Theme.muted : Theme.accent)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 12)
+                .background((sending || cooldown > 0 || cleanEmail.isEmpty) ? Color(hex: 0xF2F3F5) : Theme.accentSoft)
+                .cornerRadius(10)
+            }
+            .buttonStyle(PlainButtonStyle())
+            .disabled(sending || cooldown > 0 || cleanEmail.isEmpty)
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("邮箱验证码")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundColor(Theme.ink)
+                TextField("6 位数字验证码", text: $code)
+                    .keyboardType(.numberPad)
+                    .textContentType(.oneTimeCode)
+                    .font(.system(size: 17, weight: .medium))
+                    .foregroundColor(Theme.ink)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 12)
+                    .background(Color.white)
+                    .cornerRadius(10)
+                    .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.border, lineWidth: 0.8))
+                    .onChange(of: code) { v in
+                        let digits = v.filter { $0.isNumber }
+                        if digits.count > 6 { code = String(digits.prefix(6)) }
+                        else if digits != v { code = digits }
+                    }
+            }
+
+            if let notice = notice {
+                Text(notice)
+                    .font(.system(size: 12))
+                    .foregroundColor(Theme.greenText)
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Theme.greenSoft)
+                    .cornerRadius(8)
+            }
+            if let error = error {
+                Text(error)
+                    .font(.system(size: 12))
+                    .foregroundColor(Color(hex: 0xDC2626))
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color(hex: 0xFEF2F2))
+                    .cornerRadius(8)
+            }
+
+            Button(action: verify) {
+                HStack(spacing: 6) {
+                    if verifying {
+                        ProgressView().scaleEffect(0.8)
+                    }
+                    Text(verifying ? "正在验证..." : "验证并登录")
+                        .font(.system(size: 15, weight: .semibold))
+                }
+                .foregroundColor(.white)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 13)
+                .background((verifying || cleanEmail.isEmpty || code.count != 6) ? Theme.accent.opacity(0.45) : Theme.accent)
+                .cornerRadius(11)
+            }
+            .buttonStyle(PlainButtonStyle())
+            .disabled(verifying || cleanEmail.isEmpty || code.count != 6)
+
+            Text("验证码 10 分钟内有效，请勿告诉他人。发送后若未收到，请检查垃圾邮件；60 秒后可重新发送。")
+                .font(.system(size: 11))
+                .foregroundColor(Theme.muted)
+                .lineSpacing(3)
         }
     }
 

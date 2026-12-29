@@ -64,6 +64,8 @@ final class SessionEngine: ObservableObject {
     @Published var videoH = 0
 
     private(set) var cfg: RemoteConfig
+    private var relayBudget = RelayVideoBudget()
+    private var lastPongCount = 0
     var reportedDeviceId: String { client?.snapshot().info?.deviceId ?? "" }
     let decoder = VideoDecoder()
 
@@ -237,6 +239,8 @@ final class SessionEngine: ObservableObject {
         if client != nil { onSessionReset?() }
         invalidateConnection()
         let gen = connGen
+        relayBudget = RelayVideoBudget(currentKbps: cfg.kbps)
+        lastPongCount = 0
         lock.lock()
         lastMediaAt = 0
         requestedPause = false
@@ -305,7 +309,12 @@ final class SessionEngine: ObservableObject {
             onDisconnected: { [weak self] reason in
                 DispatchQueue.main.async { self?.failed(reason, generation: gen) }
             },
-            onStatsChanged: {},
+            onStatsChanged: { [weak self] in
+                DispatchQueue.main.async {
+                    guard let self = self, self.isCurrent(gen) else { return }
+                    self.adjustRelay()
+                }
+            },
             onClipboard: { [weak self] text in
                 DispatchQueue.main.async { if let self = self, self.isCurrent(gen), !self.viewOnly, !self.paused, Msg.clipboardFits(text) { self.onClipboard?(text) } }
             },
@@ -395,7 +404,24 @@ final class SessionEngine: ObservableObject {
     }
 
     /// 会话中切换画质。
-    func setVideo(fps: Int, kbps: Int) {
+    private func adjustRelay() {
+        guard cfg.relayAuto, state == .connected, let snap = client?.snapshot() else { return }
+        let fresh = snap.pongCount != lastPongCount
+        lastPongCount = snap.pongCount
+        if let target = relayBudget.observe(rtt: fresh ? snap.rttMs : 0,
+            received: snap.rxFps, hostFps: snap.hostFps, paused: backgrounded || paused || snap.videoPaused) {
+            requestVideo(fps: target.fps, kbps: target.kbps)
+        }
+    }
+
+    func setVideo(fps: Int, kbps: Int, relayAuto: Bool = false) {
+        if relayAuto && cfg.relayAuto { return }
+        cfg.relayAuto = relayAuto
+        relayBudget = RelayVideoBudget(currentKbps: kbps)
+        requestVideo(fps: fps, kbps: kbps)
+    }
+
+    private func requestVideo(fps: Int, kbps: Int) {
         guard cfg.fps != fps || cfg.kbps != kbps else { return }
         cfg.fps = fps
         cfg.kbps = kbps

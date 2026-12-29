@@ -130,7 +130,7 @@ final class OpsState: ObservableObject {
     func useVideo(_ cfg: RemoteConfig) {
         fps = cfg.fps
         kbps = cfg.kbps
-        autoQuality = false
+        autoQuality = cfg.relayAuto
     }
     @Published var colorMode = SessionPrefs.colorMode
 
@@ -1268,12 +1268,14 @@ struct QualityPage: View {
 
     private func apply(fps: Int, kbps: Int) {
         draft = nil
-        guard ops.fps != fps || ops.kbps != kbps else { return }
-        ops.fps = fps
-        ops.kbps = kbps
-        ops.engine.setVideo(fps: fps, kbps: kbps)
+        let relayAuto = ops.isCloudRelay && ops.autoQuality
+        let useFps = relayAuto ? RelayVideoBudget.initial.fps : fps
+        let useRate = relayAuto ? RelayVideoBudget.initial.kbps : kbps
+        ops.engine.setVideo(fps: useFps, kbps: useRate, relayAuto: relayAuto)
+        ops.fps = ops.engine.cfg.fps
+        ops.kbps = ops.engine.cfg.kbps
         if ops.isCloudRelay && kbps > 2000 {
-            ops.toast("中继带宽有限，若画面卡顿可选省流 1.5M")
+            ops.toast("已固定画质，若云端卡顿可切回自动")
         }
     }
 
@@ -1281,7 +1283,7 @@ struct QualityPage: View {
         HStack(spacing: 8) {
             Text("码率").font(.system(size: 13)).foregroundColor(Glass.ink)
             Slider(value: Binding(
-                get: { Double(rate) / 1000 },
+                get: { max(1, Double(rate) / 1000) },
                 set: { draft = max(1000, min(30000, Int(($0 * 2).rounded()) * 500)) }
             ), in: 1...30, step: 0.5, onEditingChanged: { editing in
                 if !editing, let value = draft {
@@ -1299,9 +1301,10 @@ struct QualityPage: View {
         VStack(alignment: .leading, spacing: 10) {
             Text("本次连接 · 目标 \(ops.fps) 帧 / \(rateLabel) Mbps")
                 .font(.system(size: 13)).foregroundColor(Glass.ink)
-            QualityGrid(items: [15, 30, 60, 90, 144].map { "\($0) 帧" },
+            QualityGrid(items: (ops.isCloudRelay ? [15, 20, 24, 30, 60, 90, 144] : [15, 30, 60, 90, 144]).map { "\($0) 帧" },
                         selected: "\(ops.fps) 帧", shortLabels: true, onSelect: { label in
                 guard let part = label.split(separator: " ").first, let f = Int(part) else { return }
+                if ops.isCloudRelay { ops.autoQuality = false }
                 apply(fps: f, kbps: ops.autoQuality ? autoBitrate(f, relay: ops.isCloudRelay) : ops.kbps)
             })
             SegTabs(options: ["预设画质", "自定义码率"], selected: ops.customBitrate ? 1 : 0, onSelect: { i in
@@ -1320,7 +1323,7 @@ struct QualityPage: View {
             }
             let mb = Int((Double(rate) * 60 / 8 / 1000).rounded())
             Text("预计 \(mb) MB/分钟，实际画质会随网络变化").font(.system(size: 12)).foregroundColor(Glass.muted)
-            Text("断线重连保留本次调整。新连接使用「我的」中的画质，中继默认省流。")
+            Text(ops.isCloudRelay ? "自动会按延迟和收帧调整，手动选帧率或码率后固定。重连保留本次设置。" : "断线重连保留本次调整，新连接使用「我的」中的画质。")
                 .font(.system(size: 12)).foregroundColor(Glass.muted)
         }
         .padding(.horizontal, 12)
@@ -1418,7 +1421,7 @@ struct NetStatusPage: View {
                         OpsDivider()
                         OpsRow(title: "画面尺寸", value: stats.videoW > 0 ? "\(stats.videoW) × \(stats.videoH)" : "—")
                     }
-                    Text("延迟为控制通道 Ping/Pong 往返时间；丢帧为 UDP 分片缺失后等待关键帧恢复的次数，弱网下主机端会自动降档码率。")
+                    Text("RTT 是控制指令往返时间。画面还需要编码、传输和解码。若收帧持续低于主机帧率，可在画质中选择自动。")
                         .font(.system(size: 12))
                         .foregroundColor(Glass.muted)
                         .lineSpacing(4)

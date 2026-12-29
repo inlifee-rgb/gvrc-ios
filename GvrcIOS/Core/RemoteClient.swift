@@ -12,8 +12,46 @@ struct RemoteConfig {
     var setVideo: Bool = true
     var prefer444: Bool = true
     var expectedDeviceId: String = ""
+    var relayAuto = false
 }
 
+struct RelayVideoBudget {
+    typealias Rate = (fps: Int, kbps: Int)
+    private static let rates: [Rate] = [(15, 700), (20, 1050), (24, 1500)]
+    static let initial = rates[2]
+    private var level = 2
+    private var floor = Int.max
+    private var hot = 0
+    private var clean = 0
+    private var cooldown = 0
+    private var recoverAfter = 14
+
+    init(currentKbps: Int = initial.kbps) {
+        level = Self.rates.firstIndex { $0.kbps == currentKbps } ?? 2
+    }
+
+    // Called on each new one-second stats sample, never from the display timer.
+    mutating func observe(rtt: Int, received: Int, hostFps: Int, paused: Bool) -> Rate? {
+        guard !paused, (1...15000).contains(rtt) else { hot = 0; clean = 0; return nil }
+        floor = min(floor, rtt)
+        if cooldown > 0 { cooldown -= 1; return nil }
+        let excess = rtt - floor
+        let fps = Self.rates[level].fps
+        let expected = hostFps > 0 ? min(fps, hostFps) : fps
+        let slow = expected >= 10 && received * 10 < expected * 7
+        let over = excess >= 130 || rtt >= 650 || (slow && (excess >= 60 || rtt >= 320))
+        hot = over ? min(3, hot + 1) : 0
+        clean = !slow && received > 0 && excess < 55 && rtt < 400 ? min(60, clean + 1) : 0
+        if hot >= 2 && level > 0 {
+            level -= 1; cooldown = 3
+        } else if clean >= recoverAfter && level < 2 {
+            level += 1; cooldown = 5
+            recoverAfter = min(60, recoverAfter * 2)
+        } else { return nil }
+        hot = 0; clean = 0
+        return Self.rates[level]
+    }
+}
 extension RemoteClient {
     /// 0.8.51：iOS 上 H.264 High 4:4:4 真彩是否可用（失败一次后持久关闭，避免每次连接黑屏重试）。
     static var h264444Allowed: Bool {
@@ -96,6 +134,7 @@ final class RemoteClient {
     struct Snapshot {
         var info: HostInfo?
         var rttMs = 0
+        var pongCount = 0
         var hostFps = 0
         var hostKbps: UInt32 = 0
         var hostViewers = 0
@@ -116,6 +155,7 @@ final class RemoteClient {
     private let statsLock = NSLock()
     private var _info: HostInfo?
     private var _rttMs = 0
+    private var _pongCount = 0
     private var _hostFps = 0
     private var _hostKbps: UInt32 = 0
     private var _hostViewers = 0
@@ -168,6 +208,7 @@ final class RemoteClient {
         return Snapshot(
             info: _info,
             rttMs: _rttMs,
+            pongCount: _pongCount,
             hostFps: _hostFps,
             hostKbps: _hostKbps,
             hostViewers: _hostViewers,
@@ -287,6 +328,7 @@ final class RemoteClient {
                 let diff = Int32(bitPattern: now &- ts)
                 statsLock.lock()
                 _rttMs = max(0, Int(diff))
+                _pongCount &+= 1
                 statsLock.unlock()
             case MsgType.hostStats.rawValue:
                 if let st = try? Msg.parseHostStats(f.body) {

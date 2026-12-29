@@ -132,11 +132,13 @@ struct DevicesPage: View {
         }.prefix(5))
     }
 
-    private var showCloud: Bool { !cloudOnly.isEmpty || (account.snapshot.isBound && account.cloudHosts.isEmpty) }
+    private var showCloud: Bool { account.snapshot.isBound }
+    @State private var showAccount = false
 
     private var subtitle: String {
         if model.scanning { return "正在扫描局域网…" }
         if model.connecting { return "正在查找设备…" }
+        if account.snapshot.isBound { return account.statusText }
         if let at = model.lastScanAt { return "局域网 · 上次扫描 " + scanTimeFormatter.string(from: at) }
         return "同一 Wi-Fi 下的电脑会自动出现"
     }
@@ -147,21 +149,21 @@ struct DevicesPage: View {
                 V2Header(title: "我的设备", subtitle: subtitle) {
                     HeaderIconButton(systemName: "arrow.clockwise") {
                         if !model.scanning { model.scan() }
-                        account.refreshCloudHosts()
+                        account.refreshCloudHosts(manual: true)
                     }
                     HeaderIconButton(systemName: "plus", primary: true) {
                         model.openManualConnect()
                     }
                 }
 
-                if showCloud { cloudSection }
+                if showCloud && (!cloudOnly.isEmpty || account.cloudHosts.isEmpty) { cloudSection }
 
                 if lanDevices.isEmpty && !showCloud && offline.isEmpty {
                     EmptyDevicesView(model: model)
                 } else {
                     lanSection
                     if !offline.isEmpty { offlineSection }
-                    Text("同一 Wi-Fi 下的电脑会自动出现 · 每 7 秒刷新 · 长按可重命名")
+                    Text("同一 Wi-Fi 下的电脑会自动出现 · 长按可重命名或选择云端")
                         .font(.system(size: 11))
                         .foregroundColor(Theme.faint)
                         .multilineTextAlignment(.center)
@@ -171,22 +173,26 @@ struct DevicesPage: View {
             }
             .padding(.horizontal, 16)
         }
+        .sheet(isPresented: $showAccount) { AccountSheet() }
         .refreshable {
             model.scan()
-            account.refreshCloudHosts()
+            account.refreshCloudHosts(manual: true)
         }
     }
 
     @ViewBuilder private var cloudSection: some View {
-        SectionLabel(text: "云同步", count: cloudOnly.count)
+        SectionLabel(text: account.cloudAvailable == true ? "云设备" : account.statusText, count: cloudOnly.count)
         GroupCard {
             if cloudOnly.isEmpty {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(account.cloudAvailable == false ? "暂时连不上云端" :
-                         account.cloudAvailable == true ? "账号下还没有电脑" : "正在同步账号下的电脑…")
+                    Text(account.loginExpired ? "需要重新登录" : account.cloudAvailable == false ? account.statusText :
+                        account.cloudAvailable == true ? "账号下还没有电脑" : "正在同步账号下的电脑…")
                         .font(.system(size: 13.5, weight: .semibold))
                         .foregroundColor(Theme.ink)
-                    Text(account.cloudAvailable == false ? "同一局域网仍可直连。点右上角刷新重试。" : "在 Windows 端登录同一个无限猫账号后，电脑会自动出现在这里。")
+                    if account.loginExpired {
+                        Button("重新登录") { showAccount = true }.foregroundColor(Theme.accent)
+                    }
+                    Text(account.cloudAvailable == false ? "同一局域网仍可直连。" : "在 Windows 端登录同一个无限猫账号后，电脑会自动出现在这里。")
                         .font(.system(size: 11.5))
                         .foregroundColor(Theme.muted)
                         .lineSpacing(3)
@@ -202,13 +208,13 @@ struct DevicesPage: View {
                         image: account.cloudPreview(for: h),
                         state: h.online ? .online : .offline,
                         meta: account.cloudAvailable == false ? "云端暂不可用 · 点按重试" :
-                            h.online ? (h.appVersion.isEmpty ? "云端在线" : "v" + h.appVersion + " · 云端") : "电脑端离线",
+                            account.cloudStatus(h) + (h.appVersion.isEmpty ? "" : " · v" + h.appVersion),
                         seedId: h.hostId,
                         showTag: account.cloudAvailable != false,
                         cloud: true
                     ) {
                         if account.cloudAvailable == false {
-                            account.refreshCloudHosts()
+                            account.refreshCloudHosts(manual: true)
                             model.showToast("正在重新同步设备…")
                         } else { model.connectCloud(h) }
                     }
@@ -258,7 +264,7 @@ struct DevicesPage: View {
             name: shown,
             image: model.previews[dev.announce.deviceId],
             state: dev.announce.busy ? .busy : .online,
-            meta: cloudHost != nil ? (cloudHost!.appVersion.isEmpty ? "局域网 · 已云同步" : "局域网 · v" + cloudHost!.appVersion) : dev.address,
+            meta: cloudHost.map { "局域网直连 · " + account.cloudStatus($0) } ?? dev.address,
             seedId: dev.announce.deviceId,
             metaMono: cloudHost == nil,
             cloud: cloudHost != nil
@@ -266,6 +272,11 @@ struct DevicesPage: View {
             model.openDevice(dev)
         }
         .contextMenu {
+            if let h = cloudHost, h.online && account.cloudAvailable == true {
+                Button { model.connectCloud(h, cloudOnly: true) } label: {
+                    Label("通过云端连接", systemImage: "icloud")
+                }
+            }
             Button {
                 model.renameDevice(keys: [dev.announce.deviceId], fallback: raw)
             } label: {

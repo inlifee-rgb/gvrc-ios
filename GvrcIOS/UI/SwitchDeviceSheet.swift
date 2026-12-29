@@ -4,7 +4,7 @@ import UIKit
 // 0.8.23：「切电脑设备」面板 —— 会话里不用退回首页、不用重新输验证码，点另一台电脑直接切过去。
 // 主入口：会话顶部设备名 ▾；副入口：操作面板顶部「切换电脑」行。
 
-/// 切换面板中的一台候选电脑（由收藏 / 局域网在线 / 最近连接统一而来）。
+/// 切换面板中的一台候选电脑（由收藏 / 云设备 / 局域网 / 最近连接统一而来）。
 struct SwitchCandidate: Identifiable {
     let id: String
     let name: String
@@ -21,6 +21,8 @@ struct SwitchCandidate: Identifiable {
     /// 收藏里填写的验证码（优先于本机记住的验证码）。
     let favPassword: String
     let isCurrent: Bool
+    var viaCloud = false
+    var accountId: String? = nil
 }
 
 enum SwitchCandidateBuilder {
@@ -35,9 +37,11 @@ enum SwitchCandidateBuilder {
         return nil
     }
 
-    static func build(model: AppModel, cfg: RemoteConfig, currentDeviceId: String)
-        -> (favorites: [SwitchCandidate], online: [SwitchCandidate], recents: [SwitchCandidate]) {
-        let devices = model.devices
+    static func build(model: AppModel, cfg: RemoteConfig, currentDeviceId: String,
+                      cloudHosts: [CloudHost] = [], accountId: String = "")
+        -> (favorites: [SwitchCandidate], cloud: [SwitchCandidate], online: [SwitchCandidate], recents: [SwitchCandidate]) {
+        let cloudIds = Set(cloudHosts.map { $0.hostId })
+        let devices = model.devices.filter { !cloudIds.contains($0.announce.deviceId) || Discovery.isSameSubnetAsLocal($0.address) }
         let curRaw = currentDeviceId.trimmingCharacters(in: .whitespacesAndNewlines)
         let curId = DeviceIds.normalize(curRaw)
 
@@ -48,7 +52,8 @@ enum SwitchCandidateBuilder {
                 return devices.first(where: { $0.announce.deviceId == id })
             }
             if let ep = parseEndpoint(k) {
-                return devices.first(where: { $0.address == ep.ip && (ep.port == nil || $0.announce.controlPort == ep.port!) })
+                let port = ep.port ?? Limits.defaultControlPort
+                return devices.first(where: { $0.address == ep.ip && $0.announce.controlPort == port })
             }
             return nil
         }
@@ -64,7 +69,7 @@ enum SwitchCandidateBuilder {
         func fromOnline(_ d: DiscoveredDevice, nameOverride: String?, keyOverride: String?, favPwd: String) -> SwitchCandidate {
             let id = d.announce.deviceId
             let rawName = (nameOverride?.isEmpty == false ? nameOverride! : d.announce.name)
-            let key = keyOverride ?? id
+            let key = DeviceIds.isValid(id) ? id : keyOverride ?? id
             let cur = (DeviceIds.normalize(id) == curId) || matchesCurrent(host: d.address, port: d.announce.controlPort, key: key)
             // 0.8.24：优先用用户重命名的显示名
             let baseName = rawName.isEmpty ? id : rawName
@@ -85,6 +90,16 @@ enum SwitchCandidateBuilder {
             )
         }
 
+        func fromCloud(_ h: CloudHost, name: String = "", password: String = "") -> SwitchCandidate {
+            let id = h.hostId
+            return SwitchCandidate(id: "cloud:" + id,
+                name: Prefs.alias(keys: [id]) ?? (name.isEmpty ? h.name : name),
+                detail: "云端中继", online: h.online, busy: false,
+                host: nil, port: Limits.defaultControlPort, mediaPort: Limits.defaultMediaPort,
+                deviceKey: id, previewKey: id, favPassword: password,
+                isCurrent: DeviceIds.isValid(curRaw) && id == curId, viaCloud: true, accountId: accountId)
+        }
+
         var seenDevIds = Set<String>()
         var seenEndpoints = Set<String>()
         var favoritesOut: [SwitchCandidate] = []
@@ -94,9 +109,13 @@ enum SwitchCandidateBuilder {
             if raw.isEmpty { continue }
             let saved = fav.password.isEmpty ? (Prefs.savedCode(keys: [raw]) ?? "") : fav.password
             if let d = findOnline(key: raw) {
+                guard !seenDevIds.contains(d.announce.deviceId) else { continue }
                 favoritesOut.append(fromOnline(d, nameOverride: fav.name, keyOverride: raw, favPwd: saved))
                 seenDevIds.insert(d.announce.deviceId)
                 seenEndpoints.insert("\(d.address):\(d.announce.controlPort)")
+            } else if DeviceIds.isValid(raw), let h = CloudHost.match(raw, in: cloudHosts) {
+                guard seenDevIds.insert(h.hostId).inserted else { continue }
+                favoritesOut.append(fromCloud(h, name: fav.name, password: saved))
             } else {
                 var host: String? = nil
                 var port: UInt16 = Limits.defaultControlPort
@@ -131,6 +150,11 @@ enum SwitchCandidateBuilder {
             seenEndpoints.insert(epKey)
         }
 
+        var cloudOut = [SwitchCandidate]()
+        for host in cloudHosts where DeviceIds.isValid(host.hostId) {
+            guard seenDevIds.insert(host.hostId).inserted else { continue }
+            cloudOut.append(fromCloud(host))
+        }
         var recentsOut: [SwitchCandidate] = []
         for r in model.recent {
             let raw = r.deviceId.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -165,20 +189,21 @@ enum SwitchCandidateBuilder {
                 ))
             }
         }
-        return (favoritesOut, onlineOut, recentsOut)
+        return (favoritesOut, cloudOut, onlineOut, recentsOut)
     }
 }
 
-/// 底部浮层：切换电脑（标题 + 收藏 / 局域网在线 / 最近连接；当前设备打勾；离线置灰；
+/// 底部浮层：切换电脑（标题 + 收藏 / 云设备 / 局域网 / 最近连接；当前设备打勾；离线置灰；
 /// 没存验证码的就地面板内输入；有文件在传时先确认）。
 struct SwitchDeviceSheet: View {
     @ObservedObject var model: AppModel
+    @ObservedObject private var account = AccountCenter.shared
     @ObservedObject var transfer: FileTransferManager
     let cfg: RemoteConfig
     let currentDeviceId: String
     let currentName: String
     /// 选定目标后回调（host、控制端口、媒体端口、显示名、设备 key、验证码）。
-    let onPick: (_ host: String, _ port: UInt16, _ mediaPort: UInt16, _ name: String, _ deviceKey: String, _ code: String) -> Void
+    let onPick: (SwitchCandidate, String) -> Void
     let onClose: () -> Void
 
     @State private var codeTarget: SwitchCandidate?
@@ -216,6 +241,7 @@ struct SwitchDeviceSheet: View {
         .onAppear {
             // 打开面板时补一次静默扫描（会话期间首页自动扫描会停）
             model.scan(silent: true)
+            account.refreshCloudHosts(manual: true)
         }
         .alert("正在传输文件", isPresented: Binding(
             get: { confirmTarget != nil },
@@ -240,6 +266,19 @@ struct SwitchDeviceSheet: View {
                 .font(.system(size: 17, weight: .bold))
                 .foregroundColor(Glass.ink)
             Spacer()
+            if codeTarget == nil {
+                Button {
+                    model.scan(silent: true)
+                    account.refreshCloudHosts(manual: true)
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundColor(Glass.ink)
+                        .frame(width: 42, height: 36)
+                }
+                .accessibilityLabel("刷新云端和局域网设备")
+                .disabled(account.hostingBusy)
+            }
             Button(action: onClose) {
                 Image(systemName: "xmark")
                     .font(.system(size: 13, weight: .semibold))
@@ -255,7 +294,7 @@ struct SwitchDeviceSheet: View {
     }
 
     private var footer: some View {
-        Text("切换后当前电脑会断开连接，约 1 秒完成")
+        Text(account.snapshot.isBound ? account.statusText : "登录同一账号后，可跨网络切换电脑")
             .font(.system(size: 11))
             .foregroundColor(Glass.muted)
             .frame(maxWidth: .infinity)
@@ -263,14 +302,16 @@ struct SwitchDeviceSheet: View {
     }
 
     private var listContent: some View {
-        let lists = SwitchCandidateBuilder.build(model: model, cfg: cfg, currentDeviceId: currentDeviceId)
+        let lists = SwitchCandidateBuilder.build(model: model, cfg: cfg, currentDeviceId: currentDeviceId,
+            cloudHosts: account.cloudHosts, accountId: account.snapshot.accountId)
         return ScrollView {
             VStack(alignment: .leading, spacing: 8) {
                 section("收藏", lists.favorites)
-                section("局域网在线（\(lists.online.count)）", lists.online)
+                section("云设备", lists.cloud)
+                section("局域网直连", lists.online)
                 section("最近连接", lists.recents)
-                if lists.favorites.isEmpty && lists.online.isEmpty && lists.recents.isEmpty {
-                    Text("没有找到其他电脑，请确认被控端已启动并在同一网络")
+                if lists.favorites.isEmpty && lists.cloud.isEmpty && lists.online.isEmpty && lists.recents.isEmpty {
+                    Text(account.snapshot.isBound ? "暂无可切换的电脑，请确认电脑端已登录同一账号" : "未找到电脑，请先登录账号或连接同一局域网")
                         .font(.system(size: 13))
                         .foregroundColor(Glass.muted)
                         .frame(maxWidth: .infinity)
@@ -297,12 +338,17 @@ struct SwitchDeviceSheet: View {
     }
 
     private func row(_ c: SwitchCandidate) -> some View {
-        Button {
+        let remote = CloudHost.match(c.deviceKey, in: account.cloudHosts)
+        let thumb = c.viaCloud ? remote.flatMap { account.cloudPreview(for: $0) } : model.previews[c.previewKey]
+        let route = c.viaCloud ? (remote.map { account.cloudStatus($0) } ?? "云端未知") :
+            !c.online ? "离线" : (c.busy ? "局域网使用中" : "局域网直连") +
+                (remote.map { " · " + account.cloudStatus($0) } ?? "")
+        return Button {
             tap(c)
         } label: {
             HStack(spacing: 12) {
                 ZStack {
-                    if let img = model.previews[c.previewKey] {
+                    if let img = thumb {
                         Image(uiImage: img)
                             .resizable()
                             .scaledToFill()
@@ -325,15 +371,10 @@ struct SwitchDeviceSheet: View {
                         Circle()
                             .fill(c.online ? (c.busy ? opsOrange : Glass.green) : Glass.chevron)
                             .frame(width: 6, height: 6)
-                        Text(c.online ? (c.busy ? "使用中" : "在线") : "离线")
+                        Text(route)
                             .font(.system(size: 11))
-                            .foregroundColor(c.online ? Glass.muted : Glass.muted.opacity(0.8))
-                        if c.online, let host = c.host, !c.isCurrent {
-                            Text("· \(host)")
-                                .font(.system(size: 11))
-                                .foregroundColor(Glass.muted)
-                                .lineLimit(1)
-                        }
+                            .foregroundColor(Glass.muted)
+                            .lineLimit(1).minimumScaleFactor(0.8)
                     }
                 }
                 Spacer(minLength: 4)
@@ -361,6 +402,16 @@ struct SwitchDeviceSheet: View {
         }
         .buttonStyle(PlainButtonStyle())
         .disabled(!c.online || c.isCurrent)
+        .contextMenu {
+            if !c.viaCloud && !c.isCurrent, let remote = remote, remote.online {
+                Button {
+                    var cloud = c
+                    cloud.viaCloud = true
+                    cloud.accountId = account.snapshot.accountId
+                    tap(cloud)
+                } label: { Label("通过云端连接", systemImage: "icloud") }
+            }
+        }
     }
 
     private func codeEntry(_ t: SwitchCandidate) -> some View {
@@ -432,7 +483,7 @@ struct SwitchDeviceSheet: View {
 
     private func tap(_ c: SwitchCandidate) {
         guard c.online, !c.isCurrent else { return }
-        let saved = Prefs.savedCode(keys: [c.deviceKey, c.host ?? ""]) ?? ""
+        let saved = Prefs.savedCode(keys: c.viaCloud ? [c.deviceKey] : [c.deviceKey, c.host ?? ""]) ?? ""
         let code = c.favPassword.isEmpty ? saved : c.favPassword
         if code.isEmpty {
             codeError = ""
@@ -453,9 +504,9 @@ struct SwitchDeviceSheet: View {
     }
 
     private func commit(_ c: SwitchCandidate, _ code: String) {
-        guard let host = c.host, !host.isEmpty else { return }
+        guard c.viaCloud || c.host?.isEmpty == false else { return }
         hideKeyboard()
-        onPick(host, c.port, c.mediaPort, c.name, c.deviceKey, code)
+        onPick(c, code)
     }
 
     private func hideKeyboard() {

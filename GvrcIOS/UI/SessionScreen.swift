@@ -8,6 +8,7 @@ private struct SessionSwitchTarget {
     let cfg: RemoteConfig
     let name: String
     let deviceId: String
+    let relay: CloudRelayTunnel?
 }
 
 private struct SignalBadgeView: View {
@@ -67,6 +68,8 @@ struct SessionScreen: View {
     @State private var curDeviceId: String
     @State private var showSwitch = false
     @State private var backTarget: SessionSwitchTarget?
+    @State private var activeRelay: CloudRelayTunnel?
+    @State private var openingRelay: CloudRelayTunnel?
     @State private var pendingSwitchToast: String?
     @State private var openedInitialPanel = false
     /// 0.8.24：退出防重入
@@ -91,6 +94,7 @@ struct SessionScreen: View {
         _audio = StateObject(wrappedValue: AudioChannel(engine: e))
         _curName = State(initialValue: req.displayName)
         _curDeviceId = State(initialValue: req.deviceId)
+        _activeRelay = State(initialValue: req.relay)
     }
 
     private var clipboardOn: Bool {
@@ -433,27 +437,7 @@ struct SessionScreen: View {
                 }
             }
 
-            // 0.8.23：切换电脑面板（底部浮层；点上半屏空白处关闭）
-            if showSwitch && engine.state != .connecting {
-                ZStack(alignment: .bottom) {
-                    Color.black.opacity(0.3)
-                        .ignoresSafeArea()
-                        .contentShape(Rectangle())
-                        .onTapGesture { showSwitch = false }
-                    SwitchDeviceSheet(
-                        model: model,
-                        transfer: transfer,
-                        cfg: engine.cfg,
-                        currentDeviceId: curDeviceId,
-                        currentName: curName,
-                        onPick: { host, port, mediaPort, name, deviceKey, code in
-                            showSwitch = false
-                            performSwitch(host: host, port: port, mediaPort: mediaPort, name: name, deviceKey: deviceKey, code: code)
-                        },
-                        onClose: { showSwitch = false }
-                    )
-                }
-            }
+            if showSwitch && engine.state == .connected { switchPanel }
 
             // 提示条（画质切换 / 剪贴板同步 / 文件进度）—— 最上层
             if let n = ops.notice {
@@ -536,12 +520,20 @@ struct SessionScreen: View {
             ops.clearPasswordSession()
             ops.clearSessionActions()
             engine.stop()
-            req.relay?.stop()
+            cancelOpeningRelay()
+            activeRelay?.stop()
+            backTarget?.relay?.stop()
             audio.stopAll()
+        }
+        .onReceive(engine.$stats) { _ in
+            if engine.cfg.relayAuto && (ops.fps != engine.cfg.fps || ops.kbps != engine.cfg.kbps) {
+                ops.useVideo(engine.cfg)
+            }
         }
         .onChange(of: engine.state) { newState in
             if newState != .connected {
                 showKbPanel = false
+                if showSwitch { cancelOpeningRelay() }
                 shortcutEditing = false
                 hideKeyboard()
                 ops.clearPasswordSession()
@@ -557,7 +549,7 @@ struct SessionScreen: View {
                     model.pushRecent(name: curName, id: curDeviceId, host: host)
                     if let host = host { Prefs.addKnownHost(host) }
                 }
-                if !ops.isCloudRelay { req.relay?.stop() }
+                if let previous = backTarget?.relay, previous !== activeRelay { previous.stop() }
                 everConnected = true
                 retryCode = ""
                 // 0.8.3：连接成功后记住验证码，下次直接进入会话（0.8.23：按当前设备 key 保存，切电脑后跟着换）
@@ -590,6 +582,7 @@ struct SessionScreen: View {
             if phase == .background {
                 // 程序切到后台：系统会挂起网络，连接随之断开
                 wasBackground = true
+                if openingRelay != nil { cancelOpeningRelay() }
                 if ops.micOn || audio.micOn { ops.onMic(false) }
                 engine.suspendRecovery()
                 // 0.8.30：后台释放音频会话，不能占着音频通道把其他 App 的音乐挤到听筒
@@ -777,6 +770,7 @@ struct SessionScreen: View {
         } else {
             level = 1
         }
+        if ops.isCloudRelay && s.rxFps * 10 < ops.fps * 7 { level = min(level, 2) }
         if s.rxFps == 0 {
             level = 1
         } else if s.rxFps < 6 {
@@ -796,6 +790,7 @@ struct SessionScreen: View {
         switch engine.state {
         case .connecting:
             if let name = engine.switchingTo { return "正在切换到 \(name)…" }
+            if ops.isCloudRelay { return "正在连接云端电脑…" }
             return engine.reloading ? "正在重新加载会话…" : "正在连接 \(engine.cfg.host):\(engine.cfg.port) …"
         case .failed:
             return everConnected ? "已断开" : "连接失败"
@@ -804,7 +799,7 @@ struct SessionScreen: View {
             let mbps = String(format: "%.1f", s.rxKbps / 1000.0)
             var parts: [String] = []
             if ops.isCloudRelay {
-                parts.append("云端中继")
+                parts.append(engine.cfg.relayAuto ? "云端自动" : "云端中继")
             } else if s.mediaOk {
                 parts.append("UDP")
             }
@@ -934,10 +929,84 @@ struct SessionScreen: View {
         ops.toast("已同步电脑剪贴板")
     }
 
-    // MARK: - 0.8.23 切电脑
+    // MARK: - 在会话中切换电脑
 
-    /// 会话内直接切换到另一台电脑：保留解码器/音频/画质等设置，只换连接目标。
-    private func performSwitch(host: String, port: UInt16, mediaPort: UInt16, name: String, deviceKey: String, code: String) {
+    private var switchPanel: some View {
+        ZStack(alignment: .bottom) {
+            Color.black.opacity(0.3)
+                .ignoresSafeArea()
+                .contentShape(Rectangle())
+                .onTapGesture { cancelOpeningRelay() }
+            if openingRelay != nil {
+                HStack(spacing: 12) {
+                    ProgressView().tint(.white)
+                    Text("正在连接云端电脑…").foregroundColor(Glass.ink)
+                    Spacer()
+                    Button("取消") { cancelOpeningRelay() }
+                        .foregroundColor(Glass.accent).padding(.vertical, 10)
+                }
+                .padding(.horizontal, 18).padding(.vertical, 12)
+                .background(Glass.bg).cornerRadius(18).padding(12)
+            } else {
+                SwitchDeviceSheet(model: model, transfer: transfer, cfg: engine.cfg,
+                    currentDeviceId: curDeviceId, currentName: curName,
+                    onPick: selectComputer, onClose: cancelOpeningRelay)
+            }
+        }
+    }
+
+    private func cancelOpeningRelay() {
+        let opening = openingRelay
+        openingRelay = nil
+        opening?.stop()
+        showSwitch = false
+    }
+
+    private func selectComputer(_ target: SwitchCandidate, _ code: String) {
+        guard !exiting, engine.state == .connected, openingRelay == nil, !target.isCurrent else { return }
+        let account = AccountCenter.shared
+        if !target.viaCloud, let host = target.host, !host.isEmpty,
+           model.devices.contains(where: { $0.address == host && $0.announce.controlPort == target.port &&
+               $0.announce.deviceId == target.previewKey }) {
+            performSwitch(host: host, port: target.port, mediaPort: target.mediaPort, name: target.name,
+                          deviceKey: target.deviceKey, code: code, relay: nil)
+            return
+        }
+        guard target.accountId == account.snapshot.accountId, account.cloudAvailable == true,
+              let peer = CloudHost.match(target.deviceKey, in: account.cloudHosts), peer.online,
+              !account.cloudToken.isEmpty else {
+            cancelOpeningRelay()
+            ops.toast("设备状态已改变，请刷新后重试")
+            return
+        }
+        let token = account.cloudToken
+        let relay = CloudRelayTunnel(hostId: peer.hostId, token: token)
+        openingRelay = relay
+        relay.start { [weak relay] result in
+            guard let relay = relay, openingRelay === relay, !exiting else { relay?.stop(); return }
+            openingRelay = nil
+            guard showSwitch, engine.state == .connected, account.cloudToken == token,
+                  CloudHost.match(peer.hostId, in: account.cloudHosts)?.online == true else {
+                relay.stop()
+                showSwitch = false
+                ops.toast("目标电脑状态已变化，已保留当前连接")
+                return
+            }
+            switch result {
+            case .success(let endpoint):
+                performSwitch(host: "127.0.0.1", port: endpoint.controlPort, mediaPort: endpoint.mediaPort,
+                              name: target.name, deviceKey: peer.hostId, code: code, relay: relay)
+            case .failure:
+                relay.stop()
+                showSwitch = false
+                ops.toast("云端连接失败，已保留当前连接")
+            }
+        }
+    }
+
+    private func performSwitch(host: String, port: UInt16, mediaPort: UInt16, name: String,
+                               deviceKey: String, code: String, relay: CloudRelayTunnel?) {
+        showSwitch = false
         let clientName = "GVRC-iOS-" + UIDevice.current.model.replacingOccurrences(of: " ", with: "") + "-v" + (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?")
         let preset = QualityPresets.byKey(model.quality)
         let newCfg = RemoteConfig(
@@ -946,15 +1015,17 @@ struct SessionScreen: View {
             mediaPort: mediaPort,
             password: code,
             clientName: clientName,
-            fps: ops.isCloudRelay ? preset.fps : ops.fps,
-            kbps: ops.isCloudRelay ? preset.kbps : ops.kbps,
-            expectedDeviceId: deviceKey
+            fps: relay != nil ? RelayVideoBudget.initial.fps : (ops.isCloudRelay ? preset.fps : ops.fps),
+            kbps: relay != nil ? RelayVideoBudget.initial.kbps : (ops.isCloudRelay ? preset.kbps : ops.kbps),
+            expectedDeviceId: deviceKey,
+            relayAuto: relay != nil
         )
         // 记下当前连接，切换失败时可一键切回
-        backTarget = SessionSwitchTarget(cfg: engine.cfg, name: curName, deviceId: curDeviceId)
+        backTarget = SessionSwitchTarget(cfg: engine.cfg, name: curName, deviceId: curDeviceId, relay: activeRelay)
+        activeRelay = relay
         if ops.micOn { ops.onMic(false) }
         ops.clearPasswordSession()
-        ops.isCloudRelay = false
+        ops.isCloudRelay = relay != nil
         ops.privacy = false
         ops.muteHost = false
         zoomCtl.reset()
@@ -977,7 +1048,9 @@ struct SessionScreen: View {
         zoomCtl.reset()
         ops.displays = []
         ops.displayIndex = 0
-        ops.isCloudRelay = req.relay != nil && b.cfg.host == req.cfg.host && b.cfg.port == req.cfg.port
+        if let failed = activeRelay, failed !== b.relay { failed.stop() }
+        activeRelay = b.relay
+        ops.isCloudRelay = b.relay != nil
         curName = b.name
         curDeviceId = b.deviceId
         pendingSwitchToast = b.name
@@ -988,6 +1061,7 @@ struct SessionScreen: View {
     private func exitSession() {
         if exiting { return }
         exiting = true
+        cancelOpeningRelay()
         transfer.close()
         hideKeyboard()
         // 0.8.24：让当前这次点按事件先结束再收起 fullScreenCover，避免在按钮响应中同步拆控制器卡住
