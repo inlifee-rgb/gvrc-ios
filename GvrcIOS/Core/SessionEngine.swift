@@ -195,7 +195,9 @@ final class SessionEngine: ObservableObject {
         guard isCurrent(generation) else { return }
         invalidateConnection()
         onSessionReset?()
-        if reason.contains("鉴权失败") || reason.contains("所选设备不一致") { canRecover = false }
+        if reason.hasPrefix("鉴权失败") || reason == RemoteClient.pairingReplyLost || reason.contains("所选设备不一致") {
+            canRecover = false
+        }
         failReason = reason
         switchingTo = nil
         guard canRecover && retries < 3 && !backgrounded else {

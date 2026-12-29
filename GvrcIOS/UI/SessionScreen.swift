@@ -520,9 +520,12 @@ struct SessionScreen: View {
                 shortcutEditing = false
                 shortcutAdd = false
                 // 验证码已失效（被控端改了长期验证码）：清掉旧记录，提示重新输入
-                if (engine.failReason ?? "").contains("鉴权失败") {
+                let rejected = engine.failReason?.hasPrefix("鉴权失败") == true
+                if rejected || engine.failReason == RemoteClient.pairingReplyLost {
                     retryCode = ""
                     retryInputError = false
+                }
+                if rejected {
                     Prefs.discardRejectedCode(id: curDeviceId, rejected: engine.cfg.password)
                     model.refreshFavoriteCode(curDeviceId)
                 }
@@ -700,15 +703,19 @@ struct SessionScreen: View {
         .buttonStyle(PlainButtonStyle())
     }
 
+    private var canRetryCode: Bool {
+        (engine.failReason == RemoteClient.pairingReplyLost && retryCode.isEmpty) || CodeEntry.valid(retryCode)
+    }
+
     private func retryWithCode() {
         guard engine.state == .failed else { return }
-        guard CodeEntry.valid(retryCode) else {
+        guard canRetryCode else {
             retryInputError = true
             return
         }
         retryInputError = false
         hideKeyboard()
-        engine.reconnect(password: retryCode)
+        engine.reconnect(password: retryCode.isEmpty ? nil : retryCode)
     }
 
     private var retryCodeRow: some View {
@@ -731,8 +738,8 @@ struct SessionScreen: View {
             Button("重试") { retryWithCode() }
                 .buttonStyle(PrimaryButtonStyle(height: 46, fillWidth: false))
                 .fixedSize()
-                .disabled(!CodeEntry.valid(retryCode))
-                .opacity(CodeEntry.valid(retryCode) ? 1 : 0.62)
+                .disabled(!canRetryCode)
+                .opacity(canRetryCode ? 1 : 0.62)
         }
         .frame(maxWidth: 354)
     }
@@ -753,8 +760,10 @@ struct SessionScreen: View {
 
     private var connectionFailure: some View {
         GeometryReader { geometry in
-            let authFailed = (engine.failReason ?? "").contains("鉴权失败")
-            let short = authFailed && geometry.size.height < 184
+            let unconfirmed = engine.failReason == RemoteClient.pairingReplyLost
+            let requestCode = unconfirmed || engine.failReason?.hasPrefix("鉴权失败") == true
+            let hint = unconfirmed ? "验证时连接中断。留空重试原码，或输入新码" : "电脑验证码不正确或已过期，请重新输入"
+            let short = requestCode && geometry.size.height < 184
             let compact = geometry.size.height < 330
             let title = backTarget != nil ? "切换到 \(curName) 失败" : (everConnected ? "连接已断开" : "连接失败")
             ScrollView {
@@ -772,8 +781,8 @@ struct SessionScreen: View {
                             .lineLimit(2)
                             .padding(.bottom, 6)
                     }
-                    if authFailed {
-                        Text(retryInputError ? "请输入 6 位数字电脑验证码" : "电脑验证码不正确或已过期，请重新输入")
+                    if requestCode {
+                        Text(retryInputError ? "请输入 6 位数字电脑验证码" : hint)
                             .font(.system(size: 13))
                             .foregroundColor(Color(hex: 0xFFB5BB))
                             .padding(.bottom, short ? 4 : 12)

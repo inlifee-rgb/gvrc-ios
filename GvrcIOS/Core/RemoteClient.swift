@@ -124,6 +124,8 @@ private final class PendingControlWrites {
 /// 与 Gvrc.Host 的完整会话：TCP 控制通道 + UDP 媒体通道。
 /// 握手：Hello -> Challenge(16B nonce) -> Auth(HMAC-SHA256(password, nonce)) -> AuthResult(HostInfo)。
 final class RemoteClient {
+    // A lost reply does not invalidate a previously saved pairing.
+    static let pairingReplyLost = "验证时连接中断"
     struct Listener {
         var onConnected: (HostInfo) -> Void = { _ in }
         var onGap: () -> Void = {}
@@ -272,10 +274,13 @@ final class RemoteClient {
         }
         let key = SymmetricKey(data: Data(cfg.password.utf8))
         let mac = Array(HMAC<SHA256>.authenticationCode(for: Data(chal.body), using: key))
-        try conn.write(Data(Wire.frameBytes(type: MsgType.auth.rawValue, body: mac)))
-
+        do {
+            try conn.write(Data(Wire.frameBytes(type: MsgType.auth.rawValue, body: mac)))
+        } catch GvrcError.io(_) {
+            throw GvrcError.connect(Self.pairingReplyLost)
+        }
         guard let res = try Wire.readFrame(conn, deadline: deadline) else {
-            throw GvrcError.connect("主机未返回鉴权结果")
+            throw GvrcError.connect(Self.pairingReplyLost)
         }
         guard res.type == MsgType.authResult.rawValue else {
             throw GvrcError.connect("鉴权协议错误")
