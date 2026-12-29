@@ -26,14 +26,14 @@ struct InputDialogView: View {
         let active = focusedKey == f.key
         Group {
             if f.key == "password" {
-                SecureField(f.placeholder, text: binding(f))
+                SecureField(active ? "" : f.placeholder, text: binding(f))
             } else {
-                TextField(f.placeholder, text: binding(f))
+                TextField(active ? "" : f.placeholder, text: binding(f))
             }
         }
         .focused($focusedKey, equals: f.key)
         .accessibilityLabel(Text(f.label))
-        .keyboardType(f.numeric ? .numberPad : .default)
+        .keyboardType(f.numeric ? .numberPad : (f.key == "id" || f.key == "ip" ? .numbersAndPunctuation : .default))
         .textInputAutocapitalization(.never)
         .autocorrectionDisabled()
         .tint(Theme.accent)
@@ -57,6 +57,15 @@ struct InputDialogView: View {
     private func submit() {
         var merged = values
         for f in state.fields where merged[f.key] == nil { merged[f.key] = f.initial }
+        for field in state.fields where field.key == "password" || field.key == "code" {
+            let value = merged[field.key] ?? ""
+            if field.key == "password" && value.isEmpty { continue }
+            guard CodeEntry.valid(value) else {
+                error = "请输入 6 位数字验证码"
+                focusedKey = field.key
+                return
+            }
+        }
         if let err = state.onConfirm(merged) {
             error = err
             if let field = state.fields.first(where: { err.contains($0.label) ||

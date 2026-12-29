@@ -585,7 +585,7 @@ final class AppModel: ObservableObject {
         let isAdd = index < 0
         inputDialog = InputDialogState(
             title: isAdd ? "添加收藏设备" : "编辑收藏设备",
-            subtitle: isAdd ? "验证码可留空，连接时再输入。" : "修改设备 ID 会清除原电脑的验证码，连接时可再输入。",
+            subtitle: isAdd ? "验证码可留空，已连接的电脑会使用自己的保存码。" : "改设备会清空输入框。清空本机保存码后，下次连接需重新输入。",
             fields: [
                 DlgField(key: "name", label: "备注名称", placeholder: "例如 书房电脑", initial: initial?.name ?? ""),
                 DlgField(key: "id", label: "设备 ID / IP 地址", placeholder: "9 位设备 ID 或 IP（可加 :端口）", initial: initial?.deviceId ?? ""),
@@ -610,13 +610,15 @@ final class AppModel: ObservableObject {
             if self.favorites.enumerated().contains(where: { $0.offset != index && CodeEntry.key($0.element.deviceId) == CodeEntry.key(id) }) {
                 return "这台电脑已收藏，请编辑原记录"
             }
-            let fav = FavoriteDevice(name: name, deviceId: id, password: pwd)
-            if isAdd {
-                self.favorites.append(fav)
-            } else if index < self.favorites.count {
-                self.favorites[index] = fav
+            guard isAdd || self.favorites.indices.contains(index) else { return "收藏已变化，请重新打开" }
+            guard Prefs.updateFavoriteCode(initial: initial, id: id, code: pwd) else {
+                return "无法安全保存验证码，请检查设备是否已解锁"
             }
-            Prefs.saveFavorites(self.favorites)
+            let fav = FavoriteDevice(name: name, deviceId: id, password: Prefs.savedCode(keys: [id]) ?? "")
+            var updated = self.favorites
+            if isAdd { updated.append(fav) } else { updated[index] = fav }
+            guard Prefs.saveFavorites(updated) else { return "收藏保存失败，请稍后重试" }
+            self.favorites = updated
             self.showToast(isAdd ? "已收藏设备：\(name)" : "已保存修改")
             return nil
         }
@@ -634,8 +636,13 @@ final class AppModel: ObservableObject {
             return
         }
         let name = target.name.isEmpty ? target.deviceId : target.name
-        favorites.append(FavoriteDevice(name: name, deviceId: target.deviceId, password: ""))
-        Prefs.saveFavorites(favorites)
+        let entry = FavoriteDevice(name: name, deviceId: target.deviceId,
+                                   password: Prefs.savedCode(keys: [target.deviceId]) ?? "")
+        guard Prefs.saveFavorites(favorites + [entry]) else {
+            showToast("无法安全保存收藏，请解锁设备后重试")
+            return
+        }
+        favorites.append(entry)
         showToast("已收藏设备：\(name)")
     }
 
@@ -644,21 +651,32 @@ final class AppModel: ObservableObject {
         let fav = favorites[index]
         confirmDialog = ConfirmDialogState(
             title: "删除收藏设备",
-            message: "确定删除「\(fav.name)」吗？删除后需要重新输入设备 ID 才能连接。",
+            message: "确定删除「\(fav.name)」吗？最近连接和这台电脑的保存码将保留。",
             confirmText: "删除"
         ) { [weak self] in
             guard let self = self else { return }
-            if index < self.favorites.count {
-                self.favorites.remove(at: index)
-                Prefs.saveFavorites(self.favorites)
+            guard self.favorites.indices.contains(index), self.favorites[index].id == fav.id else { return }
+            var updated = self.favorites
+            updated.remove(at: index)
+            guard Prefs.saveFavorites(updated) else {
+                self.showToast("暂时无法更新收藏，请解锁设备后重试")
+                return
             }
+            self.favorites = updated
             self.showToast("已删除收藏")
         }
     }
 
+    func refreshFavoriteCode(_ id: String) {
+        let key = CodeEntry.key(id)
+        for index in favorites.indices where CodeEntry.key(favorites[index].deviceId) == key {
+            let current = Prefs.savedCode(keys: [id]) ?? ""
+            if favorites[index].password != current { favorites[index].password = current }
+        }
+    }
+
     func connectFavorite(_ fav: FavoriteDevice) {
-        let saved = Prefs.savedCode(keys: [fav.deviceId]) ?? ""
-        let pwd = fav.password.isEmpty ? saved : fav.password
+        let pwd = Prefs.savedCode(keys: [fav.deviceId]) ?? ""
         if !pwd.isEmpty {
             connectByTarget(fav.deviceId, code: pwd)
         } else {

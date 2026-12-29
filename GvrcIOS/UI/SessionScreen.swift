@@ -498,6 +498,7 @@ struct SessionScreen: View {
                 retryCode = ""
                 // 0.8.3：连接成功后记住验证码，下次直接进入会话（0.8.23：按当前设备 key 保存，切电脑后跟着换）
                 Prefs.saveCode(engine.cfg.password, keys: [curDeviceId])
+                model.refreshFavoriteCode(curDeviceId)
                 if let switched = pendingSwitchToast {
                     pendingSwitchToast = nil
                     backTarget = nil
@@ -518,7 +519,8 @@ struct SessionScreen: View {
                 shortcutAdd = false
                 // 验证码已失效（被控端改了长期验证码）：清掉旧记录，提示重新输入
                 if (engine.failReason ?? "").contains("鉴权失败") {
-                    Prefs.clearCode(keys: [curDeviceId])
+                    Prefs.discardRejectedCode(id: curDeviceId, rejected: engine.cfg.password)
+                    model.refreshFavoriteCode(curDeviceId)
                 }
             }
         }

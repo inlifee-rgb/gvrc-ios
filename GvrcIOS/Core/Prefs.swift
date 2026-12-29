@@ -126,15 +126,52 @@ enum Prefs {
         UserDefaults.standard.set(clean.joined(separator: ","), forKey: kScanSubnets)
     }
 
-    static func loadFavorites() -> [FavoriteDevice] {
+    private static func favoriteRecords() -> [FavoriteDevice] {
         guard let data = UserDefaults.standard.data(forKey: kFav) else { return [] }
         return (try? JSONDecoder().decode([FavoriteDevice].self, from: data)) ?? []
     }
 
-    static func saveFavorites(_ list: [FavoriteDevice]) {
-        if let data = try? JSONEncoder().encode(list) {
-            UserDefaults.standard.set(data, forKey: kFav)
+    // A favorite is metadata. Older versions duplicated codes here and could
+    // keep offering an obsolete code after a successful re-pairing.
+    private static func migrateFavorites(_ records: [FavoriteDevice]) -> Bool {
+        guard records.contains(where: { !$0.password.isEmpty }) else { return true }
+        for fav in records {
+            let legacy = CodeEntry.compact(fav.password)
+            guard CodeEntry.valid(legacy), let key = codeKeys([fav.deviceId]).first else { continue }
+            let current = savedCode(keys: [key])
+            if current == nil && LocalSecrets.contains("pair." + key) { return false }
+            guard saveCode(current ?? legacy, keys: [key]) else { return false }
         }
+        return writeFavorites(records)
+    }
+
+    static func loadFavorites() -> [FavoriteDevice] {
+        let records = favoriteRecords()
+        _ = migrateFavorites(records)
+        return records.map { fav in
+            FavoriteDevice(name: fav.name, deviceId: fav.deviceId, password: savedCode(keys: [fav.deviceId]) ?? "")
+        }
+    }
+
+    private static func writeFavorites(_ list: [FavoriteDevice]) -> Bool {
+        let records = list.map { FavoriteDevice(name: $0.name, deviceId: $0.deviceId) }
+        guard let data = try? JSONEncoder().encode(records) else { return false }
+        UserDefaults.standard.set(data, forKey: kFav)
+        return true
+    }
+
+    @discardableResult
+    static func saveFavorites(_ list: [FavoriteDevice]) -> Bool {
+        guard migrateFavorites(favoriteRecords()) else { return false }
+        return writeFavorites(list)
+    }
+
+    static func updateFavoriteCode(initial: FavoriteDevice?, id: String, code: String) -> Bool {
+        guard migrateFavorites(favoriteRecords()) else { return false }
+        if !code.isEmpty { return saveCode(code, keys: [id]) }
+        guard let previous = initial, !previous.password.isEmpty,
+              codeKeys([previous.deviceId]) == codeKeys([id]) else { return true }
+        return clearCode(keys: [id])
     }
 
     static func loadRecent() -> [RecentDevice] {
@@ -202,40 +239,53 @@ enum Prefs {
         var old = codeMap()
         for k in codeKeys(keys) {
             let slot = "pair." + k
-            if let c = LocalSecrets.get(slot) { return c }
-            if let c = old[k], !c.isEmpty {
-                if LocalSecrets.put(slot, c) {
-                    old.removeValue(forKey: k)
-                    old.removeValue(forKey: "127.0.0.1")
-                    UserDefaults.standard.set(old, forKey: kSavedCodes)
-                }
-                return c
+            if let c = LocalSecrets.get(slot), CodeEntry.valid(c) { return c }
+            if LocalSecrets.contains(slot) { continue }
+            guard let raw = old[k] else { continue }
+            let c = CodeEntry.compact(raw)
+            guard CodeEntry.valid(c) else { continue }
+            if LocalSecrets.put(slot, c) {
+                old.removeValue(forKey: k)
+                old.removeValue(forKey: "127.0.0.1")
+                UserDefaults.standard.set(old, forKey: kSavedCodes)
             }
+            return c
         }
         return nil
     }
 
-    static func saveCode(_ code: String, keys: [String]) {
+    @discardableResult
+    static func saveCode(_ code: String, keys: [String]) -> Bool {
         let c = code.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !c.isEmpty else { return }
+        guard CodeEntry.valid(c) else { return false }
+        return storePair(c, keys: keys)
+    }
+
+    private static func storePair(_ code: String, keys: [String]) -> Bool {
+        let targets = Set(codeKeys(keys))
+        guard !targets.isEmpty else { return false }
         var old = codeMap()
         old.removeValue(forKey: "127.0.0.1")
-        for k in codeKeys(keys) {
-            if LocalSecrets.get("pair." + k) == c || LocalSecrets.put("pair." + k, c) {
+        var success = true
+        for k in targets {
+            let slot = "pair." + k
+            if (!code.isEmpty && LocalSecrets.get(slot) == code) || LocalSecrets.put(slot, code) {
                 old.removeValue(forKey: k)
+            } else {
+                success = false
             }
         }
         UserDefaults.standard.set(old, forKey: kSavedCodes)
+        return success
     }
 
-    static func clearCode(keys: [String]) {
-        var old = codeMap()
-        old.removeValue(forKey: "127.0.0.1")
-        for k in codeKeys(keys) {
-            LocalSecrets.put("pair." + k, "")
-            old.removeValue(forKey: k)
-        }
-        UserDefaults.standard.set(old, forKey: kSavedCodes)
+    @discardableResult
+    static func clearCode(keys: [String]) -> Bool {
+        storePair("", keys: keys)
+    }
+
+    static func discardRejectedCode(id: String, rejected: String) {
+        if savedCode(keys: [id]) == rejected { clearCode(keys: [id]) }
     }
 
     // MARK: - 设备重命名（0.8.24）

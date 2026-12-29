@@ -107,7 +107,7 @@ enum SwitchCandidateBuilder {
         for fav in model.favorites {
             let raw = fav.deviceId.trimmingCharacters(in: .whitespacesAndNewlines)
             if raw.isEmpty { continue }
-            let saved = fav.password.isEmpty ? (Prefs.savedCode(keys: [raw]) ?? "") : fav.password
+            let saved = Prefs.savedCode(keys: [raw]) ?? ""
             if let d = findOnline(key: raw) {
                 guard !seenDevIds.contains(d.announce.deviceId) else { continue }
                 favoritesOut.append(fromOnline(d, nameOverride: fav.name, keyOverride: raw, favPwd: saved))

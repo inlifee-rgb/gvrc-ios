@@ -16,7 +16,7 @@ struct AssistPage: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                V2Header(title: "远程协助", subtitle: "输入对方的设备 ID 和验证码，或局域网 IP")
+                V2Header(title: "远程协助", subtitle: "输入设备 ID 或局域网 IP")
                 formCard
 
                 Button {
@@ -43,6 +43,8 @@ struct AssistPage: View {
                     .padding(.bottom, 16)
             }
             .padding(.horizontal, 16)
+            .frame(maxWidth: 680)
+            .frame(maxWidth: .infinity, alignment: .top)
         }
         .onAppear {
             // 从会话退回后清掉旧的错误提示
