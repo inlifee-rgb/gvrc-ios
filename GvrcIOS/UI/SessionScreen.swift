@@ -175,8 +175,8 @@ struct SessionScreen: View {
 
             if paused { pauseOverlay }
 
-            // Win+D only changes the remote desktop. Keep the local exit reachable.
-            if !shortcutEditing {
+            // The failure view owns its navigation, including the VoiceOver actions.
+            if !shortcutEditing && engine.state != .failed {
                 VStack(spacing: 0) {
                     HStack(alignment: .top, spacing: 8) {
                         Button {
@@ -521,6 +521,8 @@ struct SessionScreen: View {
                 shortcutAdd = false
                 // 验证码已失效（被控端改了长期验证码）：清掉旧记录，提示重新输入
                 if (engine.failReason ?? "").contains("鉴权失败") {
+                    retryCode = ""
+                    retryInputError = false
                     Prefs.discardRejectedCode(id: curDeviceId, rejected: engine.cfg.password)
                     model.refreshFavoriteCode(curDeviceId)
                 }
@@ -709,75 +711,101 @@ struct SessionScreen: View {
         engine.reconnect(password: retryCode)
     }
 
+    private var retryCodeRow: some View {
+        HStack(spacing: 10) {
+            V2Field(
+                placeholder: "电脑验证码",
+                text: Binding(get: { retryCode }, set: { next in
+                    retryCode = next
+                    retryInputError = CodeEntry.malformed(next)
+                }),
+                numeric: true,
+                filter: CodeEntry.compact,
+                sessionStyle: true,
+                invalid: retryInputError,
+                actionTitle: "重新连接",
+                onAction: { retryWithCode() }
+            )
+            .frame(minWidth: 0, maxWidth: .infinity)
+            .frame(height: 46)
+            Button("重试") { retryWithCode() }
+                .buttonStyle(PrimaryButtonStyle(height: 46, fillWidth: false))
+                .fixedSize()
+                .disabled(!CodeEntry.valid(retryCode))
+                .opacity(CodeEntry.valid(retryCode) ? 1 : 0.62)
+        }
+        .frame(maxWidth: 354)
+    }
+
+    private func recoveryAction(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 15, weight: .semibold))
+                .lineLimit(1)
+                .foregroundColor(.white)
+                .padding(.horizontal, 10)
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .background(Color(hex: 0x343945))
+                .cornerRadius(12)
+        }
+        .buttonStyle(PlainButtonStyle())
+    }
+
     private var connectionFailure: some View {
         GeometryReader { geometry in
+            let authFailed = (engine.failReason ?? "").contains("鉴权失败")
+            let short = authFailed && geometry.size.height < 184
+            let compact = geometry.size.height < 330
+            let title = backTarget != nil ? "切换到 \(curName) 失败" : (everConnected ? "连接已断开" : "连接失败")
             ScrollView {
-                let authFailed = (engine.failReason ?? "").contains("鉴权失败")
-                let failedTitle: String = {
-                    if backTarget != nil { return "切换到 \(curName) 失败" }
-                    return everConnected ? "连接已断开" : "连接失败"
-                }()
                 VStack(spacing: 0) {
-                    Image(systemName: "exclamationmark.triangle")
-                        .font(.system(size: 40))
-                        .foregroundColor(Color(hex: 0xFF6B6B))
-                    Text(failedTitle)
-                        .font(.system(size: 18, weight: .semibold))
-                        .foregroundColor(.white)
-                        .padding(.top, 10)
-                    Text(engine.failReason ?? "无法连接到主机")
-                        .font(.system(size: 13))
-                        .foregroundColor(Theme.toolbarSub)
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 36)
-                        .padding(.top, 6)
+                    if !compact {
+                        Image(systemName: "exclamationmark.triangle")
+                            .font(.system(size: 40))
+                            .foregroundColor(Color(hex: 0xFF6B6B))
+                            .padding(.bottom, 10)
+                    }
+                    if !short {
+                        Text(title)
+                            .font(.system(size: 18, weight: .semibold))
+                            .foregroundColor(.white)
+                            .lineLimit(2)
+                            .padding(.bottom, 6)
+                    }
                     if authFailed {
-                        V2Field(
-                            placeholder: "电脑验证码",
-                            text: Binding(get: { retryCode }, set: { next in
-                                retryCode = next
-                                retryInputError = CodeEntry.malformed(next)
-                            }),
-                            numeric: true,
-                            filter: CodeEntry.compact,
-                            sessionStyle: true,
-                            invalid: retryInputError,
-                            actionTitle: "重新连接",
-                            onAction: { retryWithCode() }
-                        )
-                        .frame(width: 252, height: 46)
-                        .padding(.top, 14)
-                        if retryInputError {
-                            Text("请输入 6 位数字电脑验证码").font(.system(size: 13)).foregroundColor(Glass.red)
-                        }
-                        Button("重新连接") { retryWithCode() }
-                        .buttonStyle(PrimaryButtonStyle(height: 42, fillWidth: false))
-                        .disabled(!CodeEntry.valid(retryCode))
-                        .opacity(CodeEntry.valid(retryCode) ? 1 : 0.5)
-                        .padding(.top, 14)
+                        Text(retryInputError ? "请输入 6 位数字电脑验证码" : "电脑验证码不正确或已过期，请重新输入")
+                            .font(.system(size: 13))
+                            .foregroundColor(Color(hex: 0xFFB5BB))
+                            .padding(.bottom, short ? 4 : 12)
+                        // Keep the same field and native cursor while the keyboard changes height.
+                        retryCodeRow
                     } else {
-                        Button("重试") {
-                            engine.reconnect()
+                        Text(engine.failReason ?? "无法连接到主机")
+                            .font(.system(size: 13))
+                            .foregroundColor(Theme.toolbarSub)
+                            .padding(.horizontal, 18)
+                        Button("重试") { engine.reconnect() }
+                            .buttonStyle(PrimaryButtonStyle(height: 44))
+                            .frame(maxWidth: 354)
+                            .padding(.top, 16)
+                    }
+                    HStack(spacing: 10) {
+                        if let b = backTarget {
+                            recoveryAction("切回 \(b.name)", action: switchBack)
                         }
-                        .buttonStyle(PrimaryButtonStyle(height: 42, fillWidth: false))
-                        .padding(.top, 20)
+                        recoveryAction("返回首页", action: exitSession)
+                            .frame(maxWidth: backTarget == nil ? .infinity : 120)
                     }
-                    if let b = backTarget {
-                        switchBackButton(b.name)
-                            .padding(.top, 10)
-                    }
-                    Button("返回首页") {
-                        exitSession()
-                    }
-                    .buttonStyle(OutlineButtonStyle(height: 42))
-                    .frame(width: 200)
-                    .padding(.top, authFailed ? 8 : 10)
+                    .frame(maxWidth: 354)
+                    .padding(.top, 10)
                 }
-                .padding(.vertical, 16)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 14)
+                .padding(.vertical, short ? 4 : (compact ? 8 : 16))
                 .frame(maxWidth: .infinity, minHeight: max(0, geometry.size.height))
             }
         }
-        .background(Color.black.opacity(0.92).ignoresSafeArea())
+        .background(Color(hex: 0x101218).ignoresSafeArea())
     }
 
     private var connectingLabel: String {
