@@ -292,7 +292,10 @@ enum Discovery {
             if let old = found[ann.deviceId], old.address == host { continue }
             found[ann.deviceId] = DiscoveredDevice(announce: ann, address: host)
         }
-        return found.values.sorted { $0.announce.name.lowercased() < $1.announce.name.lowercased() }
+        return found.values.sorted {
+            let a = $0.announce.name.lowercased(), b = $1.announce.name.lowercased()
+            return a == b ? $0.announce.deviceId < $1.announce.deviceId : a < b
+        }
     }
 
     /// 按 9 位设备 ID 在局域网内解析地址，最多重试 attempts 次。

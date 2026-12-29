@@ -202,7 +202,7 @@ struct DevicesPage: View {
                 .padding(.vertical, 14)
                 .frame(maxWidth: .infinity, alignment: .leading)
             } else {
-                ForEach(Array(cloudOnly.enumerated()), id: \.element.id) { i, h in
+                ForEach(Array(cloudOnly.enumerated()), id: \.element.hostId) { i, h in
                     if i > 0 { RowDivider(leading: 96) }
                     DeviceListRow(
                         name: model.aliasName(keys: [h.hostId], fallback: h.name.isEmpty ? "我的电脑" : h.name),

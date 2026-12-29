@@ -726,6 +726,17 @@ struct CloudHost: Identifiable, Equatable {
 
     var urlKey: String { id + "|" + hostId + "|" + previewUrl }
 
+    // Heartbeats change the response order. Keep existing positions and replace all values with fresh rows.
+    static func forDisplay(_ incoming: [CloudHost], after previous: [CloudHost]) -> [CloudHost] {
+        var slots: [String: Int] = [:]
+        for (index, host) in previous.enumerated() { slots[host.hostId] = index }
+        return incoming.sorted {
+            let a = slots[$0.hostId] ?? Int.max
+            let b = slots[$1.hostId] ?? Int.max
+            return a == b ? $0.hostId < $1.hostId : a < b
+        }
+    }
+
     static func match(_ target: String, in hosts: [CloudHost]) -> CloudHost? {
         let key = DeviceIds.normalize(target)
         guard key.count == 9 else { return nil }
@@ -953,9 +964,10 @@ final class AccountCenter: ObservableObject {
                 if self.cloudAvailable != true { self.cloudAvailable = true }
                 if self.accessDenied { self.accessDenied = false }
                 var seen = Set<String>()
-                let hosts = raw.map { CloudHost(dict: $0) }.filter {
+                let rows = raw.map { CloudHost(dict: $0) }.filter {
                     DeviceIds.isValid($0.hostId) && seen.insert($0.hostId).inserted
                 }
+                let hosts = CloudHost.forDisplay(rows, after: self.cloudHosts)
                 if hosts != self.cloudHosts { self.cloudHosts = hosts }
                 let live = Set(hosts.map { $0.urlKey })
                 for key in Array(self.cloudPreviews.keys) where !live.contains(key) {
