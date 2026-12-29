@@ -85,7 +85,7 @@ struct SessionScreen: View {
         self.req = req
         _model = ObservedObject(wrappedValue: model)
         self.onExit = onExit
-        let e = SessionEngine(cfg: req.cfg)
+        let e = SessionEngine(cfg: req.cfg, requirePicture: req.initialPanel != "files")
         _engine = StateObject(wrappedValue: e)
         let o = OpsState(engine: e, isCloudRelay: req.relay != nil)
         o.useVideo(req.cfg)
@@ -115,7 +115,7 @@ struct SessionScreen: View {
                     videoH: CGFloat(engine.videoH > 0 ? engine.videoH : (engine.stats.videoH > 0 ? engine.stats.videoH : 9)),
                     scaleFill: ops.scaleFill,
                     topPad: ops.adaptiveSafe ? 52 : 0,
-                    viewOnly: ops.viewOnly,
+                    viewOnly: ops.viewOnly || engine.state != .connected,
                     virtualMouse: ops.virtualMouse,
                     smartMouse: ops.smartMouse,
                     freeDrag: showKbPanel && !shortcutEditing,
@@ -128,6 +128,10 @@ struct SessionScreen: View {
                 )
                 .overlay(alignment: .topTrailing) {
                     zoomButton(in: geometry.size)
+                }
+                .allowsHitTesting(engine.state == .connected && !paused)
+                .overlay {
+                    if engine.state != .connected { Color.black.ignoresSafeArea() }
                 }
             }
             .ignoresSafeArea()
@@ -200,7 +204,7 @@ struct SessionScreen: View {
                                 statePill
                                 // 0.8.23：设备名 ▾ 变成按钮 → 弹出「切换电脑」面板
                                 Button {
-                                    guard engine.switchingTo == nil else { return }
+                                    guard engine.state == .connected else { return }
                                     ops.lastActivityAt = Date()
                                     ops.panel = ""
                                     showKbPanel = false
@@ -213,15 +217,18 @@ struct SessionScreen: View {
                                             .font(.system(size: 15, weight: .semibold))
                                             .foregroundColor(.white)
                                             .lineLimit(1)
-                                        Image(systemName: "chevron.down")
-                                            .font(.system(size: 10, weight: .bold))
-                                            .foregroundColor(Color.white.opacity(0.85))
+                                        if engine.state == .connected {
+                                            Image(systemName: "chevron.down")
+                                                .font(.system(size: 10, weight: .bold))
+                                                .foregroundColor(Color.white.opacity(0.85))
+                                        }
                                     }
                                     .padding(.horizontal, 6)
                                     .padding(.vertical, 10)
                                     .contentShape(Rectangle())
                                 }
                                 .buttonStyle(PlainButtonStyle())
+                                .disabled(engine.state != .connected)
                                 if ops.viewOnly {
                                     Text("仅观看")
                                         .font(.system(size: 10, weight: .semibold))
@@ -279,6 +286,11 @@ struct SessionScreen: View {
                     Text(connectingLabel)
                         .font(.system(size: 14))
                         .foregroundColor(.white)
+                        .multilineTextAlignment(.center)
+                        .lineLimit(2)
+                    if let previous = backTarget {
+                        switchBackButton(previous.name)
+                    }
                 }
                 .padding(.horizontal, 18)
                 .padding(.vertical, 14)
@@ -288,75 +300,7 @@ struct SessionScreen: View {
 
             // 失败/断开浮层
             if engine.state == .failed {
-                let authFailed = (engine.failReason ?? "").contains("鉴权失败")
-                let failedTitle: String = {
-                    if backTarget != nil { return "切换到 \(curName) 失败" }
-                    return everConnected ? "连接已断开" : "连接失败"
-                }()
-                VStack(spacing: 0) {
-                    Image(systemName: "exclamationmark.triangle")
-                        .font(.system(size: 40))
-                        .foregroundColor(Color(hex: 0xFF6B6B))
-                    Text(failedTitle)
-                        .font(.system(size: 18, weight: .semibold))
-                        .foregroundColor(.white)
-                        .padding(.top, 10)
-                    Text(engine.failReason ?? "无法连接到主机")
-                        .font(.system(size: 13))
-                        .foregroundColor(Theme.toolbarSub)
-                        .multilineTextAlignment(.center)
-                        .padding(.horizontal, 36)
-                        .padding(.top, 6)
-                    if authFailed {
-                        TextField("请输入新的 6 位验证码", text: $retryCode)
-                            .keyboardType(.numberPad)
-                            .onChange(of: retryCode) { value in
-                                let digits = String(value.filter { $0.isASCII && $0.isNumber }.prefix(6))
-                                if digits != value { retryCode = digits }
-                            }
-                            .multilineTextAlignment(.center)
-                            .font(.system(size: 15))
-                            .foregroundColor(.white)
-                            .padding(.horizontal, 14)
-                            .frame(width: 200, height: 40)
-                            .background(Color(hex: 0x1D2129, alpha: 0.9))
-                            .cornerRadius(10)
-                            .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.white.opacity(0.25), lineWidth: 1))
-                            .padding(.top, 14)
-                        Button("重新连接") {
-                            let code = retryCode.trimmingCharacters(in: .whitespacesAndNewlines)
-                            guard code.count == 6 else { return }
-                            hideKeyboard()
-                            engine.reconnect(password: code)
-                        }
-                        .buttonStyle(PrimaryButtonStyle(height: 42, fillWidth: false))
-                        .disabled(retryCode.count != 6)
-                        .opacity(retryCode.count == 6 ? 1 : 0.5)
-                        .padding(.top, 14)
-                    } else {
-                        Button("重试") {
-                            engine.reconnect()
-                        }
-                        .buttonStyle(PrimaryButtonStyle(height: 42, fillWidth: false))
-                        .padding(.top, 20)
-                    }
-                    if let b = backTarget {
-                        Button("切回 \(b.name)") {
-                            switchBack()
-                        }
-                        .buttonStyle(OutlineButtonStyle(height: 42))
-                        .frame(width: 200)
-                        .padding(.top, 10)
-                    }
-                    Button("返回首页") {
-                        exitSession()
-                    }
-                    .buttonStyle(OutlineButtonStyle(height: 42))
-                    .frame(width: 200)
-                    .padding(.top, authFailed ? 8 : 10)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(Color.black.opacity(0.8))
+                connectionFailure
             }
 
             // 二级面板（操作 / 系统快捷操作 / 更多 / 工具 / 安全 / 外设 / 屏幕 / 画质 / 操控指南 / 网络状态）
@@ -457,7 +401,7 @@ struct SessionScreen: View {
             }
         }
         .statusBar(hidden: true)
-        .ignoresSafeArea(.keyboard, edges: .bottom)
+        .ignoresSafeArea(engine.state == .failed ? [] : .keyboard, edges: .bottom)
         .sheet(isPresented: $shortcutAdd) {
             ShortcutAddSheet { item in
                 shortcuts.append(item)
@@ -711,7 +655,7 @@ struct SessionScreen: View {
         case "guide":
             GuidePage(onBack: { ops.panel = "more" })
         case "netstat", "signal":
-            NetStatusPage(stats: engine.stats, onBack: { ops.panel = ops.panel == "netstat" ? "more" : "" })
+            NetStatusPage(stats: engine.stats, isCloudRelay: ops.isCloudRelay, onBack: { ops.panel = ops.panel == "netstat" ? "more" : "" })
         case "files":
             FileTransferPage(manager: transfer, onClose: { ops.panel = "" })
         default:
@@ -736,7 +680,95 @@ struct SessionScreen: View {
 
     // MARK: - 状态与动作
 
+    private func switchBackButton(_ name: String) -> some View {
+        Button(action: switchBack) {
+            Text("切回 \(name)")
+                .font(.system(size: 15, weight: .semibold))
+                .lineLimit(1)
+                .padding(.horizontal, 16)
+                .frame(width: 220, height: 44)
+                .foregroundColor(.white)
+                .background(Color(hex: 0x3A3F47))
+                .cornerRadius(12)
+        }
+        .buttonStyle(PlainButtonStyle())
+    }
+
+    private var connectionFailure: some View {
+        GeometryReader { geometry in
+            ScrollView {
+                let authFailed = (engine.failReason ?? "").contains("鉴权失败")
+                let failedTitle: String = {
+                    if backTarget != nil { return "切换到 \(curName) 失败" }
+                    return everConnected ? "连接已断开" : "连接失败"
+                }()
+                VStack(spacing: 0) {
+                    Image(systemName: "exclamationmark.triangle")
+                        .font(.system(size: 40))
+                        .foregroundColor(Color(hex: 0xFF6B6B))
+                    Text(failedTitle)
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundColor(.white)
+                        .padding(.top, 10)
+                    Text(engine.failReason ?? "无法连接到主机")
+                        .font(.system(size: 13))
+                        .foregroundColor(Theme.toolbarSub)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 36)
+                        .padding(.top, 6)
+                    if authFailed {
+                        TextField("", text: $retryCode, prompt: Text("电脑上的 6 位验证码").foregroundColor(.white.opacity(0.75)))
+                            .keyboardType(.numberPad)
+                            .onChange(of: retryCode) { value in
+                                let digits = String(value.filter { $0.isASCII && $0.isNumber }.prefix(6))
+                                if digits != value { retryCode = digits }
+                            }
+                            .multilineTextAlignment(.center)
+                            .font(.system(size: 15))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 14)
+                            .frame(width: 200, height: 40)
+                            .background(Color(hex: 0x1D2129, alpha: 0.9))
+                            .cornerRadius(10)
+                            .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.white.opacity(0.25), lineWidth: 1))
+                            .padding(.top, 14)
+                        Button("重新连接") {
+                            let code = retryCode.trimmingCharacters(in: .whitespacesAndNewlines)
+                            guard code.count == 6 else { return }
+                            hideKeyboard()
+                            engine.reconnect(password: code)
+                        }
+                        .buttonStyle(PrimaryButtonStyle(height: 42, fillWidth: false))
+                        .disabled(retryCode.count != 6)
+                        .opacity(retryCode.count == 6 ? 1 : 0.5)
+                        .padding(.top, 14)
+                    } else {
+                        Button("重试") {
+                            engine.reconnect()
+                        }
+                        .buttonStyle(PrimaryButtonStyle(height: 42, fillWidth: false))
+                        .padding(.top, 20)
+                    }
+                    if let b = backTarget {
+                        switchBackButton(b.name)
+                            .padding(.top, 10)
+                    }
+                    Button("返回首页") {
+                        exitSession()
+                    }
+                    .buttonStyle(OutlineButtonStyle(height: 42))
+                    .frame(width: 200)
+                    .padding(.top, authFailed ? 8 : 10)
+                }
+                .padding(.vertical, 16)
+                .frame(maxWidth: .infinity, minHeight: max(0, geometry.size.height))
+            }
+        }
+        .background(Color.black.opacity(0.92).ignoresSafeArea())
+    }
+
     private var connectingLabel: String {
+        if engine.waitingForPicture { return "正在等待\(curName)的画面…" }
         if let name = engine.switchingTo { return "正在切换到 \(name)…" }
         return engine.reloading ? "正在重新加载…" : "正在连接…"
     }
@@ -771,6 +803,7 @@ struct SessionScreen: View {
             level = 1
         }
         if ops.isCloudRelay && s.rxFps * 10 < ops.fps * 7 { level = min(level, 2) }
+        if (s.localSubmitMs ?? 0) >= 200 { level = min(level, 2) }
         if s.rxFps == 0 {
             level = 1
         } else if s.rxFps < 6 {
@@ -803,7 +836,7 @@ struct SessionScreen: View {
             } else if s.mediaOk {
                 parts.append("UDP")
             }
-            parts.append("\(s.rxFps) fps")
+            parts.append("接收 \(s.rxFps) fps")
             parts.append("\(mbps) Mbps")
             if s.lost > 0 { parts.append("丢帧 \(s.lost)") }
             if s.desktopState == 1 { parts.append("锁屏/登录界面") }
@@ -1044,6 +1077,8 @@ struct SessionScreen: View {
     private func switchBack() {
         guard let b = backTarget else { return }
         backTarget = nil
+        retryCode = ""
+        hideKeyboard()
         ops.privacy = false
         ops.muteHost = false
         zoomCtl.reset()

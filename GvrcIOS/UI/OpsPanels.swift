@@ -1323,7 +1323,7 @@ struct QualityPage: View {
             }
             let mb = Int((Double(rate) * 60 / 8 / 1000).rounded())
             Text("预计 \(mb) MB/分钟，实际画质会随网络变化").font(.system(size: 12)).foregroundColor(Glass.muted)
-            Text(ops.isCloudRelay ? "自动会按延迟和收帧调整，手动选帧率或码率后固定。重连保留本次设置。" : "断线重连保留本次调整，新连接使用「我的」中的画质。")
+            Text(ops.isCloudRelay ? "自动会根据网络和本地排队调整，手动选帧率或码率后固定。重连保留本次设置。" : "断线重连保留本次调整，新连接使用「我的」中的画质。")
                 .font(.system(size: 12)).foregroundColor(Glass.muted)
         }
         .padding(.horizontal, 12)
@@ -1398,6 +1398,7 @@ struct GuidePage: View {
 
 struct NetStatusPage: View {
     let stats: SessionStats
+    let isCloudRelay: Bool
     let onBack: () -> Void
 
     var body: some View {
@@ -1411,17 +1412,19 @@ struct NetStatusPage: View {
                         OpsDivider()
                         OpsRow(title: "接收帧率", value: "\(stats.rxFps) fps")
                         OpsDivider()
+                        OpsRow(title: "本地排队与提交", value: stats.localSubmitMs.map { "\($0) ms" } ?? "—")
+                        OpsDivider()
                         OpsRow(title: "接收码率", value: String(format: "%.2f Mbps", Double(stats.rxKbps) / 1000.0))
                         OpsDivider()
                         OpsRow(title: "丢帧", value: "\(stats.lost) 帧")
                         OpsDivider()
-                        OpsRow(title: "主机编码", value: stats.hostFps > 0 ? "\(stats.hostFps) fps · \(stats.hostKbps / 1000) Mbps" : "—")
+                        OpsRow(title: "主机编码", value: stats.hostFps > 0 ? String(format: "%d fps · %.2f Mbps", stats.hostFps, Double(stats.hostKbps) / 1000.0) : "—")
                         OpsDivider()
-                        OpsRow(title: "媒体通道", value: stats.mediaOk ? "UDP 已绑定" : "未绑定（TCP 控制正常）")
+                        OpsRow(title: "媒体通道", value: isCloudRelay ? (stats.mediaOk ? "云端中继 · 已连接" : "云端中继 · 等待画面") : (stats.mediaOk ? "UDP 已绑定" : "等待绑定"))
                         OpsDivider()
                         OpsRow(title: "画面尺寸", value: stats.videoW > 0 ? "\(stats.videoW) × \(stats.videoH)" : "—")
                     }
-                    Text("RTT 是控制指令往返时间。画面还需要编码、传输和解码。若收帧持续低于主机帧率，可在画质中选择自动。")
+                    Text("RTT 是控制通道的往返时间。本地耗时从收到完整帧算到提交给系统，不含系统解码和屏幕刷新。卡顿时可在画质中选择自动。")
                         .font(.system(size: 12))
                         .foregroundColor(Glass.muted)
                         .lineSpacing(4)

@@ -31,7 +31,7 @@ struct RelayVideoBudget {
     }
 
     // Called on each new one-second stats sample, never from the display timer.
-    mutating func observe(rtt: Int, received: Int, hostFps: Int, paused: Bool) -> Rate? {
+    mutating func observe(rtt: Int, received: Int, hostFps: Int, paused: Bool, decoderBehind: Bool = false) -> Rate? {
         guard !paused, (1...15000).contains(rtt) else { hot = 0; clean = 0; return nil }
         floor = min(floor, rtt)
         if cooldown > 0 { cooldown -= 1; return nil }
@@ -39,9 +39,9 @@ struct RelayVideoBudget {
         let fps = Self.rates[level].fps
         let expected = hostFps > 0 ? min(fps, hostFps) : fps
         let slow = expected >= 10 && received * 10 < expected * 7
-        let over = excess >= 130 || rtt >= 650 || (slow && (excess >= 60 || rtt >= 320))
+        let over = decoderBehind || excess >= 130 || rtt >= 650 || (slow && (excess >= 60 || rtt >= 320))
         hot = over ? min(3, hot + 1) : 0
-        clean = !slow && received > 0 && excess < 55 && rtt < 400 ? min(60, clean + 1) : 0
+        clean = !decoderBehind && !slow && received > 0 && excess < 55 && rtt < 400 ? min(60, clean + 1) : 0
         if hot >= 2 && level > 0 {
             level -= 1; cooldown = 3
         } else if clean >= recoverAfter && level < 2 {

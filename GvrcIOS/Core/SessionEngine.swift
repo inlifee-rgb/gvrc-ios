@@ -1,9 +1,11 @@
 import Foundation
 import Combine
 import UIKit
+import AVFoundation
 
 struct SessionStats {
     var rxFps = 0
+    var localSubmitMs: Int?
     var rxKbps: Float = 0
     var rttMs = 0
     var hostFps = 0
@@ -19,28 +21,68 @@ struct SessionStats {
 
 /// 只保留一条可独立解码的播放序列。队列本身由会话锁保护。
 struct DecodeBacklog {
-    private var queue: [[UInt8]] = []
+    private var queue: [(data: [UInt8], arrived: UInt64)] = []
+    var oldestAt: UInt64? { queue.first?.arrived }
     private(set) var byteCount = 0
     var count: Int { queue.count }
     mutating func clear() {
         queue.removeAll(keepingCapacity: true)
         byteCount = 0
     }
-    mutating func offer(_ data: [UInt8], keyframe: Bool) -> Bool {
+    mutating func offer(_ data: [UInt8], keyframe: Bool, arrived: UInt64 = 0) -> Bool {
         if keyframe { clear() }
         guard !data.isEmpty, count < 8, data.count <= 12 * 1024 * 1024 - byteCount else {
             clear()
             return false
         }
-        queue.append(data)
+        queue.append((data, arrived))
         byteCount += data.count
         return true
     }
     mutating func pop() -> [UInt8]? {
         guard !queue.isEmpty else { return nil }
-        let data = queue.removeFirst()
+        let data = queue.removeFirst().data
         byteCount -= data.count
         return data
+    }
+}
+
+/// Times only the client queue and submission to AVFoundation. The layer
+/// renders asynchronously, so these samples are not end-to-end input latency.
+struct PictureMonitor {
+    private(set) var submitted = false
+    private(set) var lastMs: Int?
+    private var overloaded = false
+
+    mutating func record(start: UInt64, end: UInt64) -> Bool {
+        let first = !submitted
+        submitted = true
+        let elapsed = end >= start ? end - start : 0
+        lastMs = Int(min(15_000, elapsed))
+        if elapsed >= 200 { overloaded = true }
+        return first
+    }
+
+    mutating func lostSync() {
+        submitted = false
+        lastMs = nil
+        overloaded = true
+    }
+
+    mutating func consumePressure(depth: Int) -> Bool {
+        defer { overloaded = false }
+        return overloaded || depth >= 5
+    }
+}
+
+struct PictureStartup {
+    enum Step { case waiting, ready, timedOut }
+
+    static func check(authorizedAt: UInt64?, now: UInt64, requiresVideo: Bool,
+                      paused: Bool, submitted: Bool, displayReady: Bool) -> Step {
+        guard let start = authorizedAt else { return .waiting }
+        if !requiresVideo || paused || (submitted && displayReady) { return .ready }
+        return now >= start && now - start >= 12_000 ? .timedOut : .waiting
     }
 }
 
@@ -91,6 +133,10 @@ final class SessionEngine: ObservableObject {
     private var awaitingSince: UInt64 = SessionEngine.nowMs()
     private var lastKfRequest: UInt64 = 0
     private var pictures = DecodeBacklog()
+    private var pictureMonitor = PictureMonitor()
+    private var requirePicture: Bool
+    private var authorizedAt: UInt64?
+    var waitingForPicture: Bool { state == .connecting && authorizedAt != nil }
     private var drainScheduled = false
     private var hostPaused = false
     private let decodeQueue = DispatchQueue(label: "gvrc.decoder", qos: .userInitiated)
@@ -140,6 +186,7 @@ final class SessionEngine: ObservableObject {
         lock.unlock()
         recovery?.cancel()
         recovery = nil
+        authorizedAt = nil
         haltNetwork()
     }
 
@@ -178,6 +225,16 @@ final class SessionEngine: ObservableObject {
     func resumeConnection() {
         guard backgrounded, !isStopped else { return }
         backgrounded = false
+        if waitingForPicture {
+            authorizedAt = SessionEngine.nowMs()
+            lock.lock()
+            lastMediaAt = SessionEngine.nowMs()
+            lastKfRequest = lastMediaAt
+            lock.unlock()
+            client?.requestKeyframe()
+            enterIfReady(connGen)
+            return
+        }
         if state == .connected {
             // 被系统挂起的时间不计为无画面的时长，给恢复后的连接完整的收帧窗口。
             let now = SessionEngine.nowMs()
@@ -192,7 +249,8 @@ final class SessionEngine: ObservableObject {
         }
     }
 
-    init(cfg: RemoteConfig) {
+    init(cfg: RemoteConfig, requirePicture: Bool = false) {
+        self.requirePicture = requirePicture
         self.cfg = cfg
     }
 
@@ -227,6 +285,7 @@ final class SessionEngine: ObservableObject {
         stats = SessionStats()
         videoW = 0
         videoH = 0
+        requirePicture = true
         cfg = newCfg
         switchingTo = name
         reloading = false
@@ -243,6 +302,7 @@ final class SessionEngine: ObservableObject {
         lastPongCount = 0
         lock.lock()
         lastMediaAt = 0
+        pictureMonitor = PictureMonitor()
         requestedPause = false
         hostPaused = false
         awaitingKeyframe = true
@@ -284,17 +344,12 @@ final class SessionEngine: ObservableObject {
                 }
                 DispatchQueue.main.async {
                     guard self.isCurrent(gen) else { return }
-                    self.canRecover = true
+                    self.authorizedAt = SessionEngine.nowMs()
                     self.lock.lock()
                     self.lastMediaAt = SessionEngine.nowMs()
+                    self.lastKfRequest = self.lastMediaAt
                     self.lock.unlock()
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in
-                        if let self = self, self.isCurrent(gen) { self.retries = 0 }
-                    }
-                    self.state = .connected
-                    self.reloading = false
-                    self.switchingTo = nil
-                    self.failReason = nil
+                    self.enterIfReady(gen)
                 }
             },
             onGap: { [weak self] in
@@ -367,12 +422,46 @@ final class SessionEngine: ObservableObject {
         }
     }
 
+    // Main queue only. The decoder queue must first accept data from this
+    // connection after resetForReconnect, even if the previous layer was ready.
+    private func enterIfReady(_ generation: Int) {
+        guard isCurrent(generation), state == .connecting, !backgrounded,
+              authorizedAt != nil else { return }
+        lock.lock()
+        let submitted = pictureMonitor.submitted
+        let hidden = hostPaused || requestedPause
+        lock.unlock()
+        let displayReady: Bool
+        if #available(iOS 17.4, *) {
+            displayReady = decoder.layer.isReadyForDisplay
+        } else {
+            displayReady = decoder.layer.status == .rendering
+        }
+        switch PictureStartup.check(authorizedAt: authorizedAt, now: SessionEngine.nowMs(),
+                                    requiresVideo: requirePicture, paused: hidden,
+                                    submitted: submitted, displayReady: displayReady) {
+        case .waiting: return
+        case .timedOut:
+            failed("电脑已连接，但还没有可显示的画面，请重试或切回原电脑", generation: generation)
+        case .ready:
+            refreshStats()
+            canRecover = true
+            state = .connected
+            reloading = false
+            switchingTo = nil
+            failReason = nil
+            DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in
+                if let self = self, self.isCurrent(generation) { self.retries = 0 }
+            }
+        }
+    }
+
     func sendHorizontalWheel(_ x: Float, _ y: Float, delta: Int16) {
-        if !viewOnly && !paused { client?.sendHorizontalWheel(x, y, delta: delta) }
+        if state == .connected && !viewOnly && !paused { client?.sendHorizontalWheel(x, y, delta: delta) }
     }
 
     func sendMouse(_ nx: Float, _ ny: Float, buttons: UInt8, wheel: Int16 = 0) {
-        guard !viewOnly && !paused else { return }
+        guard state == .connected && !viewOnly && !paused else { return }
         heldMouse = buttons & 7 == 0 ? nil : (nx, ny)
         client?.sendMouse(nx: nx, ny: ny, buttons: buttons, wheel: wheel)
     }
@@ -389,7 +478,7 @@ final class SessionEngine: ObservableObject {
     }
 
     func sendKey(_ vk: UInt16, _ scan: UInt16, _ flags: UInt8) {
-        guard !viewOnly && !paused else { return }
+        guard state == .connected && !viewOnly && !paused else { return }
         let key = UInt32(vk) << 16 | UInt32(scan)
         if flags & Msg.keyDown != 0 {
             heldKeys[key] = (vk, scan, flags & ~Msg.keyDown)
@@ -405,11 +494,16 @@ final class SessionEngine: ObservableObject {
 
     /// 会话中切换画质。
     private func adjustRelay() {
-        guard cfg.relayAuto, state == .connected, let snap = client?.snapshot() else { return }
+        guard cfg.relayAuto, authorizedAt != nil, let snap = client?.snapshot() else { return }
         let fresh = snap.pongCount != lastPongCount
         lastPongCount = snap.pongCount
+        lock.lock()
+        let depth = pictures.count
+        let behind = fresh && pictureMonitor.consumePressure(depth: depth)
+        lock.unlock()
         if let target = relayBudget.observe(rtt: fresh ? snap.rttMs : 0,
-            received: snap.rxFps, hostFps: snap.hostFps, paused: backgrounded || paused || snap.videoPaused) {
+            received: snap.rxFps, hostFps: snap.hostFps, paused: backgrounded || paused || snap.videoPaused,
+                                            decoderBehind: behind) {
             requestVideo(fps: target.fps, kbps: target.kbps)
         }
     }
@@ -501,6 +595,7 @@ final class SessionEngine: ObservableObject {
         if fromHost { hostPaused = value } else { requestedPause = value }
         let now = hostPaused || requestedPause
         guard old != now else { return }
+        pictureMonitor = PictureMonitor()
         lastMediaAt = SessionEngine.nowMs()
         decodeEpoch += 1
         pictures.clear()
@@ -528,6 +623,7 @@ final class SessionEngine: ObservableObject {
         lock.lock()
         guard !stopped, connGen == generation else { lock.unlock(); return }
         pictures.clear()
+        pictureMonitor.lostSync()
         awaitingKeyframe = true
         awaitingSince = SessionEngine.nowMs()
         lock.unlock()
@@ -540,7 +636,8 @@ final class SessionEngine: ObservableObject {
         guard !stopped, connGen == generation, !hostPaused, !requestedPause else { return }
         lastMediaAt = SessionEngine.nowMs()
         guard keyframe || !awaitingKeyframe else { return }
-        guard pictures.offer(au, keyframe: keyframe) else {
+        guard pictures.offer(au, keyframe: keyframe, arrived: lastMediaAt) else {
+            pictureMonitor.lostSync()
             awaitingKeyframe = true
             awaitingSince = lastMediaAt
             requestVideoRefresh(generation)
@@ -559,13 +656,21 @@ final class SessionEngine: ObservableObject {
                     self.lock.unlock()
                     return
                 }
-                guard let frame = self.pictures.pop() else {
+                guard let arrival = self.pictures.oldestAt, let frame = self.pictures.pop() else {
                     self.drainScheduled = false
                     self.lock.unlock()
                     return
                 }
                 self.lock.unlock()
                 autoreleasepool { self.decoder.feed(frame) }
+                self.lock.lock()
+                let accepted = !self.stopped && self.connGen == generation &&
+                    self.decodeEpoch == epoch && !self.awaitingKeyframe
+                let first = accepted && self.pictureMonitor.record(start: arrival, end: SessionEngine.nowMs())
+                self.lock.unlock()
+                if first {
+                    DispatchQueue.main.async { [weak self] in self?.enterIfReady(generation) }
+                }
             }
         }
     }
@@ -583,6 +688,7 @@ final class SessionEngine: ObservableObject {
         print("GVRC 4:4:4 解码失败，自动切回 H.264 4:2:0")
         lock.lock()
         pictures.clear()
+        pictureMonitor.lostSync()
         awaitingKeyframe = true
         awaitingSince = SessionEngine.nowMs()
         lock.unlock()
@@ -606,7 +712,9 @@ final class SessionEngine: ObservableObject {
         let wd = DispatchSource.makeTimerSource(queue: DispatchQueue.main)
         wd.schedule(deadline: .now() + 0.2, repeating: .milliseconds(200))
         wd.setEventHandler { [weak self] in
-            guard let self = self, self.isCurrent(generation), self.state == .connected, !self.backgrounded else { return }
+            guard let self = self, self.isCurrent(generation), self.authorizedAt != nil, !self.backgrounded else { return }
+            if self.state == .connecting { self.enterIfReady(generation) }
+            guard self.isCurrent(generation) else { return }
             if self.paused {
                 self.lock.lock()
                 self.lastMediaAt = SessionEngine.nowMs()
@@ -626,7 +734,7 @@ final class SessionEngine: ObservableObject {
                 self.failed("画面传输中断，请检查网络或电脑端的编码状态", generation: generation)
                 return
             }
-            if (silence >= 3000 || (awaiting && since > 0 && now &- since >= 3000)) && now &- lastReq >= 3000 {
+            if (silence >= 3000 || self.waitingForPicture || (awaiting && since > 0 && now &- since >= 3000)) && now &- lastReq >= 3000 {
                 self.lock.lock()
                 self.lastKfRequest = now
                 self.lock.unlock()
@@ -650,6 +758,9 @@ final class SessionEngine: ObservableObject {
         let snap = c.snapshot()
         var s = SessionStats()
         s.rxFps = snap.rxFps
+        lock.lock()
+        s.localSubmitMs = pictureMonitor.lastMs
+        lock.unlock()
         s.rxKbps = snap.rxKbps
         s.rttMs = snap.rttMs
         s.hostFps = snap.hostFps
