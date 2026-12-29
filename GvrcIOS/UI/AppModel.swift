@@ -48,7 +48,9 @@ struct InfoDialogState: Identifiable {
 
 /// 主界面状态与动作（全部在主线程使用）。
 final class AppModel: ObservableObject {
-    @Published var page = "devices"
+    @Published var page = "devices" {
+        didSet { if page != oldValue { cancelLookup() } }
+    }
     @Published var devices: [DiscoveredDevice] = []
     @Published var scanning = false
     @Published var lastScanAt: Date?
@@ -63,10 +65,22 @@ final class AppModel: ObservableObject {
     @Published var inputDialog: InputDialogState?
     @Published var confirmDialog: ConfirmDialogState?
     @Published var infoDialog: InfoDialogState?
-    @Published var detail: DeviceTarget?
+    @Published var detail: DeviceTarget? {
+        didSet { if session == nil { cancelLookup() } }
+    }
     @Published var recentOpen = false
     // 连接面板属于单次请求。较晚返回的查找结果不得替换已选中的会话。
     private var lookupGeneration = 0
+    private var waitingForHosts: AnyCancellable?
+
+    private struct Lookup {
+        let generation: Int
+        let ownerID: String
+        let ownerEmail: String
+        let target: String
+        let code: String
+        let initialPanel: String
+    }
     /// 设备桌面壁纸预览：key = 设备 ID（最近连接里的 IP 也使用同一 key），value = 清晰壁纸（真实壁纸缓存或内置兜底）。
     @Published var previews: [String: UIImage] = [:]
 
@@ -162,8 +176,9 @@ final class AppModel: ObservableObject {
             return
         }
         pendingCloudTunnel?.stop()
+        waitingForHosts = nil
         lookupGeneration &+= 1
-        connecting = false
+        connecting = true
         let tunnel = CloudRelayTunnel(hostId: h.hostId, token: token)
         pendingCloudTunnel = tunnel
         showToast("正在建立云端连接…")
@@ -174,6 +189,7 @@ final class AppModel: ObservableObject {
                 return
             }
             self.pendingCloudTunnel = nil
+            self.connecting = false
             guard token == AccountCenter.shared.cloudToken,
                   self.cloudHost(for: h.hostId)?.online == true else {
                 tunnel.stop()
@@ -404,6 +420,7 @@ final class AppModel: ObservableObject {
                       recordRecent: Bool = true, relay: CloudRelayTunnel? = nil, initialPanel: String = "") {
         guard session == nil else { relay?.stop(); return }
         lookupGeneration &+= 1
+        waitingForHosts = nil
         connecting = false
         pendingCloudTunnel?.stop()
         pendingCloudTunnel = nil
@@ -473,31 +490,90 @@ final class AppModel: ObservableObject {
             )
             return
         }
+        cancelLookup()
+        lookupGeneration &+= 1
+        connecting = true
+        let account = AccountCenter.shared
+        let owner = account.snapshot
+        let request = Lookup(generation: lookupGeneration, ownerID: owner.accountId, ownerEmail: owner.email,
+                             target: id, code: pwd, initialPanel: initialPanel)
+        showToast(owner.isBound ? "正在查找局域网和云设备…" : "正在局域网内查找设备…")
+        // A newly opened app may still be loading its first device list.
+        if owner.isBound { account.refreshCloudHosts() }
+        scanForTarget(request, pass: 1)
+    }
+
+    func cancelLookup() {
+        guard session == nil, connecting || pendingCloudTunnel != nil else { return }
+        lookupGeneration &+= 1
+        connecting = false
+        waitingForHosts = nil
         pendingCloudTunnel?.stop()
         pendingCloudTunnel = nil
-        lookupGeneration &+= 1
-        let generation = lookupGeneration
-        connecting = true
-        showToast("正在局域网内查找设备 \(DeviceIds.format(id)) …")
-        let unicast = scanUnicastTargets()
+        toastWork?.cancel()
+        toast = nil
+    }
+
+    private func scanForTarget(_ request: Lookup, pass: Int) {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let found = Discovery.resolve(deviceId: id, windowMs: 1200, attempts: 2, unicast: unicast)
+            guard let unicast = self?.scanUnicastTargets() else { return }
+            let found = Discovery.resolve(deviceId: request.target, windowMs: 1200, attempts: 1, unicast: unicast)
             DispatchQueue.main.async {
-                guard let self = self, generation == self.lookupGeneration, self.session == nil else { return }
-                self.connecting = false
-                if let found = found {
-                    self.startSession(
-                        host: found.address,
-                        port: found.announce.controlPort,
-                        mediaPort: found.announce.mediaPort,
-                        name: self.aliasName(keys: [id], fallback: found.announce.name.isEmpty ? id : found.announce.name),
-                        idForRecent: id,
-                        code: pwd, initialPanel: initialPanel
-                    )
-                } else {
-                    self.showToast("设备 ID 不存在或不在线，请确认被控端已启动并在同一局域网")
-                }
+                self?.finishLookup(request, found: found, pass: pass)
             }
+        }
+    }
+
+    private func finishLookup(_ request: Lookup, found: DiscoveredDevice?, pass: Int) {
+        guard request.generation == lookupGeneration, session == nil, connecting else { return }
+        waitingForHosts = nil
+        let account = AccountCenter.shared
+        let owner = account.snapshot
+        guard owner.email == request.ownerEmail, !owner.isBound || owner.accountId == request.ownerID else {
+            connecting = false
+            showToast("账号状态已更改，请重新连接")
+            return
+        }
+        let id = request.target
+        let direct = found?.announce.deviceId == id ? found : devices.first(where: { $0.announce.deviceId == id })
+        if let device = direct {
+            let name = aliasName(keys: [id], fallback: device.announce.name.isEmpty ? id : device.announce.name)
+            startSession(host: device.address, port: device.announce.controlPort, mediaPort: device.announce.mediaPort,
+                         name: name, idForRecent: id, code: request.code, initialPanel: request.initialPanel)
+            return
+        }
+        if owner.isBound, account.cloudAvailable == true, let host = cloudHost(for: id), host.online {
+            connecting = false
+            let name = aliasName(keys: [id], fallback: host.name.isEmpty ? "我的电脑" : host.name)
+            connectCloudWithCode(host, name: name, code: request.code, initialPanel: request.initialPanel)
+            return
+        }
+        if pass == 1 {
+            scanForTarget(request, pass: 2)
+            return
+        }
+        if pass == 2, owner.isBound, account.hostingBusy {
+            // Observe the existing request once. A timeout never auto-connects later.
+            let timeout = Just(false).delay(for: .milliseconds(2400), scheduler: DispatchQueue.main)
+            waitingForHosts = account.$hostingBusy.filter { !$0 }.merge(with: timeout)
+                .first().receive(on: DispatchQueue.main).sink { [weak self] _ in
+                    self?.finishLookup(request, found: nil, pass: 3)
+                }
+            return
+        }
+        connecting = false
+        if !owner.isBound {
+            showToast("局域网未找到设备，跨网连接请先登录同一账号")
+        } else if account.loginExpired || account.accessDenied {
+            showToast(account.statusText)
+        } else if account.hostingBusy {
+            showToast("云设备仍在同步，请稍后重试")
+        } else if account.cloudAvailable != true {
+            showToast("云端暂不可用，局域网也未找到设备")
+        } else if cloudHost(for: id) != nil {
+            showToast("电脑当前离线，请确认已启动并允许协助")
+        } else {
+            showToast("未找到设备，请核对设备 ID 和电脑端登录的账号")
         }
     }
 

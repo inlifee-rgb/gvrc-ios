@@ -94,6 +94,9 @@ struct RootView: View {
             updates.check()
             AccountCenter.shared.bootstrap()
         }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
+            model.cancelLookup()
+        }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
             AccountCenter.shared.refreshCloudHosts()
             if model.session == nil { model.scan(silent: true) }

@@ -53,6 +53,7 @@ struct AssistPage: View {
             formCard
 
             Button {
+                model.cancelLookup()
                 model.showHelp()
             } label: {
                 Text("如何获取 ID 和验证码？")
@@ -64,6 +65,7 @@ struct AssistPage: View {
             .buttonStyle(PlainButtonStyle())
 
             SectionLabel(text: "收藏设备", count: model.favorites.count, action: "＋ 添加") {
+                model.cancelLookup()
                 model.editFavorite(index: -1, initial: nil)
             }
             favoritesCard
@@ -88,6 +90,7 @@ struct AssistPage: View {
                     .foregroundColor(Theme.ink2)
                 Spacer(minLength: 0)
                 Button {
+                    model.cancelLookup()
                     model.recentOpen = true
                 } label: {
                     HStack(spacing: 3) {
@@ -107,6 +110,7 @@ struct AssistPage: View {
                 V2Field(
                     placeholder: "9 位设备 ID 或 IP",
                     text: Binding(get: { pid }, set: { next in
+                        if CodeEntry.key(pid) != CodeEntry.key(next) { model.cancelLookup() }
                         pcode = CodeEntry.afterTargetEdit(pid, next, pcode) { key in Prefs.savedCode(keys: [key]) }
                         pid = next
                         err = nil
@@ -142,6 +146,7 @@ struct AssistPage: View {
                 V2Field(
                     placeholder: "6 位数字",
                     text: Binding(get: { pcode }, set: {
+                        if pcode != $0 { model.cancelLookup() }
                         pcode = $0
                         err = CodeEntry.malformed($0) ? "电脑验证码只能是 6 位数字" : nil
                     }),
@@ -163,7 +168,7 @@ struct AssistPage: View {
                         .padding(.top, 8)
                 }
 
-                PrimaryButton(text: model.connecting ? "正在查找设备…" : "开始远控", enabled: canGo) {
+                PrimaryButton(text: model.connecting ? "正在连接…" : "开始远控", enabled: canGo) {
                     submit()
                 }
                 .padding(.top, 16)
@@ -199,10 +204,13 @@ struct AssistPage: View {
                     let f = model.favorites[i]
                     if i > 0 { RowDivider(leading: 64) }
                     FavoriteRow(fav: f, onOpen: {
+                        model.cancelLookup()
                         model.connectFavorite(f)
                     }, onEdit: {
+                        model.cancelLookup()
                         model.editFavorite(index: i, initial: f)
                     }, onDelete: {
+                        model.cancelLookup()
                         model.confirmDeleteFavorite(index: i)
                     })
                 }
