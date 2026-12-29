@@ -776,7 +776,7 @@ struct OpsMainPage: View {
 
                     OpsGroupLabel("设置")
                     OpsCard {
-                        OpsRow(title: "画质", value: "\(ops.fps)帧 · \(ops.kbps % 1000 == 0 ? "\(ops.kbps / 1000)M" : String(format: "%.1fM", Double(ops.kbps) / 1000.0))", icon: "sparkles.rectangle.stack", action: { ops.open("quality") })
+                        OpsRow(title: "画质", value: "\(ops.fps)帧 · \(SessionBitrates.label(ops.kbps))M", icon: "sparkles.rectangle.stack", action: { ops.open("quality") })
                         OpsDivider()
                         OpsRow(title: "屏幕", value: "显示屏 \(ops.displayIndex + 1)", icon: "display", action: { ops.open("display") })
                         OpsDivider()
@@ -888,7 +888,7 @@ struct MorePage: View {
                         OpsDivider()
                         OpsRow(title: "网络状态", value: "\(stats.rttMs) ms", icon: "wifi", action: { ops.open("netstat") })
                         OpsDivider()
-                        OpsRow(title: "自动隐藏工具栏", value: ops.autoHide == 0 ? "不隐藏" : "\(ops.autoHide) 秒", icon: "rectangle.compress.vertical", action: { showAutoHide = true })
+                        OpsRow(title: "工具栏", value: ops.autoHide == 0 ? "常驻" : "\(ops.autoHide) 秒后隐藏", icon: "rectangle.compress.vertical", action: { showAutoHide = true })
                     }
                     OpsGroupLabel("操控")
                     OpsCard {
@@ -1275,6 +1275,23 @@ private func autoBitrate(_ fps: Int, relay: Bool) -> Int {
     return 8000
 }
 
+// The two low-bandwidth profiles must also be representable by the manual slider.
+enum SessionBitrates {
+    static let regular = Array(stride(from: 1000, through: 30000, by: 500))
+    static let relay = (regular + [700, 1050]).sorted()
+
+    static func position(_ rates: [Int], value: Int) -> Int {
+        rates.indices.min { abs(rates[$0] - value) < abs(rates[$1] - value) } ?? 0
+    }
+
+    static func label(_ kbps: Int) -> String {
+        if kbps % 1000 == 0 { return String(kbps / 1000) }
+        var fraction = String(1000 + kbps % 1000).dropFirst()
+        while fraction.last == "0" { fraction = fraction.dropLast() }
+        return "\(kbps / 1000).\(fraction)"
+    }
+}
+
 struct QualityPage: View {
     @ObservedObject var ops: OpsState
     let onBack: () -> Void
@@ -1286,7 +1303,7 @@ struct QualityPage: View {
 
     private var rate: Int { draft ?? ops.kbps }
     private var rateLabel: String {
-        rate % 1000 == 0 ? String(rate / 1000) : String(format: "%.1f", Double(rate) / 1000)
+        SessionBitrates.label(rate)
     }
     private var preset: String {
         ops.autoQuality ? "自动" : (presets.first { $0.1 == ops.kbps }?.0 ?? "")
@@ -1306,20 +1323,26 @@ struct QualityPage: View {
     }
 
     private var customSlider: some View {
-        HStack(spacing: 8) {
-            Text("码率").font(.system(size: 13)).foregroundColor(Glass.ink)
+        let rates = ops.isCloudRelay ? SessionBitrates.relay : SessionBitrates.regular
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text("码率").font(.system(size: 13)).foregroundColor(Glass.ink)
+                Spacer(minLength: 8)
+                Text("\(rateLabel) Mbps").font(.system(size: 13, weight: .semibold)).foregroundColor(Glass.ink)
+            }
             Slider(value: Binding(
-                get: { max(1, Double(rate) / 1000) },
-                set: { draft = max(1000, min(30000, Int(($0 * 2).rounded()) * 500)) }
-            ), in: 1...30, step: 0.5, onEditingChanged: { editing in
-                if !editing, let value = draft {
-                    ops.autoQuality = false
-                    apply(fps: ops.fps, kbps: value)
-                }
+                get: { Double(SessionBitrates.position(rates, value: rate)) },
+                set: { draft = rates[max(0, min(rates.count - 1, Int($0.rounded())))] }
+            ), in: 0...Double(rates.count - 1), step: 1, onEditingChanged: { editing in
+                guard !editing, let value = draft else { return }
+                draft = nil
+                guard value != ops.kbps else { return }
+                ops.autoQuality = false
+                apply(fps: ops.fps, kbps: value)
             })
             .accentColor(Glass.accent)
-            Text("\(rateLabel) Mbps").font(.system(size: 13, weight: .semibold)).foregroundColor(Glass.ink)
-                .frame(width: 78, alignment: .trailing)
+            .accessibilityLabel("码率")
+            .accessibilityValue("\(rateLabel) Mbps")
         }
     }
 
