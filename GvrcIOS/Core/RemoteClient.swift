@@ -22,6 +22,7 @@ struct RelayVideoBudget {
     private var level = 2
     private var floor = Int.max
     private var hot = 0
+    private var starved = 0
     private var clean = 0
     private var cooldown = 0
     private var recoverAfter = 14
@@ -32,23 +33,34 @@ struct RelayVideoBudget {
 
     // Called on each new one-second stats sample, never from the display timer.
     mutating func observe(rtt: Int, received: Int, hostFps: Int, paused: Bool, decoderBehind: Bool = false) -> Rate? {
-        guard !paused, (1...15000).contains(rtt) else { hot = 0; clean = 0; return nil }
+        guard !paused, (1...15000).contains(rtt) else {
+            hot = 0
+            starved = 0
+            clean = paused ? 0 : max(0, clean - 2)
+            return nil
+        }
         floor = min(floor, rtt)
         if cooldown > 0 { cooldown -= 1; return nil }
         let excess = rtt - floor
         let fps = Self.rates[level].fps
         let expected = hostFps > 0 ? min(fps, hostFps) : fps
         let slow = expected >= 10 && received * 10 < expected * 7
+        // Compare delivered pictures with actual host output. Brief jitter and
+        // a low capture rate must not lower a healthy connection's quality.
+        starved = hostFps > 0 && received > 0 && slow ? min(4, starved + 1) : 0
         let over = decoderBehind || excess >= 130 || rtt >= 650 || (slow && (excess >= 60 || rtt >= 320))
         hot = over ? min(3, hot + 1) : 0
-        clean = !decoderBehind && !slow && received > 0 && excess < 55 && rtt < 400 ? min(60, clean + 1) : 0
-        if hot >= 2 && level > 0 {
+        let healthy = !decoderBehind && !slow && received > 0 && excess < 55 && rtt < 400
+        if healthy { clean = min(60, clean + 1) }
+        else if hot >= 2 || starved >= 2 || received <= 0 { clean = 0 }
+        else { clean = max(0, clean - 2) }
+        if (hot >= 2 || starved >= 4) && level > 0 {
             level -= 1; cooldown = 3
         } else if clean >= recoverAfter && level < 2 {
             level += 1; cooldown = 5
             recoverAfter = min(60, recoverAfter * 2)
         } else { return nil }
-        hot = 0; clean = 0
+        hot = 0; starved = 0; clean = 0
         return Self.rates[level]
     }
 }
