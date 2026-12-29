@@ -7,6 +7,10 @@ struct AssistPage: View {
     @State private var pid = ""
     @State private var pcode = ""
     @State private var focusCode = 0
+    @State private var focusTarget = 0
+    @State private var editing: Field?
+    @State private var targetError: String?
+    private enum Field: Hashable { case target, code }
     @State private var err: String?
 
     private var canGo: Bool {
@@ -16,42 +20,64 @@ struct AssistPage: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                V2Header(title: "远程协助", subtitle: "输入设备 ID 或局域网 IP")
-                formCard
-
-                Button {
-                    model.showHelp()
-                } label: {
-                    Text("如何获取 ID 和验证码？")
-                        .font(.system(size: 12.5))
-                        .foregroundColor(Theme.accent)
-                        .padding(.vertical, 12)
-                        .frame(maxWidth: .infinity)
+        GeometryReader { viewport in
+            ScrollViewReader { scroll in
+                ScrollView {
+                    page
                 }
-                .buttonStyle(PlainButtonStyle())
-
-                SectionLabel(text: "收藏设备", count: model.favorites.count, action: "＋ 添加") {
-                    model.editFavorite(index: -1, initial: nil)
-                }
-                favoritesCard
-
-                Text(model.recent.isEmpty ? "暂无最近连接" : "最近连接 \(model.recent.count) 台 · 点「最近连接」可一键再次连接")
-                    .font(.system(size: 11))
-                    .foregroundColor(Theme.faint)
-                    .frame(maxWidth: .infinity)
-                    .padding(.top, 12)
-                    .padding(.bottom, 16)
+                .onChange(of: editing) { _ in revealFocused(in: scroll) }
+                .onChange(of: viewport.size.height) { _ in revealFocused(in: scroll) }
+                .onChange(of: targetError) { _ in revealFocused(in: scroll) }
+                .onChange(of: err) { _ in revealFocused(in: scroll) }
             }
-            .padding(.horizontal, 16)
-            .frame(maxWidth: 680)
-            .frame(maxWidth: .infinity, alignment: .top)
         }
         .onAppear {
             // 从会话退回后清掉旧的错误提示
-            if err != nil { err = nil }
+            err = nil
+            targetError = nil
         }
+    }
+
+    // 仅聚焦、键盘尺寸和提示改变时移动。输入中允许用户自由滚动。
+    private func revealFocused(in scroll: ScrollViewProxy) {
+        guard let field = editing else { return }
+        DispatchQueue.main.async {
+            guard editing == field else { return }
+            scroll.scrollTo(field, anchor: .center)
+        }
+    }
+
+    private var page: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            V2Header(title: "远程协助", subtitle: "输入设备 ID 或局域网 IP")
+            formCard
+
+            Button {
+                model.showHelp()
+            } label: {
+                Text("如何获取 ID 和验证码？")
+                    .font(.system(size: 12.5))
+                    .foregroundColor(Theme.accent)
+                    .padding(.vertical, 12)
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(PlainButtonStyle())
+
+            SectionLabel(text: "收藏设备", count: model.favorites.count, action: "＋ 添加") {
+                model.editFavorite(index: -1, initial: nil)
+            }
+            favoritesCard
+
+            Text(model.recent.isEmpty ? "暂无最近连接" : "最近连接 \(model.recent.count) 台 · 点「最近连接」可一键再次连接")
+                .font(.system(size: 11))
+                .foregroundColor(Theme.faint)
+                .frame(maxWidth: .infinity)
+                .padding(.top, 12)
+                .padding(.bottom, 16)
+        }
+        .padding(.horizontal, 16)
+        .frame(maxWidth: 680)
+        .frame(maxWidth: .infinity, alignment: .top)
     }
 
     private var formCard: some View {
@@ -77,22 +103,34 @@ struct AssistPage: View {
             }
             .padding(.bottom, 7)
 
-            V2Field(
-                placeholder: "9 位设备 ID 或 IP",
-                text: Binding(get: { pid }, set: { next in
-                    pcode = CodeEntry.afterTargetEdit(pid, next, pcode) { key in Prefs.savedCode(keys: [key]) }
-                    pid = next
-                    err = next.count >= 9 && !DeviceIds.isEndpoint(next) && !next.contains(".")
-                        ? "设备 ID 应为 9 位数字" : nil
-                }),
-                filter: { String($0.trimmingCharacters(in: .whitespacesAndNewlines).prefix(64)) },
-                actionTitle: "下一项",
-                onAction: {
-                    if DeviceIds.isEndpoint(pid) { focusCode += 1 }
-                    else { err = "请输入 9 位设备 ID 或完整的局域网 IP 地址" }
+            VStack(alignment: .leading, spacing: 0) {
+                V2Field(
+                    placeholder: "9 位设备 ID 或 IP",
+                    text: Binding(get: { pid }, set: { next in
+                        pcode = CodeEntry.afterTargetEdit(pid, next, pcode) { key in Prefs.savedCode(keys: [key]) }
+                        pid = next
+                        err = nil
+                        targetError = next.count >= 9 && !DeviceIds.isEndpoint(next) && !next.contains(".")
+                            ? "设备 ID 应为 9 位数字" : nil
+                    }),
+                    filter: { String($0.trimmingCharacters(in: .whitespacesAndNewlines).prefix(64)) },
+                    invalid: targetError != nil,
+                    focusRequest: focusTarget,
+                    actionTitle: "下一项",
+                    onFocus: { editing = .target },
+                    onBlur: { if editing == .target { editing = nil } },
+                    onAction: {
+                        if DeviceIds.isEndpoint(pid) { focusCode += 1 }
+                        else { targetError = "请输入 9 位设备 ID 或完整的局域网 IP 地址" }
+                    }
+                )
+                .frame(maxWidth: .infinity).frame(height: 52)
+                if let message = targetError {
+                    Text(message).font(.system(size: 12)).foregroundColor(Theme.red)
+                        .fixedSize(horizontal: false, vertical: true).padding(.top, 6)
                 }
-            )
-            .frame(maxWidth: .infinity).frame(height: 52)
+            }
+            .id(Field.target)
 
             Text("电脑验证码")
                 .font(.system(size: 12.5, weight: .semibold))
@@ -100,32 +138,37 @@ struct AssistPage: View {
                 .padding(.top, 14)
                 .padding(.bottom, 7)
 
-            V2Field(
-                placeholder: "6 位数字",
-                text: Binding(get: { pcode }, set: {
-                    pcode = $0
-                    err = CodeEntry.malformed($0) ? "电脑验证码只能是 6 位数字" : nil
-                }),
-                numeric: true,
-                filter: CodeEntry.compact,
-                invalid: CodeEntry.malformed(pcode),
-                focusRequest: focusCode,
-                actionTitle: "连接",
-                onAction: { submit() }
-            )
-            .frame(maxWidth: .infinity).frame(height: 52)
+            VStack(alignment: .leading, spacing: 0) {
+                V2Field(
+                    placeholder: "6 位数字",
+                    text: Binding(get: { pcode }, set: {
+                        pcode = $0
+                        err = CodeEntry.malformed($0) ? "电脑验证码只能是 6 位数字" : nil
+                    }),
+                    numeric: true,
+                    filter: CodeEntry.compact,
+                    invalid: err != nil || CodeEntry.malformed(pcode),
+                    focusRequest: focusCode,
+                    actionTitle: "连接",
+                    onFocus: { editing = .code },
+                    onBlur: { if editing == .code { editing = nil } },
+                    onAction: { submit() }
+                )
+                .frame(maxWidth: .infinity).frame(height: 52)
 
-            if let e = err {
-                Text(e)
-                    .font(.system(size: 12))
-                    .foregroundColor(Theme.red)
-                    .padding(.top, 8)
-            }
+                if let e = err {
+                    Text(e)
+                        .font(.system(size: 12))
+                        .foregroundColor(Theme.red)
+                        .padding(.top, 8)
+                }
 
-            PrimaryButton(text: model.connecting ? "正在查找设备…" : "开始远控", enabled: canGo) {
-                submit()
+                PrimaryButton(text: model.connecting ? "正在查找设备…" : "开始远控", enabled: canGo) {
+                    submit()
+                }
+                .padding(.top, 16)
             }
-            .padding(.top, 16)
+            .id(Field.code)
         }
         .padding(.horizontal, 16)
         .padding(.top, 18)
@@ -171,9 +214,11 @@ struct AssistPage: View {
         err = nil
         let idOk = DeviceIds.isEndpoint(pid)
         if !idOk {
-            err = "请输入 9 位设备 ID（或局域网 IP，可加 :端口）"
+            targetError = "请输入 9 位设备 ID 或完整的局域网 IP 地址"
+            focusTarget += 1
         } else if !CodeEntry.valid(pcode) {
             err = "请输入电脑上的 6 位数字验证码"
+            focusCode += 1
         } else if model.connecting {
             err = "正在查找设备，请稍候…"
         } else {

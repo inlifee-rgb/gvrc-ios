@@ -657,19 +657,17 @@ struct ShortcutAddSheet: View {
                 .font(.system(size: 14))
                 .foregroundColor(Color(hex: 0xC9CED8))
                 .frame(width: 82, alignment: .leading)
-            TextField("请输入名称，最多 5 个字符", text: $name)
-                .font(.system(size: 14))
-                .foregroundColor(.white)
-                .accentColor(fsKeyActive)
-                .autocapitalization(.none)
-                .disableAutocorrection(true)
-                .padding(.horizontal, 12)
-                .frame(height: 44)
-                .background(RoundedRectangle(cornerRadius: 8).fill(Color(hex: 0x1B1D22)))
-                .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.white.opacity(0.12), lineWidth: 1))
-                .onChange(of: name) { v in
-                    if v.count > 5 { name = String(v.prefix(5)) }
-                }
+            V2Field(
+                placeholder: "最多 5 个字符",
+                text: $name,
+                filter: { String($0.prefix(5)) },
+                sessionStyle: true,
+                dialogLabel: "快捷键名称",
+                plainKeyboard: true,
+                onAction: nil
+            )
+            .frame(maxWidth: .infinity).frame(height: 46)
+            .onChange(of: name) { _ in error = nil }
         }
     }
 

@@ -215,6 +215,7 @@ struct AccountSheet: View {
                         Button("切换账号") {
                             code = ""; email = ""; error = nil; notice = nil
                             changingAccount = true
+                            loginFocus = "email"
                         }
                         .foregroundColor(Theme.accent)
                         .frame(maxWidth: .infinity).padding(.vertical, 10)
@@ -224,8 +225,9 @@ struct AccountSheet: View {
                                 .font(.system(size: 14, weight: .medium)).foregroundColor(Theme.ink)
                         } else if changingAccount {
                             Button("取消切换") {
+                                loginFocus = nil
                                 changingAccount = false
-                                email = account.snapshot.email; code = ""
+                                email = account.snapshot.email; code = ""; error = nil; notice = nil
                             }.disabled(verifying || sending)
                         }
                         signInForm
@@ -238,12 +240,25 @@ struct AccountSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    Button("完成") { presentationMode.wrappedValue.dismiss() }
+                    Button("完成") {
+                        loginFocus = nil
+                        presentationMode.wrappedValue.dismiss()
+                    }
                         .foregroundColor(Theme.accent)
                         .disabled(verifying)
                 }
+                ToolbarItemGroup(placement: .keyboard) {
+                    Button("收起") { loginFocus = nil }
+                    Spacer()
+                    if loginFocus == "email" {
+                        Button("下一项") { loginFocus = "code" }.disabled(!idle)
+                    } else if loginFocus == "code" {
+                        Button("验证并登录", action: verify).disabled(!canVerify)
+                    }
+                }
             }
         }
+        .navigationViewStyle(.stack)
         .preferredColorScheme(.light)
         .interactiveDismissDisabled(verifying)
         .onAppear {
@@ -268,6 +283,7 @@ struct AccountSheet: View {
                 TextField(loginFocus == "email" ? "" : "name@qq.com", text: $email)
                     .keyboardType(.emailAddress)
                     .focused($loginFocus, equals: "email")
+                    .accessibilityLabel("邮箱")
                     .tint(Theme.accent)
                     .disabled(!idle)
                     .onChange(of: email) { _ in
@@ -310,15 +326,16 @@ struct AccountSheet: View {
             .disabled(!canSend)
 
             VStack(alignment: .leading, spacing: 6) {
-                Text("邮箱验证码")
+                Text(CodeEntry.malformed(code) ? "邮箱验证码只能是 6 位数字" : "邮箱验证码")
                     .font(.system(size: 13, weight: .medium))
-                    .foregroundColor(Theme.ink)
+                    .foregroundColor(CodeEntry.malformed(code) ? Theme.red : Theme.ink)
                 TextField(loginFocus == "code" ? "" : "6 位数字验证码", text: Binding(get: { code }, set: {
                     code = CodeEntry.compact($0)
-                    error = CodeEntry.malformed(code) ? "邮箱验证码只能是 6 位数字" : nil
+                    error = nil
                 }))
                     .keyboardType(.numberPad)
                     .focused($loginFocus, equals: "code")
+                    .accessibilityLabel("邮箱验证码")
                     .tint(Theme.accent)
                     .disabled(verifying)
                     .onSubmit { verify() }

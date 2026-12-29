@@ -678,6 +678,7 @@ struct V2Field: UIViewRepresentable {
     var dialogLabel: String? = nil
     var plainKeyboard = false
     var onFocus: (() -> Void)? = nil
+    var onBlur: (() -> Void)? = nil
     var onAction: (() -> Void)?
 
     final class Coordinator: NSObject, UITextFieldDelegate {
@@ -719,7 +720,11 @@ struct V2Field: UIViewRepresentable {
             updateAppearance()
             owner.onFocus?()
         }
-        func textFieldDidEndEditing(_ textField: UITextField) { conceal(); updateAppearance() }
+        func textFieldDidEndEditing(_ textField: UITextField) {
+            conceal()
+            updateAppearance()
+            owner.onBlur?()
+        }
 
         @objc func changed(_ field: UITextField) {
             guard field.markedTextRange == nil else { return }
@@ -799,11 +804,13 @@ struct V2Field: UIViewRepresentable {
         field.autocapitalizationType = .none
         field.autocorrectionType = .no
         field.spellCheckingType = .no
+        field.smartQuotesType = .no
+        field.smartDashesType = .no
         field.accessibilityLabel = dialogLabel ?? (numeric ? "电脑验证码" : "设备 ID 或 IP 地址")
         field.isSecureTextEntry = numeric
         field.layer.cornerRadius = 13
         field.layer.borderWidth = 1.5
-        if sessionStyle {
+        if sessionStyle && numeric {
             let hint = UILabel(frame: CGRect(x: 0, y: 0, width: 46, height: 44))
             hint.text = "6 位"
             hint.textColor = UIColor(Glass.muted)

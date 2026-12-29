@@ -959,6 +959,7 @@ struct SecurityPage: View {
     @State private var legacy = SessionPrefs.hasLegacyPassword
     @State private var passDraft = ""
     @State private var passError: String?
+    @FocusState private var passwordFocused: Bool
 
     var body: some View {
         VStack(spacing: 0) {
@@ -1055,48 +1056,73 @@ struct SecurityPage: View {
                     ops.toast("已请求解锁，等待电脑回应")
                 }, onDismiss: { confirmUnlock = false })
             }
-            if showPassEditor {
-                ZStack {
-                    Color(hex: 0x000000, alpha: 0.62).ignoresSafeArea().onTapGesture { passDraft = ""; showPassEditor = false }
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("录入被控端开机密码")
-                            .font(.system(size: 17, weight: .bold))
-                            .foregroundColor(Glass.ink)
-                        Text(ops.passwordDevice.isEmpty ? "只保留到本次连接结束，不会自动发送" : "仅保存到本机，向当前电脑发送前须确认")
-                            .font(.system(size: 12))
-                            .foregroundColor(Glass.muted)
-                        SecureField("请输入开机密码", text: $passDraft)
-                            .textFieldStyle(RoundedBorderTextFieldStyle())
-                            .autocapitalization(.none)
-                        if let err = passError {
-                            Text(err).font(.system(size: 12)).foregroundColor(Glass.red)
-                        }
-                        HStack(spacing: 10) {
-                            Button(action: { passDraft = ""; showPassEditor = false }) {
-                                Text("取消").font(.system(size: 15)).foregroundColor(Glass.muted)
-                                    .frame(maxWidth: .infinity).frame(height: 42).background(Glass.field).cornerRadius(10)
-                            }.buttonStyle(PlainButtonStyle())
-                            Button(action: {
-                                if passDraft.isEmpty { passError = "密码不能为空"; return }
-                                if passDraft.count < 4 { passError = "密码至少 4 位"; return }
-                                if passDraft.utf16.count > 256 { passError = "密码过长"; return }
-                                guard ops.saveUnlock(passDraft) else { passError = "未能保存，请检查连接和系统存储"; return }
-                                passDraft = ""
-                                ops.toast(ops.passwordDevice.isEmpty ? "仅本次连接可用" : "已保存到本机")
-                                showPassEditor = false
-                            }) {
-                                Text("确定").font(.system(size: 15, weight: .semibold)).foregroundColor(.white)
-                                    .frame(maxWidth: .infinity).frame(height: 42).background(Glass.accent).cornerRadius(10)
-                            }.buttonStyle(PlainButtonStyle())
-                        }
-                    }
-                    .padding(18)
-                    .background(Glass.dialog)
-                    .cornerRadius(18)
-                    .padding(.horizontal, 28)
+        }
+        // 会话画布忽略键盘安全区，独立输入页跟随系统键盘调整，不改变远程画面位置。
+        .sheet(isPresented: $showPassEditor, onDismiss: clearPassDraft) {
+            passwordEditor
+        }
+    }
+
+    private func clearPassDraft() {
+        passwordFocused = false
+        passDraft = ""
+        passError = nil
+    }
+
+    private func savePassDraft() {
+        if passDraft.isEmpty { passError = "密码不能为空"; return }
+        if passDraft.count < 4 { passError = "密码至少 4 位"; return }
+        if passDraft.utf16.count > 256 { passError = "密码过长"; return }
+        guard ops.saveUnlock(passDraft) else { passError = "未能保存，请检查连接和系统存储"; return }
+        passDraft = ""
+        ops.toast(ops.passwordDevice.isEmpty ? "仅本次连接可用" : "已保存到本机")
+        showPassEditor = false
+    }
+
+    private var passwordEditor: some View {
+        NavigationView {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(passError ?? "开机密码")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundColor(passError == nil ? Glass.ink : Glass.red)
+                    SecureField(passwordFocused ? "" : "请输入开机密码", text: $passDraft)
+                        .focused($passwordFocused)
+                        .accessibilityLabel("开机密码")
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled(true)
+                        .foregroundColor(Glass.ink).tint(.white)
+                        .submitLabel(.done)
+                        .onSubmit { passwordFocused = false }
+                        .onChange(of: passDraft) { _ in passError = nil }
+                        .padding(.horizontal, 14).frame(height: 48)
+                        .background(RoundedRectangle(cornerRadius: 12).fill(Glass.field))
+                        .overlay(RoundedRectangle(cornerRadius: 12)
+                            .stroke(passwordFocused ? Glass.accent : Glass.border, lineWidth: 1.5)
+                            .allowsHitTesting(false))
+                        .contentShape(Rectangle())
+                        .onTapGesture { passwordFocused = true }
+                    Text(ops.passwordDevice.isEmpty ? "只保留到本次连接结束，不会自动发送" : "仅保存到本机，向当前电脑发送前须确认")
+                        .font(.system(size: 13)).foregroundColor(Glass.muted)
+                }
+                .padding(16).frame(maxWidth: 580)
+                .frame(maxWidth: .infinity)
+            }
+            .background(Glass.bg.ignoresSafeArea())
+            .navigationTitle("录入被控端开机密码")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { clearPassDraft(); showPassEditor = false }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("确定", action: savePassDraft).disabled(passDraft.isEmpty)
                 }
             }
         }
+        .navigationViewStyle(.stack)
+        .preferredColorScheme(.dark)
+        .tint(Glass.accent)
     }
 }
 

@@ -16,14 +16,13 @@ struct FileTransferPage: View {
     let onClose: () -> Void
 
     @State private var tab = 0            // 0=传输中 1=已接收 2=已发送 3=浏览被控端目录
-    @State private var dirInput: String = ""
-    @State private var showDirDialog = false
-    @State private var dirAction: DirAction = .mkdir
-    @State private var renameTarget: RemoteEntry? = nil
-    @State private var deleteTarget: RemoteEntry?
+    @State private var editSelection: DirectorySelection?
+    @State private var deleteSelection: DirectorySelection?
     @State private var shareUrl: URL? = nil
 
-    enum DirAction { case mkdir, rename }
+    private func selection(_ entry: RemoteEntry? = nil) -> DirectorySelection {
+        DirectorySelection(peer: manager.peer, path: manager.dirPath, entry: entry)
+    }
 
     private var active: [TransferRecord] {
         manager.records.filter { $0.state == .waiting || $0.state == .running || $0.state == .paused }
@@ -36,32 +35,59 @@ struct FileTransferPage: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            // 标题栏
-            HStack(spacing: 10) {
-                Image(systemName: "folder.badge.arrow.up.and.down")
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundColor(Glass.accent)
-                Text("文件传输")
-                    .font(.system(size: 18, weight: .bold))
-                    .foregroundColor(Glass.ink)
-                Spacer(minLength: 0)
-                Button(action: onClose) {
-                    ZStack {
-                        Circle().fill(Glass.field)
-                        Image(systemName: "xmark").font(.system(size: 13, weight: .bold)).foregroundColor(Glass.ink)
-                    }
-                    .frame(width: 30, height: 30)
-                }
-                .buttonStyle(PlainButtonStyle())
+        GeometryReader { space in
+            page(compact: space.size.height < 375)
+        }
+        .alert("从电脑永久删除？", isPresented: Binding(
+            get: { deleteSelection != nil }, set: { if !$0 { deleteSelection = nil } }
+        ), presenting: deleteSelection) { selected in
+            Button("取消", role: .cancel) {}
+            Button("永久删除", role: .destructive) {
+                guard let item = selected.entry,
+                      selected.isCurrent(peer: manager.peer, path: manager.dirPath, entries: manager.entries, busy: manager.busyDir)
+                else { manager.dirMessage = "目录状态已变，请重新选择"; return }
+                manager.delete(item)
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 14)
-            .padding(.bottom, 12)
+        } message: { selected in
+            if let item = selected.entry {
+                Text(item.isDir ? "将删除「\(item.name)」及其中所有内容，无法撤销。" : "将删除「\(item.name)」，无法撤销。")
+            }
+        }
+        .sheet(item: $editSelection) { selected in
+            DirectoryNameSheet(manager: manager, selection: selected)
+        }
+        .sheet(isPresented: Binding(get: { shareUrl != nil }, set: { if !$0 { shareUrl = nil } })) {
+            if let u = shareUrl { ShareSheet(url: u) }
+        }
+    }
 
-            // 三大真入口（对齐 UU 图三）
-            HStack(spacing: 8) {
-                EntryButton(title: "发送照片&视频", icon: "photo.on.rectangle.angled", tint: Glass.accent) {
+    private var closeButton: some View {
+        Button(action: onClose) {
+            ZStack {
+                Circle().fill(Glass.field).frame(width: 30, height: 30)
+                Image(systemName: "xmark").font(.system(size: 13, weight: .bold)).foregroundColor(Glass.ink)
+            }
+            .frame(width: 44, height: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(PlainButtonStyle()).accessibilityLabel("关闭文件传输")
+    }
+
+    private func page(compact: Bool) -> some View {
+        VStack(spacing: 0) {
+            if !compact {
+                HStack(spacing: 10) {
+                    Image(systemName: "folder.badge.arrow.up.and.down")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundColor(Glass.accent)
+                    Text("文件传输").font(.system(size: 18, weight: .bold)).foregroundColor(Glass.ink)
+                    Spacer(minLength: 0)
+                    closeButton
+                }
+                .padding(.leading, 16).padding(.trailing, 8).padding(.vertical, 4)
+            }
+
+            HStack(spacing: compact ? 4 : 8) {
+                EntryButton(compact: compact, title: "发送照片&视频", icon: "photo.on.rectangle.angled", tint: Glass.accent) {
                     // 0.8.21：直接从顶层控制器 present 系统选择器，不再塞进 SwiftUI .sheet（避免 host proxy 释放闪退）
                     let peer = manager.peer
                     SystemPickerHost.present(kind: .photos, onPick: { items in
@@ -69,38 +95,39 @@ struct FileTransferPage: View {
                         tab = 0
                     }, onCancel: {})
                 }
-                EntryButton(title: "发送文件", icon: "doc.fill", tint: Glass.green) {
+                EntryButton(compact: compact, title: "发送文件", icon: "doc.fill", tint: Glass.green) {
                     let peer = manager.peer
                     SystemPickerHost.present(kind: .files, onPick: { items in
                         manager.upload(sources: items, selectedPeer: peer)
                         tab = 0
                     }, onCancel: {})
                 }
-                EntryButton(title: "从电脑下载", icon: "arrow.down.to.line", tint: Color(hex: 0x3B82F6)) {
+                EntryButton(compact: compact, title: "从电脑下载", icon: "arrow.down.to.line", tint: Color(hex: 0x3B82F6)) {
                     tab = 3
-                    manager.requestDir("")
+                    if !manager.busyDir { manager.requestDir("") }
                 }
+                if compact { closeButton }
             }
-            .padding(.horizontal, 14)
-            .padding(.bottom, 12)
+            .padding(.leading, 12).padding(.trailing, compact ? 4 : 12)
+            .padding(.bottom, compact ? 0 : 10)
 
             // 页签（UI v2：分段控件）
             HStack(spacing: 2) {
                 TabChip(title: "传输中\(active.isEmpty ? "" : " \(active.count)")", active: tab == 0) { tab = 0 }
                 TabChip(title: "已接收", active: tab == 1) { tab = 1 }
                 TabChip(title: "已发送", active: tab == 2) { tab = 2 }
-                TabChip(title: "电脑目录", active: tab == 3) { tab = 3; if manager.entries.isEmpty { manager.requestDir(manager.dirPath) } }
+                TabChip(title: "电脑目录", active: tab == 3) { tab = 3; if manager.entries.isEmpty && !manager.busyDir { manager.requestDir(manager.dirPath) } }
             }
             .padding(3)
             .background(Glass.field)
             .cornerRadius(11)
             .padding(.horizontal, 14)
-            .padding(.bottom, 8)
+            .padding(.bottom, compact ? 0 : 8)
 
             // 内容区
             ZStack {
                 if tab == 3 {
-                    dirBrowser
+                    dirBrowser(compact: compact)
                 } else {
                     let list = tab == 0 ? active : (tab == 1 ? received : sent)
                     if list.isEmpty {
@@ -128,45 +155,20 @@ struct FileTransferPage: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            // 底部路径说明（对齐 UU / REA）
-            VStack(spacing: 3) {
-                Text("PC 端接收目录：下载\\GVRC 接收 · 手机端接收目录：GVRC 接收")
-                    .font(.system(size: 11))
-                    .foregroundColor(Glass.muted)
-                if !manager.dirMessage.isEmpty {
-                    Text(manager.dirMessage)
-                        .font(.system(size: 11))
-                        .foregroundColor(Glass.accent)
-                        .lineLimit(2)
+            if !compact || !manager.dirMessage.isEmpty {
+                VStack(spacing: 3) {
+                    if !compact {
+                        Text("电脑接收目录：下载\\GVRC 接收 · 本机接收目录：GVRC 接收")
+                            .font(.system(size: 11)).foregroundColor(Glass.muted)
+                    }
+                    if !manager.dirMessage.isEmpty {
+                        Text(manager.dirMessage)
+                            .font(.system(size: 11)).foregroundColor(Glass.accent)
+                            .lineLimit(compact ? 1 : 2)
+                    }
                 }
+                .padding(.horizontal, 12).padding(.vertical, compact ? 1 : 8)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-        }
-        .alert("从电脑永久删除？", isPresented: Binding(
-            get: { deleteTarget != nil }, set: { if !$0 { deleteTarget = nil } }
-        ), presenting: deleteTarget) { item in
-            Button("取消", role: .cancel) {}
-            Button("永久删除", role: .destructive) { manager.delete(item) }
-        } message: { item in
-            Text(item.isDir ? "将删除「\(item.name)」及其中所有内容，无法撤销。" : "将删除「\(item.name)」，无法撤销。")
-        }
-        .alert("目录操作", isPresented: $showDirDialog) {
-            TextField(dirAction == .mkdir ? "新文件夹名" : "新名称", text: $dirInput)
-            Button("取消", role: .cancel) { dirInput = "" }
-            Button("确定") {
-                let v = dirInput.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !v.isEmpty {
-                    if dirAction == .mkdir { manager.mkdir(v) }
-                    else if let t = renameTarget { manager.rename(t, to: v) }
-                }
-                dirInput = ""; renameTarget = nil
-            }
-        } message: {
-            Text(dirAction == .mkdir ? "在被控端当前目录下新建文件夹" : "重命名被控端文件/文件夹")
-        }
-        .sheet(isPresented: Binding(get: { shareUrl != nil }, set: { if !$0 { shareUrl = nil } })) {
-            if let u = shareUrl { ShareSheet(url: u) }
         }
     }
 
@@ -234,34 +236,37 @@ struct FileTransferPage: View {
 
     // MARK: - 被控端目录浏览器
 
-    private var dirBrowser: some View {
+    private func dirBrowser(compact: Bool) -> some View {
         VStack(spacing: 0) {
             HStack(spacing: 6) {
                 Button { manager.goUp() } label: {
                     Image(systemName: "arrow.up.left").font(.system(size: 13)).foregroundColor(Glass.ink)
-                        .frame(width: 30, height: 28).background(Glass.field).cornerRadius(8)
+                        .frame(width: 38, height: 36).background(Glass.field).cornerRadius(8)
                 }
-                .buttonStyle(PlainButtonStyle())
+                .buttonStyle(PlainButtonStyle()).accessibilityLabel("上级目录")
+                .disabled(manager.dirPath.isEmpty || manager.busyDir)
                 Text(manager.dirPath.isEmpty ? "此电脑" : manager.dirPath)
                     .font(.system(size: 12, weight: .medium))
                     .foregroundColor(Glass.muted)
                     .lineLimit(1)
                 Spacer(minLength: 4)
                 Button {
-                    dirAction = .mkdir; dirInput = ""; showDirDialog = true
+                    editSelection = selection()
                 } label: {
                     Image(systemName: "folder.badge.plus").font(.system(size: 14)).foregroundColor(Glass.accent)
-                        .frame(width: 30, height: 28).background(Glass.field).cornerRadius(8)
+                        .frame(width: 38, height: 36).background(Glass.field).cornerRadius(8)
                 }
-                .buttonStyle(PlainButtonStyle())
+                .buttonStyle(PlainButtonStyle()).accessibilityLabel("新建文件夹")
+                .disabled(manager.dirPath.isEmpty || manager.busyDir)
+                .opacity(manager.dirPath.isEmpty || manager.busyDir ? 0.45 : 1)
                 Button { manager.requestDir(manager.dirPath) } label: {
                     Image(systemName: "arrow.clockwise").font(.system(size: 12)).foregroundColor(Glass.ink)
-                        .frame(width: 30, height: 28).background(Glass.field).cornerRadius(8)
+                        .frame(width: 38, height: 36).background(Glass.field).cornerRadius(8)
                 }
-                .buttonStyle(PlainButtonStyle())
+                .buttonStyle(PlainButtonStyle()).accessibilityLabel("刷新目录").disabled(manager.busyDir)
             }
             .padding(.horizontal, 14)
-            .padding(.bottom, 8)
+            .padding(.vertical, compact ? 1 : 4)
 
             if manager.busyDir {
                 ProgressView().padding(.vertical, 20)
@@ -292,7 +297,7 @@ struct FileTransferPage: View {
                                         manager.requestDir(e.path)
                                     } label: {
                                         Image(systemName: "chevron.right").font(.system(size: 12)).foregroundColor(Glass.chevron)
-                                            .frame(width: 28, height: 28)
+                                            .frame(width: 38, height: 36).contentShape(Rectangle())
                                     }
                                     .buttonStyle(PlainButtonStyle())
                                 } else {
@@ -309,17 +314,17 @@ struct FileTransferPage: View {
                                 }
                                 if e.name != ".." {
                                     Menu {
-                                        Button("重命名") { dirAction = .rename; renameTarget = e; dirInput = e.name; showDirDialog = true }
-                                        Button("删除", role: .destructive) { deleteTarget = e }
+                                        Button("重命名") { editSelection = selection(e) }
+                                        Button("删除", role: .destructive) { deleteSelection = selection(e) }
                                     } label: {
                                         Image(systemName: "ellipsis.circle").font(.system(size: 15)).foregroundColor(Glass.muted)
-                                            .frame(width: 28, height: 28)
+                                            .frame(width: 38, height: 36).contentShape(Rectangle())
                                     }
                                     .buttonStyle(PlainButtonStyle())
                                 }
                             }
                             .padding(.horizontal, 14)
-                            .padding(.vertical, 9)
+                            .padding(.vertical, compact ? 2 : 8)
                             .contentShape(Rectangle())
                             .onTapGesture {
                                 if e.isDir { manager.requestDir(e.path) }
@@ -343,25 +348,145 @@ struct FileTransferPage: View {
     }
 }
 
+private struct DirectorySelection: Identifiable {
+    let id = UUID()
+    let peer: String
+    let path: String
+    let entry: RemoteEntry?
+
+    func isCurrent(peer: String, path: String, entries: [RemoteEntry], busy: Bool) -> Bool {
+        guard !busy, !path.isEmpty, peer == self.peer, path == self.path else { return false }
+        guard let item = entry else { return true }
+        return item.name != ".." && entries.contains { candidate in
+            candidate.path == item.path && candidate.isDir == item.isDir &&
+                candidate.size == item.size && candidate.mtime == item.mtime
+        }
+    }
+
+    func problem(_ value: String, entries: [RemoteEntry]) -> String? {
+        if value.isEmpty { return nil }
+        if value.utf16.count > 255 { return "名称最多 255 个字符" }
+        if value.hasSuffix(".") { return "名称不能以句点结尾" }
+        if value.unicodeScalars.contains(where: { $0.value < 32 || "\\/:*?\"<>|".unicodeScalars.contains($0) }) {
+            return "名称含有不可用字符"
+        }
+        if let entry = entry, value.caseInsensitiveCompare(entry.name) == .orderedSame { return nil }
+        if entries.contains(where: { $0.name.caseInsensitiveCompare(value) == .orderedSame }) {
+            return "此名称已存在"
+        }
+        return nil
+    }
+
+    func canSubmit(_ value: String, entries: [RemoteEntry]) -> Bool {
+        guard !value.isEmpty, problem(value, entries: entries) == nil else { return false }
+        guard let entry = entry else { return true }
+        return value.caseInsensitiveCompare(entry.name) != .orderedSame
+    }
+}
+
+private struct DirectoryNameSheet: View {
+    @ObservedObject var manager: FileTransferManager
+    let selection: DirectorySelection
+    @Environment(\.dismiss) private var dismiss
+    @State private var draft: String
+    @State private var sent = false
+
+    init(manager: FileTransferManager, selection: DirectorySelection) {
+        self.manager = manager
+        self.selection = selection
+        _draft = State(initialValue: selection.entry?.name ?? "")
+    }
+
+    private var name: String { draft.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var current: Bool {
+        selection.isCurrent(peer: manager.peer, path: manager.dirPath, entries: manager.entries, busy: manager.busyDir)
+    }
+    private var issue: String? {
+        if !current { return "目录状态已变，请返回后重新选择" }
+        return selection.problem(name, entries: manager.entries)
+    }
+    private var ready: Bool {
+        !sent && current && selection.canSubmit(name, entries: manager.entries)
+    }
+
+    private func submit() {
+        guard ready else { return }
+        sent = true
+        if let item = selection.entry { manager.rename(item, to: name) }
+        else { manager.mkdir(name) }
+        dismiss()
+    }
+
+    var body: some View {
+        NavigationView {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(issue ?? "名称")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundColor(issue == nil ? Glass.ink : Glass.red)
+                    V2Field(
+                        placeholder: selection.entry == nil ? "新文件夹名" : "新名称",
+                        text: $draft,
+                        sessionStyle: true,
+                        invalid: issue != nil,
+                        actionTitle: "确定",
+                        dialogLabel: "名称",
+                        plainKeyboard: true,
+                        onAction: { submit() }
+                    )
+                    .frame(maxWidth: .infinity).frame(height: 48)
+                    Text(selection.path)
+                        .font(.system(size: 12)).foregroundColor(Glass.muted)
+                        .lineLimit(2).truncationMode(.middle)
+                }
+                .padding(16).frame(maxWidth: 580)
+                .frame(maxWidth: .infinity)
+            }
+            .background(Glass.bg.ignoresSafeArea())
+            .navigationTitle(selection.entry == nil ? "新建文件夹" : "重命名")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) { Button("确定", action: submit).disabled(!ready) }
+            }
+        }
+        .navigationViewStyle(.stack)
+        .preferredColorScheme(.dark)
+        .tint(Glass.accent)
+    }
+}
+
+
 // MARK: - 子组件
 
 private struct EntryButton: View {
+    let compact: Bool
     let title: String
     let icon: String
     let tint: Color
     let action: () -> Void
     var body: some View {
         Button(action: action) {
-            VStack(spacing: 7) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 10).fill(tint.opacity(0.16))
-                    Image(systemName: icon).font(.system(size: 17, weight: .semibold)).foregroundColor(tint)
+            Group {
+                if compact {
+                    HStack(spacing: 4) {
+                        Image(systemName: icon).font(.system(size: 14)).foregroundColor(tint)
+                        Text(title).font(.system(size: 12, weight: .medium)).foregroundColor(Glass.ink)
+                            .lineLimit(1).minimumScaleFactor(0.8)
+                    }.frame(height: 38)
+                } else {
+                    VStack(spacing: 7) {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 10).fill(tint.opacity(0.16))
+                            Image(systemName: icon).font(.system(size: 17, weight: .semibold)).foregroundColor(tint)
+                        }
+                        .frame(width: 36, height: 36)
+                        Text(title).font(.system(size: 11, weight: .medium)).foregroundColor(Glass.ink)
+                            .lineLimit(1).minimumScaleFactor(0.85)
+                    }.padding(.vertical, 12)
                 }
-                .frame(width: 36, height: 36)
-                Text(title).font(.system(size: 11, weight: .medium)).foregroundColor(Glass.ink).lineLimit(1)
             }
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 12)
             .background(Glass.card)
             .cornerRadius(14)
         }
