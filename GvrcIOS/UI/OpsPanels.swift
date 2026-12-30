@@ -1408,7 +1408,8 @@ struct GuidePage: View {
                     OpsCard {
                         OpsRow(title: "单指轻点", sub: "在被控端对应位置单击左键")
                         OpsDivider()
-                        OpsRow(title: "单指长按", sub: "弹出右键菜单（按住约 0.5 秒）")
+                        OpsRow(title: "按住目标，另一指轻点", sub: "在第一指按住的位置单击右键，第二指可点画面任意处")
+                        OpsRow(title: "单指长按", sub: "按住约 0.5 秒后原地松手，单击右键")
                         OpsDivider()
                         OpsRow(title: "单指滑动", sub: "原始比例下滚动页面，左右滑动可横向滚动表格")
                         OpsDivider()
@@ -1417,7 +1418,7 @@ struct GuidePage: View {
                         OpsDivider()
                         OpsRow(title: "双指捏合", sub: "缩放 1× 到 8×，放大后单指移动画面")
                         OpsDivider()
-                        OpsRow(title: "双指平行滑动", sub: "上下或左右滚动页面，放大后也可用")
+                        OpsRow(title: "双指平行滑动", sub: "上下或左右滚动页面。要缩放时先抬手，再捏合")
                     }
                     OpsGroupLabel("虚拟鼠标")
                     OpsCard {
@@ -1431,7 +1432,7 @@ struct GuidePage: View {
                     }
                     OpsGroupLabel("键盘")
                     OpsCard {
-                        OpsRow(title: "底部「键盘」", sub: "输入法（系统软键盘 Unicode 直输）/ 快捷键 / 电脑键盘（含 F1-F12 与组合键）")
+                        OpsRow(title: "底部「键盘」", sub: "默认直接输入，中文选词后上屏。可切到快捷键或电脑键盘")
                         OpsDivider()
                         OpsRow(title: "底部「展示所有窗口」", sub: "向被控端发送 Win+Tab 任务视图快捷键（与 Windows 一致）")
                         OpsDivider()

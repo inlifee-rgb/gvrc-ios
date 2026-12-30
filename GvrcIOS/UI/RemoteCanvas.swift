@@ -204,7 +204,7 @@ final class RemoteCanvasUIView: UIView {
 
     func configure(videoW: CGFloat, videoH: CGFloat, scaleFill: Bool, topPad: CGFloat,
                    viewOnly: Bool, virtualMouse: Bool, smartMouse: Bool, freeDrag: Bool,
-                   onCursor: ((Float, Float) -> Void)?, onActivity: (() -> Void)?) {
+                   onCursor: ((Float, Float) -> Void)?, onActivity: (() -> Void)?, onGesture: @escaping (String) -> Void) {
         if self.freeDrag != freeDrag || touchView.virtualMouse != (virtualMouse && !viewOnly) {
             stopFling()
         }
@@ -219,6 +219,7 @@ final class RemoteCanvasUIView: UIView {
         touchView.smartMouse = smartMouse
         touchView.onCursor = onCursor
         touchView.onActivity = onActivity
+        touchView.onGesture = onGesture
         recomputeGeometry()
         clampPan()
         applyTransform()
@@ -378,6 +379,7 @@ struct RemoteCanvas: UIViewRepresentable {
     let controller: ZoomController
     let onCursor: (Float, Float) -> Void
     let onActivity: () -> Void
+    let onGesture: (String) -> Void
 
     func makeUIView(context: Context) -> RemoteCanvasUIView {
         let v = RemoteCanvasUIView(engine: engine, videoLayer: engine.decoder.layer)
@@ -385,7 +387,7 @@ struct RemoteCanvas: UIViewRepresentable {
         controller.canvas = v
         v.configure(videoW: videoW, videoH: videoH, scaleFill: scaleFill, topPad: topPad,
                     viewOnly: viewOnly, virtualMouse: virtualMouse, smartMouse: smartMouse, freeDrag: freeDrag,
-                    onCursor: onCursor, onActivity: onActivity)
+                    onCursor: onCursor, onActivity: onActivity, onGesture: onGesture)
         return v
     }
 
@@ -394,6 +396,6 @@ struct RemoteCanvas: UIViewRepresentable {
         controller.canvas = uiView
         uiView.configure(videoW: videoW, videoH: videoH, scaleFill: scaleFill, topPad: topPad,
                          viewOnly: viewOnly, virtualMouse: virtualMouse, smartMouse: smartMouse, freeDrag: freeDrag,
-                         onCursor: onCursor, onActivity: onActivity)
+                         onCursor: onCursor, onActivity: onActivity, onGesture: onGesture)
     }
 }

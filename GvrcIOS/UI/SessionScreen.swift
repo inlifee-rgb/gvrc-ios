@@ -44,6 +44,55 @@ private struct SignalBadgeView: View {
     }
 }
 
+/// 只有提示条订阅文字变化。同方向滚动仅延长显示时间，不重建远程画面。
+private final class GestureFeedback: ObservableObject {
+    @Published private(set) var label = ""
+    private var lastAt: TimeInterval = 0
+
+    func show(_ value: String) {
+        lastAt = ProcessInfo.processInfo.systemUptime
+        if label != value { label = value }
+    }
+
+    @MainActor func expire() async {
+        while !Task.isCancelled {
+            let left = lastAt + 0.82 - ProcessInfo.processInfo.systemUptime
+            if left <= 0 {
+                label = ""
+                return
+            }
+            try? await Task.sleep(nanoseconds: UInt64(left * 1_000_000_000))
+        }
+    }
+
+    func clear() { if !label.isEmpty { label = "" } }
+}
+
+private struct GestureHint: View {
+    @ObservedObject var feedback: GestureFeedback
+
+    var body: some View {
+        HStack(spacing: 7) {
+            Circle().fill(Color(hex: 0xC0ABFF)).frame(width: 6, height: 6)
+            Text(feedback.label)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundColor(.white)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .background(Color(hex: 0x1D1B2C, alpha: 0.93))
+        .clipShape(Capsule())
+        .opacity(feedback.label.isEmpty ? 0 : 1)
+        .allowsHitTesting(false)
+        .accessibilityHidden(feedback.label.isEmpty)
+        .task(id: feedback.label) {
+            if !feedback.label.isEmpty { await feedback.expire() }
+        }
+        .onDisappear { feedback.clear() }
+    }
+}
+
 struct SessionScreen: View {
     let req: SessionRequest
     @ObservedObject var model: AppModel
@@ -61,6 +110,12 @@ struct SessionScreen: View {
     @State private var retryInputError = false
     @State private var toolbarVisible = true
     @StateObject private var zoomCtl = ZoomController()
+    @State private var gestures = GestureFeedback()
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+
+    private var canShowGesture: Bool {
+        engine.state == .connected && !paused && !showSwitch && ops.panel.isEmpty && ops.notice == nil
+    }
     @State private var kbTab = 0      // 0 输入法(inputAccessoryView 页签条) / 1 快捷键 / 2 电脑键盘
     @State private var uiTimer: Timer?
     @StateObject private var pip = PipController()
@@ -125,7 +180,8 @@ struct SessionScreen: View {
                         ops.lastNx = nx
                         ops.lastNy = ny
                     },
-                    onActivity: { markActivity() }
+                    onActivity: { markActivity() },
+                    onGesture: gestures.show
                 )
                 .overlay(alignment: .topTrailing) {
                     zoomButton(in: geometry.size)
@@ -251,6 +307,9 @@ struct SessionScreen: View {
                             }
                         }
                         Spacer(minLength: 0)
+                        if canShowGesture && showKbPanel && verticalSizeClass == .compact {
+                            GestureHint(feedback: gestures).frame(width: 98, height: 48)
+                        }
                     }
                     .padding(.horizontal, 10)
                     .padding(.top, 4)
@@ -262,6 +321,15 @@ struct SessionScreen: View {
                             endPoint: .bottom
                         )
                     )
+                    if canShowGesture && !(showKbPanel && verticalSizeClass == .compact) {
+                        GeometryReader { area in
+                            GestureHint(feedback: gestures)
+                                .frame(maxWidth: .infinity, alignment: area.size.width < 440 ? .leading : .center)
+                                .padding(.horizontal, 12)
+                        }
+                        .frame(height: 32)
+                        .allowsHitTesting(false)
+                    }
                     Spacer(minLength: 0)
                 }
             }
