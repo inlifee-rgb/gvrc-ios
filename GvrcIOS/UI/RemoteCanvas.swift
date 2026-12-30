@@ -78,7 +78,7 @@ struct KeyboardDock {
     }
 }
 
-/// 缩放状态控制器：只在手势结束 / 重置时更新 @Published zoom（供「1.5× · 还原」浮标显示）；
+/// 缩放状态控制器：手势结束或重置时才向操作面板同步缩放状态。
 /// 连续捏合与单指平移全部由 UIKit 直接改 CALayer transform，不触发 SwiftUI 视图树重算，保证跟手丝滑。
 final class ZoomController: ObservableObject {
     @Published var zoom: CGFloat = 1
@@ -96,6 +96,9 @@ final class ZoomController: ObservableObject {
             self.crowded = self.requestedCrowded
         }
     }
+
+    var canRestore: Bool { zoom > 1.001 || moved }
+    var canFill: Bool { (canvas?.fillZoom ?? 1) > 1.22 }
 
     func fill() { canvas?.fillViewport() }
 
@@ -437,6 +440,13 @@ final class RemoteCanvasUIView: UIView {
         applyTransform()
     }
 
+    // 使用实际画布尺寸，面板自身的高度和安全区不能改变铺满比例。
+    fileprivate var fillZoom: CGFloat {
+        guard contentSize.width > 1, contentSize.height > 1 else { return 1 }
+        let ratio = max(bounds.width / contentSize.width, (bounds.height - topPad) / contentSize.height)
+        return min(8, max(1, ratio))
+    }
+
     func fillViewport() {
         guard contentSize.width > 1, contentSize.height > 1 else { return }
         stopFling()
@@ -445,8 +455,7 @@ final class RemoteCanvasUIView: UIView {
         setMoved(false)
         pinching = false
         pan = .zero
-        let ratio = max(bounds.width / contentSize.width, (bounds.height - topPad) / contentSize.height)
-        zoom = min(8, max(1, ratio))
+        zoom = fillZoom
         applyTransform()
         zoomController?.update(zoom)
     }

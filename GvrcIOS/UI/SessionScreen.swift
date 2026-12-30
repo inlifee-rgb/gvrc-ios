@@ -155,7 +155,7 @@ struct SessionScreen: View {
     }
 
     private var hideHeader: Bool {
-        showKbPanel && (zoomCtl.crowded || zoomCtl.zoom > 1.001 || zoomCtl.moved)
+        showKbPanel && (zoomCtl.crowded || zoomCtl.canRestore)
     }
 
     private var canUseWheel: Bool {
@@ -201,9 +201,6 @@ struct SessionScreen: View {
                     onActivity: { markActivity() },
                     onGesture: gestures.show
                 )
-                .overlay(alignment: .topTrailing) {
-                    zoomButton(in: geometry.size)
-                }
                 .allowsHitTesting(engine.state == .connected && !paused)
                 .overlay {
                     if engine.state != .connected { Color.black.ignoresSafeArea() }
@@ -217,7 +214,7 @@ struct SessionScreen: View {
                     ThumbWheel(onActivity: { ops.lastActivityAt = Date() }, onWheel: scrollWheel)
                         .padding(.leading, ops.keyMapping && !keysBelow ? 166 : 8)
                         .padding(.trailing, ops.showMouseButtons ? 66 : 8)
-                        .padding(.top, 112)
+                        .padding(.top, 76)
                         .padding(.bottom, keysBelow ? 236 : 70)
                 }
             }
@@ -361,13 +358,10 @@ struct SessionScreen: View {
                         )
                     )
                     if canShowGesture && !(showKbPanel && verticalSizeClass == .compact) {
-                        GeometryReader { area in
-                            GestureHint(feedback: gestures)
-                                .frame(maxWidth: .infinity, alignment: area.size.width < 440 ? .leading : .center)
-                                .padding(.horizontal, 12)
-                        }
-                        .frame(height: 32)
-                        .allowsHitTesting(false)
+                        GestureHint(feedback: gestures)
+                            .padding(.horizontal, 12)
+                            .frame(maxWidth: .infinity, minHeight: 32)
+                            .allowsHitTesting(false)
                     }
                     Spacer(minLength: 0)
                 }
@@ -707,7 +701,11 @@ struct SessionScreen: View {
                     .onTapGesture { ops.panel = ""; markActivity() }
                 ZStack(alignment: .topTrailing) {
                     // Retain the root scroll position while visiting a settings page.
-                    OpsMainPage(ops: ops)
+                    OpsMainPage(ops: ops, canRestore: zoomCtl.canRestore, canFill: zoomCtl.canFill) {
+                        markActivity()
+                        if zoomCtl.canRestore { zoomCtl.reset() } else { zoomCtl.fill() }
+                        ops.panel = ""
+                    }
                         .opacity(ops.panel == "ops" ? 1 : 0)
                         .accessibilityHidden(ops.panel != "ops")
                         .allowsHitTesting(ops.panel == "ops")
@@ -722,32 +720,6 @@ struct SessionScreen: View {
                     .padding([.bottom, .trailing], gap)
             }
             .frame(width: w, height: h)
-        }
-    }
-
-    @ViewBuilder
-    private func zoomButton(in size: CGSize) -> some View {
-        let width = CGFloat(engine.videoW > 0 ? engine.videoW : (engine.stats.videoW > 0 ? engine.stats.videoW : 16))
-        let height = CGFloat(engine.videoH > 0 ? engine.videoH : (engine.stats.videoH > 0 ? engine.stats.videoH : 9))
-        let ratio = (width / max(height, 1)) * max(size.height - (ops.adaptiveSafe ? 52 : 0), 1) / max(size.width, 1)
-        let zoomed = zoomCtl.zoom > 1.001 || zoomCtl.moved
-        if engine.state == .connected && !shortcutEditing && !showKbPanel && ops.panel.isEmpty &&
-            (zoomed || (toolbarVisible && !ops.scaleFill && max(ratio, 1 / max(ratio, 0.01)) > 1.22)) {
-            Button {
-                markActivity()
-                if zoomed { zoomCtl.reset() } else { zoomCtl.fill() }
-            } label: {
-                Text(zoomed ? String(format: "%.1f× · 还原", zoomCtl.zoom) : "铺满画面")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundColor(.white)
-                    .padding(.horizontal, 15)
-                    .frame(minHeight: 40)
-                    .background(Color(hex: 0x171A23, alpha: 0.88))
-                    .clipShape(Capsule())
-            }
-            .buttonStyle(PlainButtonStyle())
-            .padding(.top, size.height > size.width ? 110 : 66)
-            .padding(.trailing, 16)
         }
     }
 

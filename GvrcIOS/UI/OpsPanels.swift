@@ -618,6 +618,10 @@ struct PanelCloseButton: View {
 
 struct OpsMainPage: View {
     @ObservedObject var ops: OpsState
+    let canRestore: Bool
+    let canFill: Bool
+    let onViewportAction: () -> Void
+
     private var quickColumns: [GridItem] {
         let count = 5 + (ops.micQuickBar ? 1 : 0) + (ops.fastSwitch ? 1 : 0)
         let columns = count == 5 ? 5 : (count == 6 ? 3 : 4)
@@ -631,7 +635,25 @@ struct OpsMainPage: View {
                 Text("操作")
                     .font(.system(size: 20, weight: .bold))
                     .foregroundColor(Glass.ink)
-                Spacer()
+                Spacer(minLength: 4)
+                if canRestore || canFill {
+                    Button(action: onViewportAction) {
+                        HStack(spacing: 5) {
+                            Image(systemName: canRestore ? "arrow.counterclockwise" : "arrow.up.left.and.arrow.down.right")
+                                .font(.system(size: 15, weight: .medium))
+                                .accessibilityHidden(true)
+                            Text(canRestore ? "画面复位" : "铺满画面")
+                                .font(.system(size: 14, weight: .medium))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
+                        }
+                        .foregroundColor(Glass.accent)
+                        .padding(.horizontal, 8)
+                        .frame(height: 48)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(PlainButtonStyle())
+                }
                 PanelCloseButton { ops.panel = "" }
             }
             .padding(.leading, 16)
@@ -1425,7 +1447,7 @@ struct GuidePage: View {
                         OpsDivider()
                         OpsRow(title: "单指滑动", sub: "原始比例下滚动页面，左右滑动可横向滚动表格")
                         OpsDivider()
-                        OpsRow(title: "放大后单指拖动", sub: "慢拖停稳后松手，可为键盘留空。快甩后轻按可停，点「还原」复位")
+                        OpsRow(title: "放大后单指拖动", sub: "慢拖可为键盘留空，快甩后轻按可停。点「操作」里的「画面复位」回到原位")
                         OpsDivider()
                         OpsRow(title: "长按后拖动", sub: "选择文字或拖动窗口")
                         OpsDivider()
