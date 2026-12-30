@@ -126,6 +126,7 @@ struct KeyboardPageStrip: UIViewRepresentable {
 struct RemoteKeyboardInput: View {
     let engine: SessionEngine
     @Binding var tab: Int
+    @Binding var presented: Bool
     let onClose: () -> Void
     @State private var attached = false
     @State private var ready = false
@@ -133,7 +134,7 @@ struct RemoteKeyboardInput: View {
 
     var body: some View {
         ZStack(alignment: .bottom) {
-            KeyboardBar(engine: engine, tab: $tab, onClose: onClose, attachment: { value in
+            KeyboardBar(engine: engine, tab: $tab, presented: $presented, onClose: onClose, attachment: { value in
                 attached = value
             })
             .id(focusAttempt)
@@ -166,6 +167,7 @@ struct RemoteKeyboardInput: View {
 struct KeyboardBar: UIViewRepresentable {
     let engine: SessionEngine
     @Binding var tab: Int
+    @Binding var presented: Bool
     var onClose: () -> Void
     var attachment: (Bool) -> Void
 
@@ -215,6 +217,8 @@ struct KeyboardBar: UIViewRepresentable {
 
     func updateUIView(_ uiView: UITextField, context: Context) {
         let binding = _tab
+        let visible = _presented
+        context.coordinator.acceptingInput = { visible.wrappedValue && binding.wrappedValue == 0 }
         context.coordinator.setTab = { binding.wrappedValue = $0 }
         context.coordinator.close = onClose
         context.coordinator.accessory?.setSelected(tab)
@@ -232,6 +236,7 @@ struct KeyboardBar: UIViewRepresentable {
         coordinator.accessory?.onSelect = nil
         coordinator.accessory?.onClose = nil
         coordinator.attached = false
+        coordinator.acceptingInput = nil
         coordinator.prev = ""
         uiView.delegate = nil
         uiView.removeTarget(coordinator, action: nil, for: .allEvents)
@@ -244,8 +249,11 @@ struct KeyboardBar: UIViewRepresentable {
         let generation: Int
         var prev = ""
         var attached = true
+        var acceptingInput: (() -> Bool)?
+        var ending = false
         var active: Bool {
-            attached && generation == engine.connectionGeneration && !engine.paused && !engine.viewOnly && engine.state == .connected
+            attached && !ending && acceptingInput?() == true &&
+                generation == engine.connectionGeneration && !engine.paused && !engine.viewOnly && engine.state == .connected
         }
         var autoFocus = true
         var setTab: ((Int) -> Void)?
@@ -256,6 +264,21 @@ struct KeyboardBar: UIViewRepresentable {
         init(engine: SessionEngine) {
             self.engine = engine
             self.generation = engine.connectionGeneration
+        }
+
+        // 关闭、换页或系统收起键盘时，拒绝随后才到的候选确认和选择变化。
+        func textFieldShouldEndEditing(_ textField: UITextField) -> Bool {
+            ending = true
+            return true
+        }
+
+        func textFieldDidEndEditing(_ textField: UITextField) {
+            prev = ""
+            textField.text = ""
+        }
+
+        func textFieldDidBeginEditing(_ textField: UITextField) {
+            ending = false
         }
 
         /// 0.8.52：隐藏输入框文本已为空时，系统键盘 ⌫ 不触发 editingChanged，由 deleteBackward() 回调补发远端退格。

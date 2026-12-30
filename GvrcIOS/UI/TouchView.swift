@@ -99,9 +99,6 @@ final class RemoteTouchUIView: UIView {
     private var horizontalScroll = false
     private var scrollLast = CGPoint.zero
     private var scrollAcc: CGFloat = 0
-    private var longPressWork: DispatchWorkItem?
-    /// 0.8.12：长按触发时的锚点，用于长按后拖动从原位置开始左键框选。
-    private var longAnchor: CGPoint = .zero
     // 虚拟鼠标状态
     private var curNx: Float = 0.5
     private var curNy: Float = 0.5
@@ -163,23 +160,12 @@ final class RemoteTouchUIView: UIView {
         onCursor?(x, y)
     }
 
-    private func cancelLongPress() {
-        longPressWork?.cancel()
-        longPressWork = nil
-    }
-
-    private func scheduleLongPress() {
-        cancelLongPress()
-        let work = DispatchWorkItem { [weak self] in
-            guard let self = self, self.mode == .pending, !self.virtualMouse, self.smartMouse, !self.viewOnly, self.beganOnImage else { return }
-            // 0.8.12：长按先「解锁」为待判定态，暂不发任何鼠标键，彻底避免右键与左键框选冲突：
-            //  - 长按后拖动 → 左键按下保持 + 移动 = 框选文字/文件（从长按锚点开始）；
-            //  - 长按后原地抬手 → 右键点击 = 弹出右键菜单（复制等）。
-            self.longAnchor = self.downPoint
-            self.mode = .longArmed
+    // 使用触点时间，主线程繁忙时仍按用户实际按住的时长判定。
+    private func armLongPress(_ touch: UITouch) {
+        if mode == .pending, smartMouse, !virtualMouse, !viewOnly, beganOnImage,
+           touch.timestamp - downAt >= 0.48 {
+            mode = .longArmed
         }
-        longPressWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.48, execute: work)
     }
 
     private func activeTouches(_ event: UIEvent?, _ touches: Set<UITouch>) -> [UITouch] {
@@ -194,7 +180,6 @@ final class RemoteTouchUIView: UIView {
 
     private func beginTwo(_ active: [UITouch], catching: Bool) {
         guard active.count == 2, !consumingMulti else { return }
-        cancelLongPress()
         // allTouches 是无序集合。分次落下按 UITouch 身份，真正同时落下才用时间排序。
         if primaryTouch == nil {
             guard let first = active.min(by: { $0.timestamp < $1.timestamp }) else { return }
@@ -236,7 +221,10 @@ final class RemoteTouchUIView: UIView {
         case .pinch:
             if deciding { onZoomBegan?(motion.mid) }
             let before = viewport.zoom
-            if m != prevMid { onPan?(CGPoint(x: m.x - prevMid.x, y: m.y - prevMid.y)) }
+            // 1× 继续捏小不能只移动中点，否则画面会偏移且没有还原按钮。
+            if m != prevMid && (before > 1.001 || distance > prevDist) {
+                onPan?(CGPoint(x: m.x - prevMid.x, y: m.y - prevMid.y))
+            }
             if prevDist > 1 && distance > 1 { onZoomDelta?(distance / prevDist, m) }
             if before != viewport.zoom { onGesture?(viewport.zoom > before ? "放大画面" : "缩小画面") }
             prevDist = distance
@@ -308,7 +296,6 @@ final class RemoteTouchUIView: UIView {
             sendMouse(p, buttons: 1)
         } else {
             mode = .pending
-            if !viewOnly && beganOnImage { scheduleLongPress() }
         }
     }
 
@@ -333,6 +320,7 @@ final class RemoteTouchUIView: UIView {
         guard let t = touches.first else { return }
         let p = t.location(in: self)
         showDotIfNeeded(p)
+        armLongPress(t)
         if mode == .pan {
             let dx = p.x - lastPoint.x
             let dy = p.y - lastPoint.y
@@ -351,9 +339,9 @@ final class RemoteTouchUIView: UIView {
             let ady = p.y - downPoint.y
             if adx * adx + ady * ady > slop * slop && active.count == 1 {
                 mode = .drag
-                sendMouse(longAnchor, buttons: 1)
+                sendMouse(downPoint, buttons: 1)
                 onGesture?("左键拖动")
-                if abs(p.x - longAnchor.x) > 0.5 || abs(p.y - longAnchor.y) > 0.5 {
+                if abs(p.x - downPoint.x) > 0.5 || abs(p.y - downPoint.y) > 0.5 {
                     sendMouse(p, buttons: 1)
                 }
             }
@@ -363,7 +351,6 @@ final class RemoteTouchUIView: UIView {
             let dx = p.x - downPoint.x
             let dy = p.y - downPoint.y
             if dx * dx + dy * dy > slop * slop {
-                cancelLongPress()
                 if viewport.zoom > 1.001 || freeDrag {
                     // 放大状态下 / 键盘打开时，单指拖动 = 平移画面（键盘模式下 1× 也能把画面拖到任意位置）
                     mode = .pan
@@ -389,7 +376,6 @@ final class RemoteTouchUIView: UIView {
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-        cancelLongPress()
         let active = activeTouches(event, touches)
         if consumingMulti {
             endTwo(touches)
@@ -415,6 +401,7 @@ final class RemoteTouchUIView: UIView {
             return
         }
         let p = t.location(in: self)
+        armLongPress(t)
         switch mode {
         case .pan:
             if p != lastPoint { onPan?(CGPoint(x: p.x - lastPoint.x, y: p.y - lastPoint.y)) }
@@ -443,7 +430,6 @@ final class RemoteTouchUIView: UIView {
     }
 
     private func resetGesture() {
-        cancelLongPress()
         if pair?.intent == .pinch { onZoomEnded?() }
         primaryTouch = nil
         secondaryTouch = nil

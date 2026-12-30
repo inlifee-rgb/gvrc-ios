@@ -424,7 +424,7 @@ struct SessionScreen: View {
             // 由系统键盘容器直接托管（紧贴键盘顶、无间隙，不靠测量键盘高度）；快捷键/电脑键盘页仍为底部面板。
             if showKbPanel && engine.state == .connected && !shortcutEditing && !paused && !ops.viewOnly {
                 if kbTab == 0 {
-                    RemoteKeyboardInput(engine: engine, tab: $kbTab, onClose: {
+                    RemoteKeyboardInput(engine: engine, tab: $kbTab, presented: $showKbPanel, onClose: {
                         showKbPanel = false
                         hideKeyboard()
                     })
