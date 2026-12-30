@@ -121,6 +121,23 @@ struct KeyboardPageStrip: UIViewRepresentable {
     }
 }
 
+// Custom pages and the hardware-keyboard fallback live in SwiftUI's safe area.
+// Read their actual top edge, including any bottom inset, in the canvas coordinate space.
+struct KeyboardPanelEdge: PreferenceKey {
+    static var defaultValue: CGFloat? { nil }
+    static func reduce(value: inout CGFloat?, nextValue: () -> CGFloat?) {
+        if let next = nextValue() { value = next }
+    }
+}
+
+extension View {
+    func reportKeyboardEdge() -> some View {
+        background(GeometryReader { geometry in
+            Color.clear.preference(key: KeyboardPanelEdge.self, value: geometry.frame(in: .global).minY)
+        })
+    }
+}
+
 /// A keyboard that is hidden by the user or a hardware keyboard may provide
 /// no input accessory. Keep the same close and tab targets reachable.
 struct RemoteKeyboardInput: View {
@@ -146,6 +163,7 @@ struct RemoteKeyboardInput: View {
                     if index == 0 { focusAttempt += 1 } else { tab = index }
                 }, onClose: onClose)
                 .frame(height: 48)
+                .reportKeyboardEdge()
             }
         }
         .frame(maxWidth: .infinity, alignment: .bottom)

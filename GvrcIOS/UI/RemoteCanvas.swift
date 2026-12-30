@@ -62,12 +62,40 @@ struct TouchViewport {
     }
 }
 
+// Exists only while the keyboard owns the vertical position. A manual gesture
+// discards it, so neither an IME resize nor dismissal can undo a drag or fling.
+struct KeyboardDock {
+    let returnY: CGFloat
+    let focus: Float?
+
+    func panY(edge: CGFloat, center: CGFloat, height: CGFloat, margin: CGFloat) -> CGFloat {
+        var top = edge - height
+        // Keep the last input target visible if aligning the bottom would hide it above the screen.
+        if top < 0, let focus = focus {
+            top = max(top, min(edge * 0.32, margin) - CGFloat(focus) * height)
+        }
+        return top + height / 2 - center
+    }
+}
+
 /// 缩放状态控制器：只在手势结束 / 重置时更新 @Published zoom（供「1.5× · 还原」浮标显示）；
 /// 连续捏合与单指平移全部由 UIKit 直接改 CALayer transform，不触发 SwiftUI 视图树重算，保证跟手丝滑。
 final class ZoomController: ObservableObject {
     @Published var zoom: CGFloat = 1
     @Published fileprivate(set) var moved = false
     weak var canvas: RemoteCanvasUIView?
+    @Published private(set) var crowded = false
+    private var requestedCrowded = false
+
+    fileprivate func avoidHeader(_ shouldHide: Bool) {
+        guard requestedCrowded != shouldHide else { return }
+        requestedCrowded = shouldHide
+        // UIKit may be laying out as part of updateUIView.
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self, self.crowded != self.requestedCrowded else { return }
+            self.crowded = self.requestedCrowded
+        }
+    }
 
     func fill() { canvas?.fillViewport() }
 
@@ -99,6 +127,11 @@ final class RemoteCanvasUIView: UIView {
     /// 0.8.4：键盘/输入面板打开时为 true —— 允许单指拖动整块远端画面在可视区内移动
     /// （1× 也能拖到键盘上方/任意可放位置），并允许画面在容器内自由停靠。
     private var freeDrag = false
+    private var keyboardDock: KeyboardDock?
+    private var panelTop: CGFloat?
+    private var systemKeyboard = false
+    private var dockedFrame: CGRect?
+    private var lastCursorY: Float?
 
     private var contentSize: CGSize = CGSize(width: 16, height: 9)
     private var contentCenter: CGPoint = .zero
@@ -128,6 +161,22 @@ final class RemoteCanvasUIView: UIView {
         dotLayer.isHidden = true
         layer.addSublayer(dotLayer)
         addSubview(touchView)
+
+        // Let UIKit request layout whenever the actual docked keyboard moves.
+        // Its layout guide already includes inputAccessoryView and the home indicator.
+        let marker = UIView()
+        marker.isHidden = true
+        marker.isUserInteractionEnabled = false
+        marker.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(marker)
+        NSLayoutConstraint.activate([
+            marker.topAnchor.constraint(equalTo: keyboardLayoutGuide.topAnchor),
+            marker.leadingAnchor.constraint(equalTo: leadingAnchor),
+            marker.widthAnchor.constraint(equalToConstant: 1),
+            marker.heightAnchor.constraint(equalToConstant: 1)
+        ])
+        NotificationCenter.default.addObserver(self, selector: #selector(keyboardFrameChanged(_:)),
+                                               name: UIResponder.keyboardDidChangeFrameNotification, object: nil)
         touchView.backgroundColor = .clear
         touchView.isMultipleTouchEnabled = true
 
@@ -195,6 +244,25 @@ final class RemoteCanvasUIView: UIView {
         fatalError("init(coder:) has not been implemented")
     }
 
+    // Some input methods finish resizing without a separate canvas size change.
+    // Use the final screen frame only as a fallback for an empty layout guide.
+    @objc private func keyboardFrameChanged(_ event: Notification) {
+        guard freeDrag, systemKeyboard, window != nil else { return }
+        dockedFrame = event.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect
+        setNeedsLayout()
+    }
+
+    private var inputTop: CGFloat? {
+        guard systemKeyboard else { return nil }
+        let guide = keyboardLayoutGuide.layoutFrame
+        if guide.height > safeAreaInsets.bottom + 1, guide.minY > 0 { return guide.minY }
+        guard let frame = dockedFrame, let screen = window?.screen else { return nil }
+        let local = convert(frame, from: screen.coordinateSpace)
+        guard local.minX <= 1, local.maxX >= bounds.width - 1,
+              local.minY < bounds.height, local.maxY >= bounds.height - 1 else { return nil }
+        return local.minY
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
         touchView.frame = bounds
@@ -204,6 +272,7 @@ final class RemoteCanvasUIView: UIView {
 
     func configure(videoW: CGFloat, videoH: CGFloat, scaleFill: Bool, topPad: CGFloat,
                    viewOnly: Bool, virtualMouse: Bool, smartMouse: Bool, freeDrag: Bool,
+                   panelTop: CGFloat?, systemKeyboard: Bool,
                    onCursor: ((Float, Float) -> Void)?, onActivity: (() -> Void)?, onGesture: @escaping (String) -> Void) {
         if self.freeDrag != freeDrag || touchView.virtualMouse != (virtualMouse && !viewOnly) {
             stopFling()
@@ -212,12 +281,29 @@ final class RemoteCanvasUIView: UIView {
         self.videoH = max(videoH, 1)
         self.scaleFill = scaleFill
         self.topPad = topPad
+        if !self.freeDrag && freeDrag {
+            let focus = lastCursorY.flatMap { ny -> Float? in
+                let y = contentCenter.y + pan.height + (CGFloat(ny) - 0.5) * contentSize.height * zoom
+                return (0...bounds.height).contains(y) ? ny : nil
+            }
+            keyboardDock = KeyboardDock(returnY: pan.height, focus: focus)
+        } else if self.freeDrag && !freeDrag {
+            if let dock = keyboardDock { pan.height = dock.returnY }
+            zoomController?.avoidHeader(false)
+            keyboardDock = nil
+        }
+        if !freeDrag || !systemKeyboard { dockedFrame = nil }
+        self.systemKeyboard = systemKeyboard
+        self.panelTop = panelTop
         self.freeDrag = freeDrag
         touchView.freeDrag = freeDrag || manuallyMoved
         touchView.viewOnly = viewOnly
         touchView.virtualMouse = virtualMouse && !viewOnly
         touchView.smartMouse = smartMouse
-        touchView.onCursor = onCursor
+        touchView.onCursor = { [weak self] x, y in
+            self?.lastCursorY = y
+            onCursor?(x, y)
+        }
         touchView.onActivity = onActivity
         touchView.onGesture = onGesture
         recomputeGeometry()
@@ -242,6 +328,12 @@ final class RemoteCanvasUIView: UIView {
             contentCenter = nc
             clampPan()
         }
+        guard let dock = keyboardDock, !pinching else { return }
+        guard let edge = panelTop ?? inputTop, edge > 0, edge <= size.height else { return }
+        let crowded = edge - ns.height * zoom < safeAreaInsets.top + 76
+        zoomController?.avoidHeader(crowded)
+        let margin = safeAreaInsets.top + (crowded ? 16 : 76)
+        pan.height = dock.panY(edge: edge, center: nc.y, height: ns.height * zoom, margin: margin)
     }
 
     private func clampedPan(_ target: CGSize, for z: CGFloat) -> CGSize {
@@ -311,6 +403,7 @@ final class RemoteCanvasUIView: UIView {
         let z0 = zoom
         let z1 = max(1, min(8, z0 * delta))
         if abs(z1 - z0) < 0.0001 { return }
+        keyboardDock = nil
         if z1 <= 1.001 {
             zoom = 1
             setMoved(false)
@@ -338,6 +431,7 @@ final class RemoteCanvasUIView: UIView {
 
     private func panBy(_ delta: CGPoint) {
         guard zoom > 1.001 || freeDrag || manuallyMoved || pinching else { return }
+        if delta != .zero { keyboardDock = nil }
         if !pinching && delta != .zero { setMoved(true) }
         pan = clampedPan(CGSize(width: pan.width + delta.x, height: pan.height + delta.y), for: zoom)
         applyTransform()
@@ -346,6 +440,8 @@ final class RemoteCanvasUIView: UIView {
     func fillViewport() {
         guard contentSize.width > 1, contentSize.height > 1 else { return }
         stopFling()
+        keyboardDock = nil
+        lastCursorY = nil
         setMoved(false)
         pinching = false
         pan = .zero
@@ -357,6 +453,8 @@ final class RemoteCanvasUIView: UIView {
 
     func resetZoom() {
         stopFling()
+        keyboardDock = nil
+        lastCursorY = nil
         setMoved(false)
         pinching = false
         zoom = 1
@@ -376,6 +474,8 @@ struct RemoteCanvas: UIViewRepresentable {
     let virtualMouse: Bool
     let smartMouse: Bool
     let freeDrag: Bool
+    let panelTop: CGFloat?
+    let systemKeyboard: Bool
     let controller: ZoomController
     let onCursor: (Float, Float) -> Void
     let onActivity: () -> Void
@@ -387,6 +487,7 @@ struct RemoteCanvas: UIViewRepresentable {
         controller.canvas = v
         v.configure(videoW: videoW, videoH: videoH, scaleFill: scaleFill, topPad: topPad,
                     viewOnly: viewOnly, virtualMouse: virtualMouse, smartMouse: smartMouse, freeDrag: freeDrag,
+                    panelTop: panelTop, systemKeyboard: systemKeyboard,
                     onCursor: onCursor, onActivity: onActivity, onGesture: onGesture)
         return v
     }
@@ -396,6 +497,7 @@ struct RemoteCanvas: UIViewRepresentable {
         controller.canvas = uiView
         uiView.configure(videoW: videoW, videoH: videoH, scaleFill: scaleFill, topPad: topPad,
                          viewOnly: viewOnly, virtualMouse: virtualMouse, smartMouse: smartMouse, freeDrag: freeDrag,
+                    panelTop: panelTop, systemKeyboard: systemKeyboard,
                          onCursor: onCursor, onActivity: onActivity, onGesture: onGesture)
     }
 }

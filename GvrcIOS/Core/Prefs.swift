@@ -448,6 +448,10 @@ enum SessionPrefs {
         get { d.bool(forKey: "gvrc.s.virtualMouse") }
         set { d.set(newValue, forKey: "gvrc.s.virtualMouse") }
     }
+    static var showWheel: Bool {
+        get { d.object(forKey: "gvrc.s.showWheel") as? Bool ?? true }
+        set { d.set(newValue, forKey: "gvrc.s.showWheel") }
+    }
     static var showMouseButtons: Bool {
         get { d.bool(forKey: "gvrc.s.showMouseButtons") }
         set { d.set(newValue, forKey: "gvrc.s.showMouseButtons") }

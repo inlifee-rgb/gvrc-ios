@@ -62,6 +62,7 @@ final class OpsState: ObservableObject {
     // 操作
     @Published var viewOnly = SessionPrefs.viewOnly
     @Published var virtualMouse = SessionPrefs.virtualMouse
+    @Published var showWheel = SessionPrefs.showWheel
     @Published var showMouseButtons = SessionPrefs.showMouseButtons
     @Published var keyMapping = SessionPrefs.keyMapping
 
@@ -768,6 +769,10 @@ struct OpsMainPage: View {
                             }
                         }
                         OpsDivider()
+                        OpsSwitchRow(title: "单手滚轮", sub: "点小鼠标展开滚轮，拖动小鼠标可换位置", isOn: $ops.showWheel) { v in
+                            SessionPrefs.showWheel = v
+                        }
+                        OpsDivider()
                         OpsSwitchRow(title: "显示鼠标按键", sub: "在画面右侧显示左键、中键和右键", isOn: $ops.showMouseButtons) { v in
                             SessionPrefs.showMouseButtons = v
                         }
@@ -1404,6 +1409,12 @@ struct GuidePage: View {
             OpsPageHeader(title: "操控指南", onBack: onBack)
             ScrollView {
                 VStack(spacing: 0) {
+                    OpsGroupLabel("单手操作")
+                    OpsCard {
+                        OpsRow(title: "单手滚轮", sub: "点小鼠标展开。沿圆环顺时针向下滚，逆时针向上滚，点中间收起。拖动小鼠标可换位置")
+                        OpsDivider()
+                        OpsRow(title: "键盘贴边", sub: "打开键盘时画面自动贴近面板。手动拖动后保留你选的位置")
+                    }
                     OpsGroupLabel("屏幕触控（平板触控模式）")
                     OpsCard {
                         OpsRow(title: "单指轻点", sub: "在被控端对应位置单击左键")

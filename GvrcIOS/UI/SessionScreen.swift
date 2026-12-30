@@ -104,6 +104,7 @@ struct SessionScreen: View {
     @StateObject private var audio: AudioChannel
     @Environment(\.scenePhase) private var scenePhase
     @State private var showKbPanel = false
+    @State private var panelEdge: CGFloat?
     @State private var everConnected = false
     @State private var wasBackground = false
     @State private var retryCode = ""
@@ -153,6 +154,22 @@ struct SessionScreen: View {
         _activeRelay = State(initialValue: req.relay)
     }
 
+    private var hideHeader: Bool {
+        showKbPanel && (zoomCtl.crowded || zoomCtl.zoom > 1.001 || zoomCtl.moved)
+    }
+
+    private var canUseWheel: Bool {
+        engine.state == .connected && !ops.viewOnly && !paused && !showSwitch && !showKbPanel &&
+            !shortcutEditing && ops.panel.isEmpty && !wasBackground && scenePhase == .active
+    }
+
+    private func scrollWheel(_ ticks: Int) {
+        guard canUseWheel, ops.showWheel else { return }
+        ops.lastActivityAt = Date()
+        engine.sendMouse(ops.lastNx, ops.lastNy, buttons: 0, wheel: Int16(ticks * 120))
+        gestures.show(ticks > 0 ? "滚轮向上" : "滚轮向下")
+    }
+
     private var clipboardOn: Bool {
         ops.clipboardEnabled && !ops.viewOnly && !paused && !wasBackground && scenePhase == .active
     }
@@ -163,8 +180,7 @@ struct SessionScreen: View {
             Color.black.ignoresSafeArea()
 
             GeometryReader { geometry in
-                // 0.8.4：键盘打开时不再压缩/遮罩画面——远端界面保持全屏流在下方（透过半透明面板可见），
-                // freeDrag 允许单指整块拖动画面滑到键盘上方/任意位置，边打字边拖看内容。
+                // 视频保留全屏比例，面板只改变画面位置，拖动后交由手指控制。
                 RemoteCanvas(
                     engine: engine,
                     videoW: CGFloat(engine.videoW > 0 ? engine.videoW : (engine.stats.videoW > 0 ? engine.stats.videoW : 16)),
@@ -175,6 +191,8 @@ struct SessionScreen: View {
                     virtualMouse: ops.virtualMouse,
                     smartMouse: ops.smartMouse,
                     freeDrag: showKbPanel && !shortcutEditing,
+                    panelTop: panelEdge.map { $0 - geometry.frame(in: .global).minY },
+                    systemKeyboard: kbTab == 0,
                     controller: zoomCtl,
                     onCursor: { nx, ny in
                         ops.lastNx = nx
@@ -192,6 +210,17 @@ struct SessionScreen: View {
                 }
             }
             .ignoresSafeArea()
+
+            if canUseWheel && ops.showWheel {
+                GeometryReader { area in
+                    let keysBelow = ops.keyMapping && area.size.width < 380
+                    ThumbWheel(onActivity: { ops.lastActivityAt = Date() }, onWheel: scrollWheel)
+                        .padding(.leading, ops.keyMapping && !keysBelow ? 166 : 8)
+                        .padding(.trailing, ops.showMouseButtons ? 66 : 8)
+                        .padding(.top, 112)
+                        .padding(.bottom, keysBelow ? 236 : 70)
+                }
+            }
 
             // 鼠标按键浮层（「显示鼠标按键」开启时）
             if engine.state == .connected && ops.showMouseButtons && !ops.viewOnly && !showKbPanel && !shortcutEditing && ops.panel.isEmpty {
@@ -232,7 +261,17 @@ struct SessionScreen: View {
             if paused { pauseOverlay }
 
             // The failure view owns its navigation, including the VoiceOver actions.
-            if !shortcutEditing && engine.state != .failed {
+            if hideHeader && canShowGesture {
+                VStack {
+                    GestureHint(feedback: gestures)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                        .padding(.trailing, 12)
+                        .padding(.top, 4)
+                    Spacer(minLength: 0)
+                }
+                .allowsHitTesting(false)
+            }
+            if !shortcutEditing && engine.state != .failed && !hideHeader {
                 VStack(spacing: 0) {
                     HStack(alignment: .top, spacing: 8) {
                         Button {
@@ -443,6 +482,7 @@ struct SessionScreen: View {
                                 hideKeyboard()
                             })
                             .frame(maxWidth: .infinity)
+                            .reportKeyboardEdge()
                         }
                         .frame(width: kg.size.width, height: kg.size.height, alignment: .bottom)
                     }
@@ -469,6 +509,7 @@ struct SessionScreen: View {
                 }
             }
         }
+        .onPreferenceChange(KeyboardPanelEdge.self) { panelEdge = $0 }
         .statusBar(hidden: true)
         .ignoresSafeArea(engine.state == .failed ? [] : .keyboard, edges: .bottom)
         .sheet(isPresented: $shortcutAdd) {
@@ -1181,6 +1222,8 @@ struct SessionScreen: View {
         ops.privacy = false
         ops.muteHost = false
         zoomCtl.reset()
+        ops.lastNx = 0.5
+        ops.lastNy = 0.5
         ops.displays = []
         ops.displayIndex = 0
         curName = name
@@ -1200,6 +1243,8 @@ struct SessionScreen: View {
         ops.privacy = false
         ops.muteHost = false
         zoomCtl.reset()
+        ops.lastNx = 0.5
+        ops.lastNy = 0.5
         ops.displays = []
         ops.displayIndex = 0
         if let failed = activeRelay, failed !== b.relay { failed.stop() }
