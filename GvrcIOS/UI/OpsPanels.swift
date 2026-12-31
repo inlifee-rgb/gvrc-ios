@@ -676,7 +676,7 @@ struct OpsMainPage: View {
 
             ScrollView {
                 VStack(spacing: 0) {
-                    // 0.8.23：切换电脑（副入口：顶部设备名/工具栏隐藏时从这里进）
+                    // 0.8.23：切换电脑（副入口：顶部设备名/顶部信息隐藏时从这里进）
                     Button(action: { ops.onSwitchDevice() }) {
                         HStack(spacing: 12) {
                             ZStack {
@@ -804,7 +804,7 @@ struct OpsMainPage: View {
                             }
                         }
                         OpsDivider()
-                        OpsSwitchRow(title: "单手滚轮", sub: "轻点展开，拖动上方把手换位置，闲置时自动变淡", isOn: $ops.showWheel) { v in
+                        OpsSwitchRow(title: "单手滚轮", sub: "轻点展开，点外侧收起，变淡后仍可点按和拖动", isOn: $ops.showWheel) { v in
                             SessionPrefs.showWheel = v
                         }
                         OpsDivider()
@@ -928,7 +928,7 @@ struct MorePage: View {
                         OpsDivider()
                         OpsRow(title: "网络状态", value: "\(stats.rttMs) ms", icon: "wifi", action: { ops.open("netstat") })
                         OpsDivider()
-                        OpsRow(title: "工具栏", value: ops.autoHide == 0 ? "常驻" : "\(ops.autoHide) 秒后隐藏", icon: "rectangle.compress.vertical", action: { showAutoHide = true })
+                        OpsRow(title: "顶部信息", value: ops.autoHide == 0 ? "常驻" : "\(ops.autoHide) 秒后隐藏", icon: "rectangle.compress.vertical", action: { showAutoHide = true })
                     }
                     OpsGroupLabel("操控")
                     OpsCard {
@@ -942,14 +942,14 @@ struct MorePage: View {
         .overlay {
             if showAutoHide {
                 ChoiceSheet(
-                    title: "自动隐藏上下栏",
-                    options: [("不隐藏", "顶部信息和底栏常驻显示"), ("3 秒", "3 秒后自动隐藏上下栏"), ("5 秒", "5 秒后自动隐藏上下栏"), ("10 秒", "10 秒后自动隐藏上下栏")],
+                    title: "自动隐藏顶部信息",
+                    options: [("不隐藏", "顶部设备信息常驻显示"), ("3 秒", "3 秒后自动隐藏顶部信息"), ("5 秒", "5 秒后自动隐藏顶部信息"), ("10 秒", "10 秒后自动隐藏顶部信息")],
                     selected: autoHideValues.firstIndex(of: ops.autoHide) ?? 0,
                     onSelect: { i in
                         showAutoHide = false
                         ops.autoHide = autoHideValues[i]
                         SessionPrefs.autoHideToolbar = ops.autoHide
-                        ops.toast(ops.autoHide == 0 ? "上下栏将常驻显示" : "\(ops.autoHide) 秒后自动隐藏上下栏")
+                        ops.toast(ops.autoHide == 0 ? "顶部信息将常驻显示" : "\(ops.autoHide) 秒后自动隐藏顶部信息")
                     },
                     onDismiss: { showAutoHide = false }
                 )
@@ -1328,6 +1328,7 @@ struct NetworkQualityHint: View {
     @ObservedObject var ops: OpsState
     let rate: Int
     let top: CGFloat
+    let onOpen: () -> Void
     @State private var open = false
     @State private var mute = false
 
@@ -1369,6 +1370,7 @@ struct NetworkQualityHint: View {
                 .contentShape(Rectangle()).onTapGesture { }
             } else {
                 Button {
+                    onOpen()
                     open = true
                 } label: {
                     Text("网络波动 · 查看建议  ›").font(.system(size: 13, weight: .medium))
@@ -1503,8 +1505,8 @@ struct GuidePage: View {
                 VStack(spacing: 0) {
                     OpsGroupLabel("单手操作")
                     OpsCard {
-                        OpsRow(title: "显示控制栏", sub: "点底部中央的箭头唤回上下栏。顶部可随时更改画质。")
-                OpsRow(title: "单手滚轮", sub: "小鼠标和展开后的上方把手都能拖动换位置。中间拖动移指针，轻点收起。两侧弧区分别是左右键，按住可拖选。外圈顺时针下滚，逆时针上滚。")
+                OpsRow(title: "显示顶部信息", sub: "底部按钮常驻。点「操作」可调出顶部设备信息和画质按钮。")
+                OpsRow(title: "单手滚轮", sub: "小鼠标和展开后的上方把手都能拖动换位置。中间或画面上滑动移指针，轻点中心或画面空白处收起，不会点击电脑。两侧弧区分别是左右键，按住可拖选。外圈顺时针下滚，逆时针上滚。")
                         OpsDivider()
                         OpsRow(title: "键盘贴边", sub: "打开键盘时画面自动贴近面板。手动拖动后保留你选的位置")
                     }

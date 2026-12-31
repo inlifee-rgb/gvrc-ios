@@ -78,6 +78,7 @@ final class RemoteTouchUIView: UIView {
     var viewport = TouchViewport()
     var onCursor: ((Float, Float) -> Void)?
     var onActivity: (() -> Void)?
+    var onThumbDismiss: (() -> Void)?
     var onGesture: ((String) -> Void)?
     /// 0.8.4：触点提示位置（nil=隐藏）。触屏模式跟随手指；虚拟鼠标模式显示远端指针位置。
     var onDot: ((CGPoint?) -> Void)?
@@ -626,11 +627,13 @@ final class RemoteTouchUIView: UIView {
             engine.sendMouse(curNx, curNy, buttons: 1)
             onGesture?("左键拖动")
         }
+        // Keep the pointer still through the tap slop. A tap outside the disk
+        // is local, and a real drag must retain its entire initial displacement.
+        if hypot(p.x - downPoint.x, p.y - downPoint.y) > slop { movedSinceDown = true }
+        if thumbActive && !vmDragging && !movedSinceDown { return }
         let dx = p.x - lastPoint.x
         let dy = p.y - lastPoint.y
         lastPoint = p
-        // Measure displacement, not accumulated jitter during a stationary hold.
-        if hypot(p.x - downPoint.x, p.y - downPoint.y) > slop { movedSinceDown = true }
         if thumbActive {
             thumbMove(CGPoint(x: dx, y: dy))
             if !vmDragging && movedSinceDown { onGesture?("移动指针") }
@@ -657,6 +660,11 @@ final class RemoteTouchUIView: UIView {
         let now = touches.first?.timestamp ?? downAt
         if vmDragging { releaseDrag() }
         if !viewOnly && mode == .pending && !movedSinceDown && now - downAt < holdDelay {
+            if thumbActive {
+                mode = .none
+                onThumbDismiss?()
+                return
+            }
             engine.sendMouse(curNx, curNy, buttons: 1)
             engine.sendMouse(curNx, curNy, buttons: 0)
             onGesture?("左键单击")

@@ -109,7 +109,7 @@ struct SessionScreen: View {
     @State private var wasBackground = false
     @State private var retryCode = ""
     @State private var retryInputError = false
-    @State private var toolbarVisible = true
+    @State private var headerVisible = true
     @State private var mouseOpen = false
     @StateObject private var zoomCtl = ZoomController()
     @State private var gestures = GestureFeedback()
@@ -156,7 +156,7 @@ struct SessionScreen: View {
     }
 
     private var hideHeader: Bool {
-        (!toolbarVisible && engine.state == .connected) || (showKbPanel && (zoomCtl.crowded || zoomCtl.canRestore))
+        (!headerVisible && engine.state == .connected) || (showKbPanel && (zoomCtl.crowded || zoomCtl.canRestore))
     }
 
     private var canUseWheel: Bool {
@@ -167,7 +167,7 @@ struct SessionScreen: View {
     private func expandMouse(_ open: Bool) {
         mouseOpen = open && canUseWheel && ops.showWheel
         zoomCtl.canvas?.touchView.thumbMode(mouseOpen, x: ops.lastNx, y: ops.lastNy)
-        if mouseOpen { gestures.show("中间拖动 · 两侧按键 · 外圈滚动") }
+        if mouseOpen { gestures.show("轻点外侧收起 · 两侧按键 · 外圈滚动") }
     }
 
     private func scrollWheel(_ ticks: Int) {
@@ -186,7 +186,7 @@ struct SessionScreen: View {
             Color.black.ignoresSafeArea()
 
             GeometryReader { geometry in
-                // 视频保留全屏比例，面板只改变画面位置，拖动后交由手指控制。
+                // 适应模式为底栏留位。键盘只改变画面位置，拖动后交由手指控制。
                 RemoteCanvas(
                     engine: engine,
                     videoW: CGFloat(engine.videoW > 0 ? engine.videoW : (engine.stats.videoW > 0 ? engine.stats.videoW : 16)),
@@ -206,7 +206,12 @@ struct SessionScreen: View {
                         ops.lastNy = ny
                     },
                     onActivity: {},
-                    onGesture: gestures.show
+                    onGesture: gestures.show,
+                    mouseOptions: MouseOptions(enabled: canUseWheel && ops.showWheel, expanded: mouseOpen,
+                                               headerVisible: !hideHeader, keyMapping: ops.keyMapping,
+                                               mouseButtons: ops.showMouseButtons),
+                    onExpandMouse: expandMouse,
+                    onWheel: scrollWheel
                 )
                 .allowsHitTesting(engine.state == .connected && !paused)
                 .overlay {
@@ -242,9 +247,9 @@ struct SessionScreen: View {
             if engine.state == .connected && ops.keyMapping && !ops.viewOnly && !showKbPanel && !shortcutEditing && ops.panel.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
                     Spacer(minLength: 0)
-                    GameKeyRow(keys: [("W", 0x57, 0x11), ("Shift", 0xA0, 0x2A)], engine: engine)
-                    GameKeyRow(keys: [("A", 0x41, 0x1E), ("S", 0x53, 0x1F), ("D", 0x44, 0x20)], engine: engine)
-                    GameKeyRow(keys: [("Space", 0x20, 0x39)], engine: engine)
+                    GameKeyRow(keys: [("W", 0x57, 0x11), ("Shift", 0xA0, 0x2A)], engine: engine, onUse: dismissMouse)
+                    GameKeyRow(keys: [("A", 0x41, 0x1E), ("S", 0x53, 0x1F), ("D", 0x44, 0x20)], engine: engine, onUse: dismissMouse)
+                    GameKeyRow(keys: [("Space", 0x20, 0x39)], engine: engine, onUse: dismissMouse)
                 }
                 .padding(.leading, 14)
                 .padding(.bottom, 78)
@@ -355,6 +360,7 @@ struct SessionScreen: View {
                             startPoint: .top,
                             endPoint: .bottom
                         )
+                        .allowsHitTesting(false)
                     )
                     if canShowGesture && !(showKbPanel && verticalSizeClass == .compact) {
                         GestureHint(feedback: gestures)
@@ -409,20 +415,15 @@ struct SessionScreen: View {
                 sessionPanel.padding(.bottom, 62)
             }
 
-            if engine.state == .connected && !showKbPanel && !shortcutEditing && !showSwitch &&
-                ops.panel.isEmpty && !paused && !toolbarVisible {
-                revealControl
-            }
-
             // 底部四按钮栏：展示所有窗口（Win+Tab） / 显示桌面（Win+D） / 键盘 / 操作（贯穿会话内所有页面）
-            if engine.state == .connected && !showKbPanel && !shortcutEditing && toolbarVisible {
+            if engine.state == .connected && !showKbPanel && !shortcutEditing {
                 VStack(spacing: 0) {
                     Spacer(minLength: 0)
                     HStack(spacing: 0) {
                         ToolItem(icon: "square.grid.2x2", label: "展示所有窗口", active: false) {
                             guard !paused else { ops.toast("请先恢复远程画面"); return }
                             guard !ops.viewOnly else { ops.toast("仅观看已开启，关闭后可控制电脑"); return }
-                            ops.lastActivityAt = Date()
+                            useBottomControl()
                             ops.panel = ""
                             Keys.winTab(engine)
                             ops.toast("已发送 Win+Tab：展示所有窗口")
@@ -430,7 +431,7 @@ struct SessionScreen: View {
                         ToolItem(icon: "desktopcomputer", label: "显示桌面", active: false) {
                             guard !paused else { ops.toast("请先恢复远程画面"); return }
                             guard !ops.viewOnly else { ops.toast("仅观看已开启，关闭后可控制电脑"); return }
-                            ops.lastActivityAt = Date()
+                            useBottomControl()
                             ops.panel = ""
                             Keys.winD(engine)
                             ops.toast("已发送 Win+D")
@@ -438,13 +439,13 @@ struct SessionScreen: View {
                         ToolItem(icon: "keyboard", label: "键盘", active: showKbPanel) {
                             guard !paused else { ops.toast("请先恢复远程画面"); return }
                             guard !ops.viewOnly else { ops.toast("仅观看已开启，关闭后可控制电脑"); return }
-                            ops.lastActivityAt = Date()
+                            useBottomControl()
                             showKbPanel.toggle()
                             if showKbPanel { kbTab = 0 } else { hideKeyboard() }
                             ops.panel = ""
                         }
                         ToolItem(icon: "slider.horizontal.3", label: "操作", active: !ops.panel.isEmpty) {
-                            ops.lastActivityAt = Date()
+                            useBottomControl()
                             if !ops.panel.isEmpty {
                                 ops.panel = ""
                             } else {
@@ -457,25 +458,10 @@ struct SessionScreen: View {
                 }
             }
 
-            // Keep the mouse above the full-screen toolbar containers and below modal prompts.
-            if canUseWheel && ops.showWheel {
-                GeometryReader { area in
-                    let keysBelow = ops.keyMapping && area.size.width < 380
-                    ThumbWheel(expanded: mouseOpen, barsVisible: toolbarVisible, onExpand: expandMouse,
-                               onMove: { delta in zoomCtl.canvas?.touchView.thumbMove(delta) },
-                               onButton: { key in zoomCtl.canvas?.touchView.thumbButton(key) },
-                               onWheel: scrollWheel)
-                        .padding(.leading, ops.keyMapping && !keysBelow ? 166 : 8)
-                        .padding(.trailing, ops.showMouseButtons ? 66 : 8)
-                        .padding(.top, 8)
-                        .padding(.bottom, keysBelow ? 236 : 70)
-                }
-            }
-
             if let rate = engine.qualityHint, ops.qualityHints && engine.state == .connected &&
                 !paused && !wasBackground && !showSwitch && !shortcutEditing && !showKbPanel &&
                 ops.panel.isEmpty && scenePhase == .active {
-                NetworkQualityHint(ops: ops, rate: rate, top: toolbarVisible ? 68 : 4)
+                NetworkQualityHint(ops: ops, rate: rate, top: headerVisible ? 68 : 4, onOpen: dismissMouse)
                     .id(rate)
             }
 
@@ -558,7 +544,7 @@ struct SessionScreen: View {
         .onChange(of: paused) { value in
             if value {
                 if ops.micOn || audio.micOn { ops.onMic(false) }
-                toolbarVisible = true
+                headerVisible = true
                 showKbPanel = false
                 shortcutEditing = false
                 hideKeyboard()
@@ -1056,10 +1042,10 @@ struct SessionScreen: View {
         // 远端点击不展开本地菜单，避免挡住操作区域。
         uiTimer?.invalidate()
         uiTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { _ in
-            guard engine.state == .connected, ops.autoHide > 0, toolbarVisible,
+            guard engine.state == .connected, ops.autoHide > 0, headerVisible,
                   !paused, ops.panel.isEmpty, !showKbPanel, !shortcutEditing, !showSwitch, !wasBackground else { return }
             if Date().timeIntervalSince(ops.lastActivityAt) >= Double(ops.autoHide) {
-                toolbarVisible = false
+                headerVisible = false
             }
         }
     }
@@ -1093,25 +1079,19 @@ struct SessionScreen: View {
         .buttonStyle(PlainButtonStyle())
     }
 
-    private var revealControl: some View {
-        VStack(spacing: 0) {
-            Spacer(minLength: 0)
-            Button(action: markActivity) {
-                Image(systemName: "chevron.up")
-                    .font(.system(size: 12, weight: .bold)).foregroundColor(.white)
-                    .frame(width: 58, height: 22)
-                    .background(Color(hex: 0x161824, alpha: 0.66)).clipShape(Capsule())
-                    .frame(width: 84, height: 48).contentShape(Rectangle())
-            }
-            .accessibilityLabel("展开控制栏")
-            .buttonStyle(PlainButtonStyle())
-        }
+    private func dismissMouse() {
+        if mouseOpen { expandMouse(false) }
+    }
+
+    private func useBottomControl() {
+        dismissMouse()
+        markActivity()
     }
 
     private func markActivity() {
         ops.lastActivityAt = Date()
-        if !toolbarVisible {
-            toolbarVisible = true
+        if !headerVisible {
+            headerVisible = true
         }
     }
 
@@ -1349,12 +1329,14 @@ private struct MouseButton: View {
 private struct GameKeyRow: View {
     let keys: [(String, UInt16, UInt16)]
     let engine: SessionEngine
+    let onUse: () -> Void
 
     var body: some View {
         HStack(spacing: 6) {
             ForEach(keys.indices, id: \.self) { i in
                 let k = keys[i]
                 Button {
+                    onUse()
                     engine.sendKey(k.1, k.2, Msg.keyDown)
                     engine.sendKey(k.1, k.2, 0)
                 } label: {

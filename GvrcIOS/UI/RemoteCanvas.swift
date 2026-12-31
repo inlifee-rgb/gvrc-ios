@@ -118,6 +118,10 @@ final class ZoomController: ObservableObject {
 final class RemoteCanvasUIView: UIView {
     let contentView = VideoContainerView()
     let touchView: RemoteTouchUIView
+    let mouse = ThumbWheelView(frame: .zero)
+    var mouseOptions = MouseOptions() {
+        didSet { if oldValue != mouseOptions { layoutMouse() } }
+    }
     weak var zoomController: ZoomController?
 
     /// 0.8.4：触屏模式触点提示（被控端不再绘制原桌面鼠标，按下的手指位置显示半透明灰点，对齐 UU）。
@@ -178,6 +182,12 @@ final class RemoteCanvasUIView: UIView {
         arrowLayer.isHidden = true
         layer.addSublayer(arrowLayer)
         addSubview(touchView)
+        // Both input views live in the same stationary coordinate space. The
+        // mouse gets first refusal only within its button, disk and grip.
+        addSubview(mouse)
+        mouse.onMove = { [weak self] in self?.touchView.thumbMove($0) }
+        mouse.onButton = { [weak self] in self?.touchView.thumbButton($0) }
+        touchView.onThumbDismiss = { [weak self] in self?.mouse.onExpand?(false) }
 
         // Let UIKit request layout whenever the actual docked keyboard moves.
         // Its layout guide already includes inputAccessoryView and the home indicator.
@@ -221,6 +231,24 @@ final class RemoteCanvasUIView: UIView {
     override func didMoveToWindow() {
         super.didMoveToWindow()
         if window == nil { stopFling() }
+        setNeedsLayout()
+    }
+
+    override func safeAreaInsetsDidChange() {
+        super.safeAreaInsetsDidChange()
+        setNeedsLayout()
+    }
+
+    // SwiftUI allows the video to extend under the home indicator and notch.
+    // Use the window's physical safe area for the stationary controls.
+    private var controlBounds: CGRect {
+        guard let window else { return bounds.inset(by: safeAreaInsets) }
+        let safe = convert(window.safeAreaLayoutGuide.layoutFrame, from: window).intersection(bounds)
+        return safe.isEmpty ? bounds.inset(by: safeAreaInsets) : safe
+    }
+
+    private func layoutMouse() {
+        mouse.configure(mouseOptions, safe: controlBounds)
     }
 
     // MARK: 惯性滑行
@@ -287,6 +315,7 @@ final class RemoteCanvasUIView: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         touchView.frame = bounds
+        layoutMouse()
         recomputeGeometry()
         applyTransform()
     }
@@ -335,14 +364,18 @@ final class RemoteCanvasUIView: UIView {
     private func recomputeGeometry() {
         let size = bounds.size
         guard size.width > 1, size.height > 1 else { return }
-        let availH = max(size.height - topPad, 1)
+        // Fit keeps the remote taskbar above the persistent controls. Leave
+        // portrait letterboxing centered and explicit fill mode unchanged.
+        let bottom = scaleFill ? size.height : max(topPad + 1, controlBounds.maxY - 62)
+        let availH = max(bottom - topPad, 1)
         let ratio = max(videoW / max(videoH, 1), 0.01)
         let screenRatio = size.width / availH
         let w = scaleFill ? (screenRatio > ratio ? size.width : availH * ratio)
                           : (screenRatio < ratio ? size.width : availH * ratio)
         let h = w / ratio
         let ns = CGSize(width: max(w, 1), height: max(h, 1))
-        let nc = CGPoint(x: size.width / 2, y: size.height / 2 + topPad / 2)
+        let normalY = (size.height + topPad) / 2
+        let nc = CGPoint(x: size.width / 2, y: scaleFill ? normalY : min(normalY, bottom - ns.height / 2))
         if ns != contentSize || nc != contentCenter {
             stopFling()
             contentSize = ns
@@ -514,24 +547,25 @@ struct RemoteCanvas: UIViewRepresentable {
     let onCursor: (Float, Float) -> Void
     let onActivity: () -> Void
     let onGesture: (String) -> Void
+    let mouseOptions: MouseOptions
+    let onExpandMouse: (Bool) -> Void
+    let onWheel: (Int) -> Void
 
     func makeUIView(context: Context) -> RemoteCanvasUIView {
         let v = RemoteCanvasUIView(engine: engine, videoLayer: engine.decoder.layer)
-        v.zoomController = controller
-        controller.canvas = v
-        v.configure(videoW: videoW, videoH: videoH, scaleFill: scaleFill, topPad: topPad,
-                    viewOnly: viewOnly, virtualMouse: virtualMouse, smartMouse: smartMouse, freeDrag: freeDrag,
-                    panelTop: panelTop, systemKeyboard: systemKeyboard,
-                    onCursor: onCursor, onActivity: onActivity, onGesture: onGesture)
+        updateUIView(v, context: context)
         return v
     }
 
     func updateUIView(_ uiView: RemoteCanvasUIView, context: Context) {
         uiView.zoomController = controller
         controller.canvas = uiView
+        uiView.mouse.onExpand = onExpandMouse
+        uiView.mouse.onWheel = onWheel
+        uiView.mouseOptions = mouseOptions
         uiView.configure(videoW: videoW, videoH: videoH, scaleFill: scaleFill, topPad: topPad,
                          viewOnly: viewOnly, virtualMouse: virtualMouse, smartMouse: smartMouse, freeDrag: freeDrag,
-                    panelTop: panelTop, systemKeyboard: systemKeyboard,
+                         panelTop: panelTop, systemKeyboard: systemKeyboard,
                          onCursor: onCursor, onActivity: onActivity, onGesture: onGesture)
     }
 }
