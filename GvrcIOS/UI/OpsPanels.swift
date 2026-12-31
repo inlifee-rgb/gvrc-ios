@@ -804,7 +804,7 @@ struct OpsMainPage: View {
                             }
                         }
                         OpsDivider()
-                        OpsSwitchRow(title: "单手滚轮", sub: "轻点展开，点外侧收起，变淡后仍可点按和拖动", isOn: $ops.showWheel) { v in
+                        OpsSwitchRow(title: "单手滚轮", sub: "轻点展开，拖中心点移动鼠标，点外侧收起", isOn: $ops.showWheel) { v in
                             SessionPrefs.showWheel = v
                         }
                         OpsDivider()
@@ -1506,7 +1506,7 @@ struct GuidePage: View {
                     OpsGroupLabel("单手操作")
                     OpsCard {
                 OpsRow(title: "显示顶部信息", sub: "底部按钮常驻。点「操作」可调出顶部设备信息和画质按钮。")
-                OpsRow(title: "单手滚轮", sub: "小鼠标和展开后的上方把手都能拖动换位置。中间或画面上滑动移指针，轻点中心或画面空白处收起，不会点击电脑。两侧弧区分别是左右键，按住可拖选。外圈顺时针下滚，逆时针上滚。")
+                OpsRow(title: "单手滚轮", sub: "展开时箭头优先出现在圆盘左上方。拖中心点一起移动圆盘和箭头，拖上方把手只挪圆盘，滑动画面只移指针。两侧是左右键，按住左键可拖选。外圈顺时针下滚，逆时针上滚。轻点中心或外侧收起。")
                         OpsDivider()
                         OpsRow(title: "键盘贴边", sub: "打开键盘时画面自动贴近面板。手动拖动后保留你选的位置")
                     }

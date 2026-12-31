@@ -79,6 +79,8 @@ final class RemoteTouchUIView: UIView {
     var onCursor: ((Float, Float) -> Void)?
     var onActivity: (() -> Void)?
     var onThumbDismiss: (() -> Void)?
+    var onThumbStart: ((CGRect) -> CGPoint?)?
+    var thumbBottom: CGFloat?
     var onGesture: ((String) -> Void)?
     /// 0.8.4：触点提示位置（nil=隐藏）。触屏模式跟随手指；虚拟鼠标模式显示远端指针位置。
     var onDot: ((CGPoint?) -> Void)?
@@ -139,8 +141,13 @@ final class RemoteTouchUIView: UIView {
         guard active else { onDot?(nil); return }
         _ = onTouchDown?()
         virtualMouse = true
-        let point = viewport.screenPoint(nx: x, ny: y)
-        if bounds.contains(point) {
+        let origin = viewport.screenPoint(nx: 0, ny: 0)
+        let end = viewport.screenPoint(nx: 1, ny: 1)
+        let desktop = CGRect(x: origin.x, y: origin.y, width: end.x - origin.x, height: end.y - origin.y)
+        // Opening is local. The first click or scroll uses this exact new tip.
+        if let tip = onThumbStart?(desktop.intersection(bounds)) {
+            (curNx, curNy) = viewport.normalized(tip)
+        } else if bounds.contains(viewport.screenPoint(nx: x, ny: y)) {
             curNx = x
             curNy = y
         } else {
@@ -169,11 +176,12 @@ final class RemoteTouchUIView: UIView {
         refreshArrow()
     }
 
-    func thumbMove(_ delta: CGPoint) {
+    func thumbMove(_ delta: CGPoint, withPad: Bool = false) {
         guard thumbActive, !viewOnly, !engine.paused, thumbHeld == 0 || thumbGeneration == engine.connectionGeneration else { return }
         let point = viewport.screenPoint(nx: curNx, ny: curNy)
-        let x = max(0, min(bounds.width, point.x + delta.x * 1.6))
-        let y = max(0, min(bounds.height, point.y + delta.y * 1.6))
+        let gain: CGFloat = withPad ? 1 : 1.6
+        let x = max(0, min(bounds.width, point.x + delta.x * gain))
+        let y = max(0, min(thumbBottom ?? bounds.height, point.y + delta.y * gain))
         (curNx, curNy) = viewport.normalized(CGPoint(x: x, y: y))
         engine.sendMouse(curNx, curNy, buttons: vmDragging ? 1 : thumbHeld)
         onCursor?(curNx, curNy)

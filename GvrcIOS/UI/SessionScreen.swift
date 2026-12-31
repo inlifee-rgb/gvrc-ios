@@ -167,7 +167,7 @@ struct SessionScreen: View {
     private func expandMouse(_ open: Bool) {
         mouseOpen = open && canUseWheel && ops.showWheel
         zoomCtl.canvas?.touchView.thumbMode(mouseOpen, x: ops.lastNx, y: ops.lastNy)
-        if mouseOpen { gestures.show("轻点外侧收起 · 两侧按键 · 外圈滚动") }
+        if mouseOpen { gestures.show("拖中心移鼠标 · 轻点外侧收起") }
     }
 
     private func scrollWheel(_ ticks: Int) {

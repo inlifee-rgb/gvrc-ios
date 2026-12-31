@@ -33,7 +33,7 @@ enum ThumbZone: UInt8 {
     case pad = 0, left = 1, right = 2, ring = 3
     static func hit(x: CGFloat, y: CGFloat, radius: CGFloat) -> ThumbZone {
         let d = hypot(x, y)
-        if d <= radius * 0.285 { return .pad }
+        if d <= radius * 0.31 { return .pad }
         if d >= radius * 0.725 || abs(x) < d * 0.423 { return .ring }
         return x < 0 ? .left : .right
     }
@@ -64,7 +64,7 @@ struct MouseLayout {
         let w = safe.width - left - right
         let h = safe.height - bottom - 8
         let handle: CGFloat = h >= 164 ? 44 : 36
-        let diameter = min(w, h - handle, 204, max(132, h - handle - 66))
+        let diameter = min(w, h - handle, 148, max(124, h - handle - 66))
         guard w >= 96, diameter >= 96 else { return nil }
         area = CGRect(x: safe.minX + left, y: safe.minY + 8, width: w, height: h)
         grip = options.expanded ? handle : 0
@@ -94,6 +94,42 @@ struct MouseLayout {
                width: 2 * radius, height: 2 * radius + grip)
     }
 
+    /// Aim the arrow's tip just beyond the upper-left rim. If that point is
+    /// off the desktop, prefer the nearest visible point clear of the controls.
+    func arrowTip(anchor: CGPoint, desktop: CGRect) -> CGPoint? {
+        let c = center(anchor: anchor)
+        let base = area.intersection(desktop)
+        guard !base.isEmpty else { return nil }
+        let belowHeader = area.insetBy(dx: 0, dy: top / 2).offsetBy(dx: 0, dy: top / 2)
+        let space = belowHeader.intersection(desktop)
+        let box = space.isEmpty ? base : space
+        let minX = box.minX + min(2, box.width / 2)
+        let minY = box.minY + min(2, box.height / 2)
+        let maxX = max(minX, box.maxX - min(20, box.width / 2))
+        let maxY = max(minY, box.maxY - min(26, box.height / 2))
+        // Small landscape disks still need room for the unscaled arrow.
+        let d = max(radius + 4, radius * 0.72 + 23)
+        let west = min(maxX, max(minX, c.x - d))
+        let east = min(maxX, max(minX, c.x + d))
+        let north = min(maxY, max(minY, c.y - d))
+        let south = min(maxY, max(minY, c.y + d))
+        let gripBox = CGRect(x: c.x - 25, y: c.y - radius - grip / 2 - 10, width: 50, height: 20)
+        let preferred = CGPoint(x: west, y: north)
+        var best = preferred
+        var farthest: CGFloat = -1
+        for p in [preferred, CGPoint(x: east, y: north), CGPoint(x: west, y: south), CGPoint(x: east, y: south),
+                  CGPoint(x: minX, y: minY), CGPoint(x: maxX, y: minY),
+                  CGPoint(x: minX, y: maxY), CGPoint(x: maxX, y: maxY)] {
+            let arrow = CGRect(origin: p, size: CGSize(width: 18, height: 24))
+            let dx = max(0, arrow.minX - c.x, c.x - arrow.maxX)
+            let dy = max(0, arrow.minY - c.y, c.y - arrow.maxY)
+            let gap = hypot(dx, dy)
+            if gap >= radius + 2 && !gripBox.intersects(arrow) { return p }
+            if gap > farthest { farthest = gap; best = p }
+        }
+        return best
+    }
+
     func contains(_ p: CGPoint) -> Bool {
         if grip == 0 { return CGRect(x: 0, y: 0, width: Self.side, height: Self.side).contains(p) }
         if p.y < grip { return p.y >= 0 && abs(p.x - radius) <= 42 }
@@ -107,11 +143,13 @@ final class ThumbWheelView: UIView {
     var onExpand: ((Bool) -> Void)?
     var onButton: ((UInt8) -> Void)?
     var onMove: ((CGPoint) -> Void)?
+    var onPadMove: ((CGPoint) -> Void)?
     var onWheel: ((Int) -> Void)?
 
     private let artwork = MouseArtwork(frame: .zero)
     private var options = MouseOptions()
     private var layout: MouseLayout?
+    private var safeRect = CGRect.zero
     private let defaults = UserDefaults.standard
     private let xKey = "gvrc.s.wheelX"
     private let yKey = "gvrc.s.wheelY"
@@ -148,7 +186,17 @@ final class ThumbWheelView: UIView {
         } else if !isHidden { scheduleFade() }
     }
 
+    // The session asks for the initial arrow before SwiftUI's next update.
+    // Predict the expanded center using the same geometry that will draw it.
+    func openingPoint(in desktop: CGRect) -> CGPoint? {
+        guard options.enabled, !isHidden else { return nil }
+        var open = options
+        open.expanded = true
+        return MouseLayout(safe: safeRect, options: open)?.arrowTip(anchor: anchor, desktop: desktop)
+    }
+
     func configure(_ next: MouseOptions, safe: CGRect) {
+        safeRect = safe
         let geometry = next.enabled ? MouseLayout(safe: safe, options: next) : nil
         let changed = options.expanded != next.expanded || (layout == nil) != (geometry == nil)
         if changed || layout?.area != geometry?.area { finish() }
@@ -232,11 +280,17 @@ final class ThumbWheelView: UIView {
         let dx = p.x - start.x
         let dy = p.y - start.y
         let threshold: CGFloat = options.expanded ? 4 : 10
+        let from = dragged ? previous : start
         if hypot(dx, dy) > threshold { dragged = true }
-        if repositioning {
+        if repositioning || zone == .pad {
             if dragged {
                 let target = CGPoint(x: initialCenter.x + dx, y: initialCenter.y + dy)
                 place(layout.clamp(target))
+                // Move both together from the first significant delta. A grip
+                // drag still repositions the controls without moving the cursor.
+                if zone == .pad && p != from {
+                    onPadMove?(CGPoint(x: p.x - from.x, y: p.y - from.y))
+                }
             }
         } else if zone == .ring {
             sample(p)
@@ -256,7 +310,7 @@ final class ThumbWheelView: UIView {
         advance(touch.location(in: superview))
         let open = !options.expanded
         let toggle = !dragged && (open || zone == .pad)
-        if repositioning && dragged {
+        if (repositioning || zone == .pad) && dragged {
             anchor = layout.fraction(CGPoint(x: frame.midX, y: frame.maxY - layout.radius))
             defaults.set(Double(anchor.x), forKey: xKey)
             defaults.set(Double(anchor.y), forKey: yKey)
@@ -294,7 +348,7 @@ final class ThumbWheelView: UIView {
         let open = options.expanded
         accessibilityIdentifier = open ? "remote.mouse.disk" : "remote.mouse.launcher"
         accessibilityLabel = open ? "单手鼠标" : "单手滚轮"
-        accessibilityHint = open ? "中心移动指针，两侧按键，外圈滚动。轻点外侧收起" : "轻点展开，拖动换位置"
+        accessibilityHint = open ? "拖动中心点移动鼠标，两侧按键，外圈滚动。轻点外侧收起" : "轻点展开，拖动换位置"
         var actions = [UIAccessibilityCustomAction]()
         if open {
             for (name, key) in [("鼠标左键", UInt8(1)), ("鼠标右键", UInt8(2))] {
@@ -386,13 +440,13 @@ private final class MouseArtwork: UIView {
             return
         }
 
-        capsule(CGRect(x: x - 31, y: grip / 2 - 12.5, width: 62, height: 25),
+        capsule(CGRect(x: x - 25, y: grip / 2 - 10, width: 50, height: 20),
                 UIColor(hex: pressed ? 0x6446B3 : 0x222131, alpha: 0.94), UIColor(hex: 0x7D719E, alpha: 0.5))
         UIColor(hex: 0xE2DBF5).setFill()
         for col in -2...2 {
             for row in [-1, 1] {
-                let dot = CGRect(x: x + CGFloat(col * 7) - 1.6, y: grip / 2 + CGFloat(row * 3) - 1.6,
-                                 width: 3.2, height: 3.2)
+                let dot = CGRect(x: x + CGFloat(col * 6) - 1.35, y: grip / 2 + CGFloat(row * 3) - 1.35,
+                                 width: 2.7, height: 2.7)
                 UIBezierPath(ovalIn: dot).fill()
             }
         }
@@ -414,15 +468,18 @@ private final class MouseArtwork: UIView {
             key.lineWidth = 41
             UIColor(hex: active ? 0x8662EA : 0x423859).setStroke()
             key.stroke()
-            label(left ? "左" : "右", x: left ? -52 : 52, y: 0, size: 16)
+            label(left ? "左" : "右", x: left ? -53 : 53, y: 0, size: 19)
             let y: CGFloat = left ? -68 : 68
-            symbol(left ? "arrow.counterclockwise" : "arrow.clockwise", at: CGPoint(x: -15, y: y), size: 14, color: accent)
-            label(left ? "上滚" : "下滚", x: 9, y: y, size: 12)
+            symbol(left ? "arrow.counterclockwise" : "arrow.clockwise", at: CGPoint(x: -17, y: y), size: 16, color: accent)
+            label(left ? "上滚" : "下滚", x: 10, y: y, size: 14)
         }
-        capsule(CGRect(x: -27, y: -27, width: 54, height: 54),
-                UIColor(hex: zone == .pad ? 0x594583 : 0x302F40), UIColor.white.withAlphaComponent(0.18))
-        symbol("xmark", at: CGPoint(x: 0, y: -7), size: 12, color: .white)
-        label("移指针", x: 0, y: 8, size: 10, color: accent)
+        let activePad = zone == .pad
+        capsule(CGRect(x: -28, y: -28, width: 56, height: 56),
+                UIColor(hex: activePad ? 0x8662EA : 0x443465),
+                UIColor(hex: 0xCCB9FF, alpha: activePad ? 1 : 0.72))
+        let dot: CGFloat = activePad ? 13 : 10
+        (activePad ? UIColor.white : UIColor(hex: 0xDFCEFF)).setFill()
+        UIBezierPath(ovalIn: CGRect(x: -dot, y: -dot, width: dot * 2, height: dot * 2)).fill()
         func point(_ a: CGFloat, _ d: CGFloat) -> CGPoint { CGPoint(x: d * cos(a), y: d * sin(a)) }
         for index in 0..<40 {
             let a = CGFloat(index) * .pi / 20

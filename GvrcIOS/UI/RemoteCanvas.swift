@@ -186,6 +186,8 @@ final class RemoteCanvasUIView: UIView {
         // mouse gets first refusal only within its button, disk and grip.
         addSubview(mouse)
         mouse.onMove = { [weak self] in self?.touchView.thumbMove($0) }
+        mouse.onPadMove = { [weak self] in self?.touchView.thumbMove($0, withPad: true) }
+        touchView.onThumbStart = { [weak self] in self?.mouse.openingPoint(in: $0) }
         mouse.onButton = { [weak self] in self?.touchView.thumbButton($0) }
         touchView.onThumbDismiss = { [weak self] in self?.mouse.onExpand?(false) }
 
@@ -248,7 +250,9 @@ final class RemoteCanvasUIView: UIView {
     }
 
     private func layoutMouse() {
-        mouse.configure(mouseOptions, safe: controlBounds)
+        let safe = controlBounds
+        touchView.thumbBottom = max(1, safe.maxY - 62)
+        mouse.configure(mouseOptions, safe: safe)
     }
 
     // MARK: 惯性滑行
@@ -418,8 +422,9 @@ final class RemoteCanvasUIView: UIView {
                 arrowLayer.position = point
                 arrowLayer.fillColor = touchView.thumbHeld == 0 ? UIColor.white.cgColor :
                     UIColor(red: 0.78, green: 0.72, blue: 1, alpha: 1).cgColor
+                let bottom = touchView.thumbActive ? (touchView.thumbBottom ?? bounds.height) : bounds.height
                 arrowLayer.setAffineTransform(CGAffineTransform(scaleX: point.x > bounds.width - 20 ? -1 : 1,
-                                                                y: point.y > bounds.height - 26 ? -1 : 1))
+                                                                y: point.y > bottom - 26 ? -1 : 1))
             } else { dotLayer.position = point }
         }
         CATransaction.commit()
