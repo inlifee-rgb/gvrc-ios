@@ -23,7 +23,10 @@ struct WheelArc {
             return 0
         }
         remainder -= delta * (10 / .pi)
-        let ticks = Int(remainder + (remainder < 0 ? -0.00001 : 0.00001))
+        // Within one degree of a detent, tolerate subpixel differences from
+        // touch sampling. Keep the signed residual, so full turns stay exact.
+        let tolerance: CGFloat = 1.0 / 18.0
+        let ticks = Int(remainder + (remainder < 0 ? -tolerance : tolerance))
         remainder -= CGFloat(ticks)
         return ticks
     }
