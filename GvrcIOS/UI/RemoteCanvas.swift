@@ -198,6 +198,10 @@ final class RemoteCanvasUIView: UIView {
         touchView.isMultipleTouchEnabled = true
 
         touchView.onDot = { [weak self] p in self?.setDot(p) }
+        touchView.onDragReady = { [weak self] in
+            guard self?.window != nil, UIApplication.shared.applicationState == .active else { return }
+            UIImpactFeedbackGenerator(style: .light).impactOccurred(intensity: 0.55)
+        }
         touchView.onZoomBegan = { [weak self] _ in self?.beginPinch() }
         touchView.onZoomDelta = { [weak self] delta, mid in self?.applyZoom(delta: delta, mid: mid) }
         touchView.onZoomEnded = { [weak self] in self?.endPinch() }

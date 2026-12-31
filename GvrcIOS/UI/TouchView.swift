@@ -106,7 +106,7 @@ final class RemoteTouchUIView: UIView {
     private(set) var thumbHeld: UInt8 = 0
     private var thumbGeneration = -1
     private var ignoreUntilDown = false
-    private var vmMoved: CGFloat = 0
+    private var gestureGeneration = -1
     private var movedSinceDown = false
     // 双指手势（捏合缩放 / 平移滚轮）
     private var primaryTouch: UITouch?
@@ -174,7 +174,7 @@ final class RemoteTouchUIView: UIView {
         let x = max(0, min(bounds.width, point.x + delta.x * 1.6))
         let y = max(0, min(bounds.height, point.y + delta.y * 1.6))
         (curNx, curNy) = viewport.normalized(CGPoint(x: x, y: y))
-        engine.sendMouse(curNx, curNy, buttons: thumbHeld)
+        engine.sendMouse(curNx, curNy, buttons: vmDragging ? 1 : thumbHeld)
         onCursor?(curNx, curNy)
         refreshArrow()
     }
@@ -218,11 +218,58 @@ final class RemoteTouchUIView: UIView {
         onCursor?(x, y)
     }
 
-    // 使用触点时间，主线程繁忙时仍按用户实际按住的时长判定。
+    // A hold gives local feedback only. The first movement commits a drag;
+    // a second finger can still request a right click at the original point.
+    var onDragReady: (() -> Void)?
+    private let holdDelay: TimeInterval = 0.43
+    private var holdTask: DispatchWorkItem?
+    private var holdGeneration = -1
+    private var holdOrigin = CGPoint.zero
+    private var vmDragging = false
+
+    private func cancelHold() {
+        holdTask?.cancel()
+        holdTask = nil
+    }
+
+    private func watchHold() {
+        cancelHold()
+        guard mode == .pending, !viewOnly, virtualMouse || beganOnImage else { return }
+        holdGeneration = engine.connectionGeneration
+        let work = DispatchWorkItem { [weak self] in
+            self?.prepareDrag(feedback: true)
+        }
+        holdTask = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + holdDelay, execute: work)
+    }
+
+    private func prepareDrag(feedback: Bool) {
+        guard holdTask != nil, mode == .pending, !consumingMulti, !viewOnly, !engine.paused,
+              !virtualMouse || !movedSinceDown, holdGeneration == engine.connectionGeneration else { return }
+        cancelHold()
+        mode = .longArmed
+        holdOrigin = lastPoint
+        if feedback {
+            onDragReady?()
+            onGesture?(virtualMouse ? "可拖动" : "可拖动 · 原地松开右键")
+        }
+    }
+
     private func armLongPress(_ touch: UITouch) {
-        if mode == .pending, smartMouse, !virtualMouse, !viewOnly, beganOnImage,
-           touch.timestamp - downAt >= 0.48 {
-            mode = .longArmed
+        if touch.timestamp - downAt >= holdDelay {
+            prepareDrag(feedback: touch.phase == .moved)
+        }
+    }
+
+    private func releaseDrag() {
+        cancelHold()
+        if vmDragging {
+            if holdGeneration == engine.connectionGeneration {
+                engine.sendMouse(curNx, curNy, buttons: 0)
+            }
+            vmDragging = false
+        } else if mode == .drag && gestureGeneration == engine.connectionGeneration {
+            sendMouse(lastPoint, buttons: 0)
         }
     }
 
@@ -255,7 +302,7 @@ final class RemoteTouchUIView: UIView {
         twoFingerTap = (mode == .pending || mode == .longArmed) && !viewOnly &&
             (virtualMouse ? !movedSinceDown : beganOnImage) &&
             hypot(motion.first.x - downPoint.x, motion.first.y - downPoint.y) <= slop
-        if mode == .drag { sendMouse(lastPoint, buttons: 0) }
+        releaseDrag()
         onDot?(nil)
         mode = .none
         consumingMulti = true
@@ -318,13 +365,23 @@ final class RemoteTouchUIView: UIView {
         onGesture?("右键单击")
     }
 
+    private func currentGesture() -> Bool {
+        if gestureGeneration == engine.connectionGeneration { return true }
+        resetGesture()
+        return false
+    }
+
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-        ignoreUntilDown = thumbHeld != 0
-        guard !ignoreUntilDown else { return }
+        let active = activeTouches(event, touches)
+        if active.count == touches.count {
+            if mode != .none || consumingMulti { resetGesture() }
+            ignoreUntilDown = thumbHeld != 0
+            gestureGeneration = engine.connectionGeneration
+        }
+        guard !ignoreUntilDown, currentGesture() else { return }
         let catching = onTouchDown?() ?? false
         panSamples.removeAll(keepingCapacity: true)
         onActivity?()
-        let active = activeTouches(event, touches)
         if active.count > 2 {
             resetGesture()
             consumingMulti = true
@@ -356,6 +413,7 @@ final class RemoteTouchUIView: UIView {
             sendMouse(p, buttons: 1)
         } else {
             mode = .pending
+            watchHold()
         }
     }
 
@@ -366,7 +424,7 @@ final class RemoteTouchUIView: UIView {
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
-        guard !ignoreUntilDown, thumbHeld == 0 else { return }
+        guard !ignoreUntilDown, thumbHeld == 0, currentGesture() else { return }
         onActivity?()
         let active = activeTouches(event, touches)
         if consumingMulti {
@@ -396,9 +454,9 @@ final class RemoteTouchUIView: UIView {
         if mode == .longArmed {
             // 0.8.12：长按后拖动 = 左键按下保持拖动（框选文字/文件），框选从长按锚点开始；
             // 与放大画面平移不冲突：放大时先短拖平移，长按后再拖即进入框选。
-            let adx = p.x - downPoint.x
-            let ady = p.y - downPoint.y
-            if adx * adx + ady * ady > slop * slop && active.count == 1 {
+            let adx = p.x - holdOrigin.x
+            let ady = p.y - holdOrigin.y
+            if adx * adx + ady * ady > 16 && active.count == 1 {
                 mode = .drag
                 sendMouse(downPoint, buttons: 1)
                 onGesture?("左键拖动")
@@ -437,7 +495,7 @@ final class RemoteTouchUIView: UIView {
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
-        guard !ignoreUntilDown, thumbHeld == 0 else { return }
+        guard !ignoreUntilDown, thumbHeld == 0, currentGesture() else { return }
         let active = activeTouches(event, touches)
         if consumingMulti {
             endTwo(touches)
@@ -449,6 +507,7 @@ final class RemoteTouchUIView: UIView {
             return
         }
         primaryTouch = nil
+        defer { cancelHold() }
         if virtualMouse && !viewOnly {
             onVirtualEnded(touches, with: event)
             return
@@ -492,14 +551,13 @@ final class RemoteTouchUIView: UIView {
     }
 
     private func resetGesture() {
+        ignoreUntilDown = true
         if pair?.intent == .pinch { onZoomEnded?() }
         primaryTouch = nil
         secondaryTouch = nil
         pair = nil
         consumingMulti = false
-        if mode == .drag {
-            sendMouse(lastPoint, buttons: 0)
-        }
+        releaseDrag()
         mode = .none
         panSamples.removeAll(keepingCapacity: true)
         onDot?(nil)
@@ -551,8 +609,8 @@ final class RemoteTouchUIView: UIView {
         lastPoint = p
         downAt = t.timestamp
         movedSinceDown = false
-        vmMoved = 0
         mode = .pending
+        watchHold()
         onDot?(viewport.screenPoint(nx: curNx, ny: curNy))
     }
 
@@ -560,14 +618,22 @@ final class RemoteTouchUIView: UIView {
         if all.count != 1 { return }
         guard let t = touches.first else { return }
         let p = t.location(in: self)
+        armLongPress(t)
+        if mode == .longArmed {
+            guard hypot(p.x - holdOrigin.x, p.y - holdOrigin.y) > 4, holdGeneration == engine.connectionGeneration else { return }
+            vmDragging = true
+            mode = .drag
+            engine.sendMouse(curNx, curNy, buttons: 1)
+            onGesture?("左键拖动")
+        }
         let dx = p.x - lastPoint.x
         let dy = p.y - lastPoint.y
         lastPoint = p
-        vmMoved += abs(dx) + abs(dy)
-        if vmMoved > slop { movedSinceDown = true }
+        // Measure displacement, not accumulated jitter during a stationary hold.
+        if hypot(p.x - downPoint.x, p.y - downPoint.y) > slop { movedSinceDown = true }
         if thumbActive {
             thumbMove(CGPoint(x: dx, y: dy))
-            if movedSinceDown { onGesture?("移动指针") }
+            if !vmDragging && movedSinceDown { onGesture?("移动指针") }
             return
         }
         // 灵敏度：整屏宽滑动 ≈ 移动 1.6 屏指针距离
@@ -576,8 +642,8 @@ final class RemoteTouchUIView: UIView {
         let h = Float(max(bounds.height, 1))
         curNx = max(0, min(1, curNx + Float(dx) / w * speed))
         curNy = max(0, min(1, curNy + Float(dy) / h * speed))
-        engine.sendMouse(curNx, curNy, buttons: 0)
-        if movedSinceDown { onGesture?("移动指针") }
+        engine.sendMouse(curNx, curNy, buttons: vmDragging ? 1 : 0)
+        if !vmDragging && movedSinceDown { onGesture?("移动指针") }
         onCursor?(curNx, curNy)
         onDot?(viewport.screenPoint(nx: curNx, ny: curNy))
     }
@@ -589,13 +655,13 @@ final class RemoteTouchUIView: UIView {
             return
         }
         let now = touches.first?.timestamp ?? downAt
-        if !viewOnly && mode == .pending && !movedSinceDown && now - downAt < 0.4 {
+        if vmDragging { releaseDrag() }
+        if !viewOnly && mode == .pending && !movedSinceDown && now - downAt < holdDelay {
             engine.sendMouse(curNx, curNy, buttons: 1)
             engine.sendMouse(curNx, curNy, buttons: 0)
             onGesture?("左键单击")
         }
         movedSinceDown = false
-        vmMoved = 0
         mode = .none
     }
 }

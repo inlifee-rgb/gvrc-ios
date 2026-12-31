@@ -193,7 +193,8 @@ struct SessionScreen: View {
                     videoH: CGFloat(engine.videoH > 0 ? engine.videoH : (engine.stats.videoH > 0 ? engine.stats.videoH : 9)),
                     scaleFill: ops.scaleFill,
                     topPad: ops.adaptiveSafe ? 52 : 0,
-                    viewOnly: ops.viewOnly || engine.state != .connected,
+                    viewOnly: ops.viewOnly || engine.state != .connected || paused ||
+                        scenePhase != .active || !ops.panel.isEmpty || showSwitch,
                     virtualMouse: ops.virtualMouse || (mouseOpen && canUseWheel),
                     smartMouse: ops.smartMouse,
                     freeDrag: showKbPanel && !shortcutEditing,
