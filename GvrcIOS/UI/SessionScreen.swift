@@ -215,20 +215,6 @@ struct SessionScreen: View {
             }
             .ignoresSafeArea()
 
-            if canUseWheel && ops.showWheel {
-                GeometryReader { area in
-                    let keysBelow = ops.keyMapping && area.size.width < 380
-                    ThumbWheel(expanded: mouseOpen, barsVisible: toolbarVisible, onExpand: expandMouse,
-                               onMove: { delta in zoomCtl.canvas?.touchView.thumbMove(delta) },
-                               onButton: { key in zoomCtl.canvas?.touchView.thumbButton(key) },
-                               onWheel: scrollWheel)
-                        .padding(.leading, ops.keyMapping && !keysBelow ? 166 : 8)
-                        .padding(.trailing, ops.showMouseButtons ? 66 : 8)
-                        .padding(.top, 8)
-                        .padding(.bottom, keysBelow ? 236 : 70)
-                }
-            }
-
             // 鼠标按键浮层（「显示鼠标按键」开启时）
             if !mouseOpen && engine.state == .connected && ops.showMouseButtons && !ops.viewOnly && !showKbPanel && !shortcutEditing && ops.panel.isEmpty {
                 HStack {
@@ -471,6 +457,21 @@ struct SessionScreen: View {
                 }
             }
 
+            // Keep the mouse above the full-screen toolbar containers and below modal prompts.
+            if canUseWheel && ops.showWheel {
+                GeometryReader { area in
+                    let keysBelow = ops.keyMapping && area.size.width < 380
+                    ThumbWheel(expanded: mouseOpen, barsVisible: toolbarVisible, onExpand: expandMouse,
+                               onMove: { delta in zoomCtl.canvas?.touchView.thumbMove(delta) },
+                               onButton: { key in zoomCtl.canvas?.touchView.thumbButton(key) },
+                               onWheel: scrollWheel)
+                        .padding(.leading, ops.keyMapping && !keysBelow ? 166 : 8)
+                        .padding(.trailing, ops.showMouseButtons ? 66 : 8)
+                        .padding(.top, 8)
+                        .padding(.bottom, keysBelow ? 236 : 70)
+                }
+            }
+
             if let rate = engine.qualityHint, ops.qualityHints && engine.state == .connected &&
                 !paused && !wasBackground && !showSwitch && !shortcutEditing && !showKbPanel &&
                 ops.panel.isEmpty && scenePhase == .active {
@@ -526,6 +527,7 @@ struct SessionScreen: View {
                         .padding(.top, 72)
                     Spacer(minLength: 0)
                 }
+                .allowsHitTesting(false)
             }
         }
         .onPreferenceChange(KeyboardPanelEdge.self) { panelEdge = $0 }

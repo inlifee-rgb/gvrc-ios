@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// Clockwise in screen coordinates is a negative Windows wheel delta.
 /// Integrate signed angular travel, ignoring the hub and jumps across it.
@@ -39,6 +40,119 @@ enum ThumbZone: UInt8 {
     }
 }
 
+/// Persist the fraction of the available travel, including on rotation.
+/// The visual mouse remains 40 pt; taps also work in the surrounding margin.
+private struct MouseBounds {
+    static let side: CGFloat = 56
+    let size: CGSize
+    let bars: Bool
+
+    func point(x: Double, y: Double, delta: CGSize) -> CGPoint {
+        let edge = Self.side / 2
+        let top = edge + (bars ? 66 : 0)
+        let px = edge + CGFloat(x) * (size.width - Self.side)
+        let py = edge + CGFloat(y) * (size.height - Self.side)
+        return CGPoint(x: min(size.width - edge, max(edge, px + delta.width)),
+                       y: min(size.height - edge, max(top, max(top, py) + delta.height)))
+    }
+
+    func fraction(at point: CGPoint) -> (Double, Double) {
+        let edge = Self.side / 2
+        let x = (point.x - edge) / max(1, size.width - Self.side)
+        let y = (point.y - edge) / max(1, size.height - Self.side)
+        return (Double(min(1, max(0, x))), Double(min(1, max(0, y))))
+    }
+}
+
+/// The button handles an ordinary tap on its own. Only a recognized pan
+/// cancels that tap. Moving the button must not change the pan's reference frame.
+private struct MouseLauncher: UIViewRepresentable {
+    let open: () -> Void
+    let preview: (CGSize?) -> Void
+    let drop: (CGSize) -> Void
+    let scroll: (Int) -> Void
+
+    private final class HitButton: UIButton {
+        override var intrinsicContentSize: CGSize {
+            CGSize(width: MouseBounds.side, height: MouseBounds.side)
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeUIView(context: Context) -> UIButton {
+        let button = HitButton(frame: .zero)
+        button.isAccessibilityElement = true
+        let handler = context.coordinator
+        button.accessibilityIdentifier = "remote.mouse.launcher"
+        button.accessibilityLabel = "单手滚轮"
+        button.accessibilityHint = "轻点展开，拖动换位置"
+        button.accessibilityCustomActions = [
+            UIAccessibilityCustomAction(name: "向上滚动") { [weak handler] _ in
+                handler?.owner.scroll(1)
+                return handler != nil
+            },
+            UIAccessibilityCustomAction(name: "向下滚动") { [weak handler] _ in
+                handler?.owner.scroll(-1)
+                return handler != nil
+            }
+        ]
+        button.addTarget(handler, action: #selector(Coordinator.press), for: .touchDown)
+        button.addTarget(handler, action: #selector(Coordinator.tap), for: .touchUpInside)
+        button.addTarget(handler, action: #selector(Coordinator.cancel), for: [.touchCancel, .touchUpOutside])
+        let pan = UIPanGestureRecognizer(target: handler, action: #selector(Coordinator.move(_:)))
+        pan.maximumNumberOfTouches = 1
+        pan.cancelsTouchesInView = true
+        pan.delaysTouchesBegan = false
+        button.addGestureRecognizer(pan)
+        return button
+    }
+
+    func updateUIView(_ button: UIButton, context: Context) {
+        context.coordinator.owner = self
+    }
+
+    @MainActor final class Coordinator: NSObject {
+        var owner: MouseLauncher
+        private var panning = false
+
+        init(_ owner: MouseLauncher) { self.owner = owner }
+
+        @objc func press() {
+            if !panning { owner.preview(.zero) }
+        }
+
+        @objc func tap() {
+            guard !panning else { return }
+            owner.preview(nil)
+            owner.open()
+        }
+
+        @objc func cancel() {
+            if !panning { owner.preview(nil) }
+        }
+
+        @objc func move(_ pan: UIPanGestureRecognizer) {
+            let offset = pan.translation(in: pan.view?.window)
+            let delta = CGSize(width: offset.x, height: offset.y)
+            switch pan.state {
+            case .began, .changed:
+                panning = true
+                owner.preview(delta)
+            case .ended:
+                if panning { owner.drop(delta) }
+                panning = false
+                owner.preview(nil)
+            case .cancelled, .failed:
+                panning = false
+                owner.preview(nil)
+            default:
+                break
+            }
+        }
+    }
+}
+
 struct ThumbWheel: View {
     let expanded: Bool
     let barsVisible: Bool
@@ -48,15 +162,13 @@ struct ThumbWheel: View {
     let onWheel: (Int) -> Void
     @AppStorage("gvrc.s.wheelX") private var x: Double = 1
     @AppStorage("gvrc.s.wheelY") private var y: Double = 0.73
-    @GestureState private var translation = CGSize.zero
-    @GestureState private var movingButton = false
+    @State private var launcherDelta: CGSize?
     @GestureState private var gripDelta = CGSize.zero
     @GestureState private var gripping = false
-    @State private var dragged = false
     @State private var usingFace = false
     @State private var idle = false
 
-    private var busy: Bool { movingButton || gripping || usingFace }
+    private var busy: Bool { launcherDelta != nil || gripping || usingFace }
     private var opacity: Double { busy || !idle ? 1 : (expanded ? 0.54 : 0.43) }
 
     var body: some View {
@@ -78,8 +190,7 @@ struct ThumbWheel: View {
                         .position(x: anchor.x, y: anchor.y - r - handle / 2)
                 } else {
                     launcher(in: size)
-                        .opacity(opacity)
-                        .position(position(in: size, delta: translation))
+                        .position(position(in: size, delta: launcherDelta ?? .zero))
                 }
             } else if expanded {
                 Color.clear.allowsHitTesting(false).onAppear { onExpand(false) }
@@ -124,57 +235,39 @@ struct ThumbWheel: View {
             .onEnded { value in
                 guard hypot(value.translation.width, value.translation.height) > 3 else { return }
                 let point = wheelPoint(size, radius, handle, value.translation)
-                x = Double((point.x - 24) / (size.width - 48))
-                y = Double((point.y - 24) / (size.height - 48))
+                remember(point, in: size)
             })
         .accessibilityLabel("拖动鼠标面板")
     }
 
     private func position(in size: CGSize, delta: CGSize) -> CGPoint {
-        let px = 24 + CGFloat(x) * (size.width - 48) + delta.width
-        let limit: CGFloat = barsVisible ? 90 : 24
-        let py = max(limit, 24 + CGFloat(y) * (size.height - 48)) + delta.height
-        return CGPoint(x: min(size.width - 24, max(24, px)),
-                       y: min(size.height - 24, max(limit, py)))
+        MouseBounds(size: size, bars: barsVisible).point(x: x, y: y, delta: delta)
+    }
+
+    private func remember(_ point: CGPoint, in size: CGSize) {
+        let fractions = MouseBounds(size: size, bars: barsVisible).fraction(at: point)
+        x = fractions.0
+        y = fractions.1
     }
 
     private func launcher(in size: CGSize) -> some View {
-        Image(systemName: "computermouse.fill")
-            .font(.system(size: 21))
-            .foregroundColor(Color(hex: 0xE3D9FF))
-            .frame(width: 40, height: 40)
-            .background(Circle().fill(Color(hex: 0x252436, alpha: 0.90)))
-            .overlay(Circle().stroke(Color(hex: 0x8C82B3, alpha: 0.55), lineWidth: 1))
-            .frame(width: 48, height: 48)
-            .contentShape(Circle())
-            .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .global)
-                .updating($movingButton) { _, active, _ in active = true }
-                .updating($translation) { value, state, _ in
-                    if hypot(value.translation.width, value.translation.height) > 7 || state != .zero {
-                        state = value.translation
-                    }
-                }
-                .onChanged { value in
-                    if hypot(value.translation.width, value.translation.height) > 7 { dragged = true }
-                }
-                .onEnded { value in
-                    if dragged || hypot(value.translation.width, value.translation.height) > 7 {
-                        let point = position(in: size, delta: value.translation)
-                        x = Double((point.x - 24) / (size.width - 48))
-                        y = Double((point.y - 24) / (size.height - 48))
-                    } else {
-                        onExpand(true)
-                    }
-                    dragged = false
-                })
-            .onChange(of: movingButton) { active in if !active { dragged = false } }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("单手滚轮")
-            .accessibilityHint("轻点展开，拖动换位置")
-            .accessibilityAddTraits(.isButton)
-            .accessibilityAction { onExpand(true) }
-            .accessibilityAction(named: Text("向上滚动")) { onWheel(1) }
-            .accessibilityAction(named: Text("向下滚动")) { onWheel(-1) }
+        ZStack {
+            // Fade the artwork alone. The full square button always has alpha 1.
+            Image(systemName: "computermouse.fill")
+                .font(.system(size: 21))
+                .foregroundColor(Color(hex: 0xE3D9FF))
+                .frame(width: 40, height: 40)
+                .background(Circle().fill(Color(hex: 0x252436, alpha: 0.90)))
+                .overlay(Circle().stroke(Color(hex: 0x8C82B3, alpha: 0.55), lineWidth: 1))
+                .opacity(opacity)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            MouseLauncher(open: { onExpand(true) }, preview: { launcherDelta = $0 },
+                          drop: { delta in
+                              remember(position(in: size, delta: delta), in: size)
+                          }, scroll: onWheel)
+                .frame(width: MouseBounds.side, height: MouseBounds.side)
+        }
     }
 }
 
