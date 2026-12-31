@@ -29,41 +29,113 @@ struct WheelArc {
     }
 }
 
+enum ThumbZone: UInt8 {
+    case pad = 0, left = 1, right = 2, ring = 3
+    static func hit(x: CGFloat, y: CGFloat, radius: CGFloat) -> ThumbZone {
+        let d = hypot(x, y)
+        if d <= radius * 0.285 { return .pad }
+        if d >= radius * 0.725 || abs(x) < d * 0.423 { return .ring }
+        return x < 0 ? .left : .right
+    }
+}
+
 struct ThumbWheel: View {
-    let onActivity: () -> Void
+    let expanded: Bool
+    let barsVisible: Bool
+    let onExpand: (Bool) -> Void
+    let onMove: (CGPoint) -> Void
+    let onButton: (UInt8) -> Void
     let onWheel: (Int) -> Void
     @AppStorage("gvrc.s.wheelX") private var x: Double = 1
     @AppStorage("gvrc.s.wheelY") private var y: Double = 0.73
-    @State private var expanded = false
     @GestureState private var translation = CGSize.zero
     @GestureState private var movingButton = false
+    @GestureState private var gripDelta = CGSize.zero
+    @GestureState private var gripping = false
     @State private var dragged = false
+    @State private var usingFace = false
+    @State private var idle = false
+
+    private var busy: Bool { movingButton || gripping || usingFace }
+    private var opacity: Double { busy || !idle ? 1 : (expanded ? 0.54 : 0.43) }
 
     var body: some View {
         GeometryReader { area in
             let size = area.size
-            let diameter = min(size.width, size.height, 152)
-            if diameter >= 116 {
-                let anchor = position(in: size, delta: translation)
+            let handle: CGFloat = size.height >= 164 ? 44 : 36
+            let diameter = min(size.width, size.height - handle, 204, max(132, size.height - handle - 66))
+            if diameter >= 96 {
                 if expanded {
                     let r = diameter / 2
-                    WheelFace(diameter: diameter, onClose: { expanded = false }, onWheel: onWheel)
-                        .id(size.width)
-                        .position(x: min(size.width - r, max(r, anchor.x)),
-                                  y: min(size.height - r, max(r, anchor.y)))
+                    let anchor = wheelPoint(size, r, handle, gripDelta)
+                    WheelFace(diameter: diameter, onClose: { onExpand(false) }, onMove: onMove,
+                              onButton: onButton, onWheel: onWheel, onTracking: { usingFace = $0 })
+                        .id(diameter)
+                        .opacity(opacity)
+                        .position(anchor)
+                    grip(size, r, handle)
+                        .opacity(opacity)
+                        .position(x: anchor.x, y: anchor.y - r - handle / 2)
                 } else {
                     launcher(in: size)
-                        .position(anchor)
+                        .opacity(opacity)
+                        .position(position(in: size, delta: translation))
+                }
+            } else if expanded {
+                Color.clear.allowsHitTesting(false).onAppear { onExpand(false) }
+            }
+        }
+        .task(id: [busy, expanded]) {
+            idle = false
+            guard !busy else { return }
+            do { try await Task.sleep(nanoseconds: 2_500_000_000) } catch { return }
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeOut(duration: 0.23)) { idle = true }
+        }
+    }
+
+    private func wheelPoint(_ size: CGSize, _ radius: CGFloat, _ handle: CGFloat, _ delta: CGSize) -> CGPoint {
+        let p = position(in: size, delta: .zero)
+        let startX = min(size.width - radius, max(radius, p.x))
+        let limit = min(size.height - radius, radius + handle + (barsVisible ? 66 : 0))
+        let startY = min(size.height - radius, max(limit, p.y))
+        return CGPoint(x: min(size.width - radius, max(radius, startX + delta.width)),
+                       y: min(size.height - radius, max(limit, startY + delta.height)))
+    }
+
+    private func grip(_ size: CGSize, _ radius: CGFloat, _ handle: CGFloat) -> some View {
+        Canvas { context, bounds in
+            for col in -2...2 {
+                for row in [-1, 1] {
+                    let dx = bounds.width / 2 + CGFloat(col * 7)
+                    let dy = bounds.height / 2 + CGFloat(row * 3)
+                    let dot = CGRect(x: dx - 1.6, y: dy - 1.6, width: 3.2, height: 3.2)
+                    context.fill(Path(ellipseIn: dot), with: .color(Color(hex: 0xE2DBF5)))
                 }
             }
         }
+        .frame(width: 62, height: 25)
+        .background(Capsule().fill(Color(hex: 0x222131, alpha: 0.94)))
+        .overlay(Capsule().stroke(Color(hex: 0x7D719E, alpha: 0.5), lineWidth: 1))
+        .frame(width: 84, height: handle).contentShape(Rectangle())
+        .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .global)
+            .updating($gripping) { _, active, _ in active = true }
+            .updating($gripDelta) { value, delta, _ in delta = value.translation }
+            .onEnded { value in
+                guard hypot(value.translation.width, value.translation.height) > 3 else { return }
+                let point = wheelPoint(size, radius, handle, value.translation)
+                x = Double((point.x - 24) / (size.width - 48))
+                y = Double((point.y - 24) / (size.height - 48))
+            })
+        .accessibilityLabel("拖动鼠标面板")
     }
 
     private func position(in size: CGSize, delta: CGSize) -> CGPoint {
         let px = 24 + CGFloat(x) * (size.width - 48) + delta.width
-        let py = 24 + CGFloat(y) * (size.height - 48) + delta.height
+        let limit: CGFloat = barsVisible ? 90 : 24
+        let py = max(limit, 24 + CGFloat(y) * (size.height - 48)) + delta.height
         return CGPoint(x: min(size.width - 24, max(24, px)),
-                       y: min(size.height - 24, max(24, py)))
+                       y: min(size.height - 24, max(limit, py)))
     }
 
     private func launcher(in size: CGSize) -> some View {
@@ -86,13 +158,12 @@ struct ThumbWheel: View {
                     if hypot(value.translation.width, value.translation.height) > 7 { dragged = true }
                 }
                 .onEnded { value in
-                    onActivity()
                     if dragged || hypot(value.translation.width, value.translation.height) > 7 {
                         let point = position(in: size, delta: value.translation)
                         x = Double((point.x - 24) / (size.width - 48))
                         y = Double((point.y - 24) / (size.height - 48))
                     } else {
-                        expanded = true
+                        onExpand(true)
                     }
                     dragged = false
                 })
@@ -101,7 +172,7 @@ struct ThumbWheel: View {
             .accessibilityLabel("单手滚轮")
             .accessibilityHint("轻点展开，拖动换位置")
             .accessibilityAddTraits(.isButton)
-            .accessibilityAction { onActivity(); expanded = true }
+            .accessibilityAction { onExpand(true) }
             .accessibilityAction(named: Text("向上滚动")) { onWheel(1) }
             .accessibilityAction(named: Text("向下滚动")) { onWheel(-1) }
     }
@@ -110,14 +181,18 @@ struct ThumbWheel: View {
 private struct WheelFace: View {
     let diameter: CGFloat
     let onClose: () -> Void
+    let onMove: (CGPoint) -> Void
+    let onButton: (UInt8) -> Void
     let onWheel: (Int) -> Void
+    let onTracking: (Bool) -> Void
 
     @State private var arc = WheelArc()
     @GestureState private var tracking = false
-    @State private var hub = false
+    @State private var zone: ThumbZone?
+    @State private var previous = CGPoint.zero
     @State private var dragged = false
     private let accent = Color(hex: 0xD3BEFF)
-    private var scale: CGFloat { diameter / 152 }
+    private var scale: CGFloat { diameter / 204 }
     private var radius: CGFloat { diameter / 2 }
 
     var body: some View {
@@ -127,41 +202,56 @@ private struct WheelFace: View {
             track
             label(up: true)
             label(up: false)
-            Image(systemName: "xmark")
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundColor(.white)
-                .frame(width: 46, height: 46)
-                .background(Circle().fill(Color(hex: 0x38354C)))
-                .overlay(Circle().stroke(Color.white.opacity(0.18), lineWidth: 1))
+            ForEach([true, false], id: \.self) { left in
+                Text(left ? "左" : "右")
+                    .font(.system(size: 16 * scale, weight: .medium)).foregroundColor(.white)
+                    .offset(x: (left ? -52 : 52) * scale)
+            }
+            VStack(spacing: 2) {
+                Image(systemName: "xmark").font(.system(size: 12 * scale, weight: .semibold)).foregroundColor(.white)
+                Text("移指针").font(.system(size: 10 * scale)).foregroundColor(accent)
+            }
+            .frame(width: 54 * scale, height: 54 * scale)
+            .background(Circle().fill(Color(hex: 0x302F40)))
+            .overlay(Circle().stroke(Color.white.opacity(0.18), lineWidth: 1))
         }
         .frame(width: diameter, height: diameter)
         .contentShape(Circle())
         .gesture(DragGesture(minimumDistance: 0)
             .updating($tracking) { _, active, _ in active = true }
             .onChanged { value in
-                if !hub && arc.angle == nil && !dragged {
-                    hub = hypot(value.startLocation.x - radius, value.startLocation.y - radius) <= 24
-                    if !hub { sample(value.startLocation) }
+                if zone == nil {
+                    onTracking(true)
+                    let start = value.startLocation
+                    let hit = ThumbZone.hit(x: start.x - radius, y: start.y - radius, radius: radius)
+                    zone = hit
+                    previous = start
+                    if hit == .left || hit == .right { onButton(hit.rawValue) }
+                    if hit == .ring { sample(start) }
                 }
-                if hypot(value.translation.width, value.translation.height) > 7 { dragged = true }
-                if !hub { sample(value.location) }
+                if hypot(value.translation.width, value.translation.height) > 4 { dragged = true }
+                if zone == .ring {
+                    sample(value.location)
+                } else if dragged {
+                    onMove(CGPoint(x: value.location.x - previous.x, y: value.location.y - previous.y))
+                }
+                previous = value.location
             }
             .onEnded { value in
-                if hub {
-                    if !dragged && hypot(value.translation.width, value.translation.height) <= 7 {
-                        onClose()
-                    }
-                } else {
-                    sample(value.location)
-                }
+                if zone == .ring { sample(value.location) }
+                let close = zone == .pad && !dragged && hypot(value.translation.width, value.translation.height) <= 4
                 clear()
+                if close { onClose() }
             })
+        .onDisappear { clear() }
         .onChange(of: tracking) { active in if !active { clear() } }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("单手滚轮")
-        .accessibilityHint("顺时针向下，逆时针向上。轻点收起")
+        .accessibilityHint("中心拖动移动指针，外圈顺时针向下，逆时针向上。轻点收起")
         .accessibilityAddTraits(.isButton)
         .accessibilityAction { onClose() }
+        .accessibilityAction(named: Text("鼠标左键")) { onButton(1); onButton(0) }
+        .accessibilityAction(named: Text("鼠标右键")) { onButton(2); onButton(0) }
         .accessibilityAction(named: Text("向上滚动")) { onWheel(1) }
         .accessibilityAction(named: Text("向下滚动")) { onWheel(-1) }
     }
@@ -172,8 +262,10 @@ private struct WheelFace: View {
     }
 
     private func clear() {
+        onTracking(false)
         arc = WheelArc()
-        hub = false
+        if zone == .left || zone == .right { onButton(0) }
+        zone = nil
         dragged = false
     }
 
@@ -186,7 +278,7 @@ private struct WheelFace: View {
                 .font(.system(size: 12 * scale, weight: .medium))
                 .foregroundColor(.white)
         }
-        .offset(y: (up ? -42 : 42) * scale)
+        .offset(y: (up ? -68 : 68) * scale)
     }
 
     private var track: some View {
@@ -195,6 +287,14 @@ private struct WheelFace: View {
             let r = size.width * 0.45
             func point(_ angle: CGFloat, _ distance: CGFloat) -> CGPoint {
                 CGPoint(x: center.x + distance * cos(angle), y: center.y + distance * sin(angle))
+            }
+            for left in [true, false] {
+                let pressed = zone == (left ? ThumbZone.left : ThumbZone.right)
+                let color = Color(hex: pressed ? 0x8662EA : 0x423859)
+                var key = Path()
+                key.addArc(center: center, radius: radius * 0.505, startAngle: .degrees(left ? 115 : -65),
+                           endAngle: .degrees(left ? 245 : 65), clockwise: false)
+                context.stroke(key, with: .color(color), lineWidth: radius * 0.406)
             }
             for i in 0..<40 {
                 let a = CGFloat(i) * .pi / 20

@@ -61,7 +61,9 @@ final class AppModel: ObservableObject {
     @Published var aliases: [String: String] = [:]
     @Published var quality = "smooth"
     @Published var toast: String?
-    @Published var session: SessionRequest?
+    @Published var session: SessionRequest? {
+        didSet { if session == nil { quality = Prefs.loadQuality() } }
+    }
     @Published var inputDialog: InputDialogState?
     @Published var confirmDialog: ConfirmDialogState?
     @Published var infoDialog: InfoDialogState?
@@ -431,10 +433,9 @@ final class AppModel: ObservableObject {
             mediaPort: mediaPort,
             password: code,
             clientName: "GVRC-iOS-" + UIDevice.current.model.replacingOccurrences(of: " ", with: "") + "-v" + (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"),
-            fps: relay == nil ? preset.fps : RelayVideoBudget.initial.fps,
-            kbps: relay == nil ? preset.kbps : RelayVideoBudget.initial.kbps,
-            expectedDeviceId: idForRecent,
-            relayAuto: relay != nil
+            fps: preset.fps,
+            kbps: preset.kbps,
+            expectedDeviceId: idForRecent
         )
         detail = nil
         session = SessionRequest(cfg: cfg, displayName: name.isEmpty ? idForRecent : name,

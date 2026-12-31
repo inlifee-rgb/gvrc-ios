@@ -106,8 +106,10 @@ final class SessionEngine: ObservableObject {
     @Published var videoH = 0
 
     private(set) var cfg: RemoteConfig
+    @Published private(set) var qualityHint: Int?
     private var relayBudget = RelayVideoBudget()
     private var lastPongCount = 0
+    private var lastLost: UInt64 = 0
     var reportedDeviceId: String { client?.snapshot().info?.deviceId ?? "" }
     let decoder = VideoDecoder()
 
@@ -301,7 +303,9 @@ final class SessionEngine: ObservableObject {
         invalidateConnection()
         let gen = connGen
         relayBudget = RelayVideoBudget(currentKbps: cfg.kbps)
+        qualityHint = nil
         lastPongCount = 0
+        lastLost = 0
         lock.lock()
         lastMediaAt = 0
         pictureMonitor = PictureMonitor()
@@ -369,7 +373,7 @@ final class SessionEngine: ObservableObject {
             onStatsChanged: { [weak self] in
                 DispatchQueue.main.async {
                     guard let self = self, self.isCurrent(gen) else { return }
-                    self.adjustRelay()
+                    self.checkNetwork()
                 }
             },
             onClipboard: { [weak self] text in
@@ -494,30 +498,29 @@ final class SessionEngine: ObservableObject {
         client?.requestKeyframe()
     }
 
-    /// 会话中切换画质。
-    private func adjustRelay() {
-        guard cfg.relayAuto, authorizedAt != nil, let snap = client?.snapshot() else { return }
+    private func checkNetwork() {
+        guard authorizedAt != nil, let snap = client?.snapshot() else { return }
         let fresh = snap.pongCount != lastPongCount
         lastPongCount = snap.pongCount
         lock.lock()
         let depth = pictures.count
         let behind = fresh && pictureMonitor.consumePressure(depth: depth)
         lock.unlock()
-        if let target = relayBudget.observe(rtt: fresh ? snap.rttMs : 0,
+        let next = relayBudget.observe(rtt: fresh ? snap.rttMs : 0,
             received: snap.rxFps, hostFps: snap.hostFps, paused: backgrounded || paused || snap.videoPaused,
-                                            decoderBehind: behind) {
-            requestVideo(fps: target.fps, kbps: target.kbps)
-        }
+            decoderBehind: behind, lost: snap.auLost > lastLost)
+        lastLost = snap.auLost
+        if qualityHint != next { qualityHint = next }
     }
 
-    func setVideo(fps: Int, kbps: Int, relayAuto: Bool = false) {
-        if relayAuto && cfg.relayAuto { return }
-        cfg.relayAuto = relayAuto
+    func dismissQualityHint() {
+        relayBudget.dismiss()
+        qualityHint = nil
+    }
+
+    func setVideo(fps: Int, kbps: Int) {
         relayBudget = RelayVideoBudget(currentKbps: kbps)
-        requestVideo(fps: fps, kbps: kbps)
-    }
-
-    private func requestVideo(fps: Int, kbps: Int) {
+        dismissQualityHint()
         guard cfg.fps != fps || cfg.kbps != kbps else { return }
         cfg.fps = fps
         cfg.kbps = kbps

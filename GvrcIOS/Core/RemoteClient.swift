@@ -12,58 +12,51 @@ struct RemoteConfig {
     var setVideo: Bool = true
     var prefer444: Bool = true
     var expectedDeviceId: String = ""
-    var relayAuto = false
 }
 
+// One fresh ping per sample. No session reference or permission to change quality.
 struct RelayVideoBudget {
-    typealias Rate = (fps: Int, kbps: Int)
-    private static let rates: [Rate] = [(15, 700), (20, 1050), (24, 1500)]
-    static let initial = rates[2]
-    private var level = 2
+    private let kbps: Int
     private var floor = Int.max
-    private var hot = 0
-    private var starved = 0
-    private var clean = 0
-    private var cooldown = 0
-    private var recoverAfter = 14
+    private var bad = 0, good = 0, cooldown = 0
+    private var armed = true
+    private var suggestion: Int?
 
-    init(currentKbps: Int = initial.kbps) {
-        level = Self.rates.firstIndex { $0.kbps == currentKbps } ?? 2
+    init(currentKbps: Int = 0) { kbps = currentKbps }
+
+    mutating func dismiss() {
+        suggestion = nil
+        armed = false
+        cooldown = 90
+        good = 0
     }
 
-    // Called on each new one-second stats sample, never from the display timer.
-    mutating func observe(rtt: Int, received: Int, hostFps: Int, paused: Bool, decoderBehind: Bool = false) -> Rate? {
+    mutating func observe(rtt: Int, received: Int, hostFps: Int, paused: Bool, decoderBehind: Bool, lost: Bool = false) -> Int? {
         guard !paused, (1...15000).contains(rtt) else {
-            hot = 0
-            starved = 0
-            clean = paused ? 0 : max(0, clean - 2)
+            bad = 0
+            good = 0
+            suggestion = nil
+            if paused { floor = Int.max }
             return nil
         }
+        cooldown = max(0, cooldown - 1)
         floor = min(floor, rtt)
-        if cooldown > 0 { cooldown -= 1; return nil }
-        let excess = rtt - floor
-        let fps = Self.rates[level].fps
-        let expected = hostFps > 0 ? min(fps, hostFps) : fps
-        let slow = expected >= 10 && received * 10 < expected * 7
-        // Compare delivered pictures with actual host output. Brief jitter and
-        // a low capture rate must not lower a healthy connection's quality.
-        starved = hostFps > 0 && received > 0 && slow ? min(4, starved + 1) : 0
-        let over = decoderBehind || excess >= 130 || rtt >= 650 || (slow && (excess >= 60 || rtt >= 320))
-        hot = over ? min(3, hot + 1) : 0
-        let healthy = !decoderBehind && !slow && received > 0 && excess < 55 && rtt < 400
-        if healthy { clean = min(60, clean + 1) }
-        else if hot >= 2 || starved >= 2 || received <= 0 { clean = 0 }
-        else { clean = max(0, clean - 2) }
-        if (hot >= 2 || starved >= 4) && level > 0 {
-            level -= 1; cooldown = 3
-        } else if clean >= recoverAfter && level < 2 {
-            level += 1; cooldown = 5
-            recoverAfter = min(60, recoverAfter * 2)
-        } else { return nil }
-        hot = 0; starved = 0; clean = 0
-        return Self.rates[level]
+        // Static desktops and local decode stalls are not network congestion.
+        let loss = !decoderBehind && hostFps >= 10 && received > 0 && received * 10 < hostFps * 7
+        let congested = rtt - floor >= 130 || rtt >= 650 || (loss && (lost || rtt - floor >= 45))
+        bad = congested ? min(4, bad + 1) : 0
+        good = congested ? 0 : min(12, good + 1)
+        if good >= 8 { suggestion = nil }
+        if good >= 12 { armed = true }
+        if armed && bad >= 4 && cooldown == 0 {
+            suggestion = [20000, 12000, 8000, 4000, 1500, 1050, 700].first { $0 * 5 <= kbps * 4 }
+            armed = false
+            cooldown = 90
+        }
+        return suggestion
     }
 }
+
 extension RemoteClient {
     /// 0.8.51：iOS 上 H.264 High 4:4:4 真彩是否可用（失败一次后持久关闭，避免每次连接黑屏重试）。
     static var h264444Allowed: Bool {

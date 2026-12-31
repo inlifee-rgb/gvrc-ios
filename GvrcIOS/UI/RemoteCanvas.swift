@@ -122,6 +122,7 @@ final class RemoteCanvasUIView: UIView {
 
     /// 0.8.4：触屏模式触点提示（被控端不再绘制原桌面鼠标，按下的手指位置显示半透明灰点，对齐 UU）。
     private let dotLayer = CALayer()
+    private let arrowLayer = CAShapeLayer()
     private let videoLayer: CALayer
     private var videoW: CGFloat = 16
     private var videoH: CGFloat = 9
@@ -163,6 +164,19 @@ final class RemoteCanvasUIView: UIView {
         dotLayer.backgroundColor = UIColor(red: 0.58, green: 0.58, blue: 0.58, alpha: 0.62).cgColor
         dotLayer.isHidden = true
         layer.addSublayer(dotLayer)
+        let arrow = CGMutablePath()
+        arrow.addLines(between: [.zero, CGPoint(x: 1, y: 20), CGPoint(x: 6, y: 15), CGPoint(x: 10, y: 24),
+                                 CGPoint(x: 14, y: 22), CGPoint(x: 10, y: 13), CGPoint(x: 17, y: 13)])
+        arrow.closeSubpath()
+        arrowLayer.path = arrow
+        arrowLayer.bounds = CGRect(x: 0, y: 0, width: 18, height: 25)
+        arrowLayer.anchorPoint = .zero
+        arrowLayer.fillColor = UIColor.white.cgColor
+        arrowLayer.strokeColor = UIColor(white: 0.06, alpha: 1).cgColor
+        arrowLayer.lineWidth = 1.5
+        arrowLayer.lineJoin = .round
+        arrowLayer.isHidden = true
+        layer.addSublayer(arrowLayer)
         addSubview(touchView)
 
         // Let UIKit request layout whenever the actual docked keyboard moves.
@@ -359,11 +373,17 @@ final class RemoteCanvasUIView: UIView {
     private func setDot(_ p: CGPoint?) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        if let p = p {
-            dotLayer.position = p
-            dotLayer.isHidden = false
-        } else {
-            dotLayer.isHidden = true
+        let pointer = touchView.thumbActive || touchView.virtualMouse
+        arrowLayer.isHidden = p == nil || !pointer
+        dotLayer.isHidden = p == nil || pointer
+        if let point = p {
+            if pointer {
+                arrowLayer.position = point
+                arrowLayer.fillColor = touchView.thumbHeld == 0 ? UIColor.white.cgColor :
+                    UIColor(red: 0.78, green: 0.72, blue: 1, alpha: 1).cgColor
+                arrowLayer.setAffineTransform(CGAffineTransform(scaleX: point.x > bounds.width - 20 ? -1 : 1,
+                                                                y: point.y > bounds.height - 26 ? -1 : 1))
+            } else { dotLayer.position = point }
         }
         CATransaction.commit()
     }
@@ -394,6 +414,7 @@ final class RemoteCanvasUIView: UIView {
         contentView.transform = CGAffineTransform(scaleX: totalScale, y: totalScale)
         CATransaction.commit()
         touchView.viewport = TouchViewport(contentSize: contentSize, center: contentCenter, zoom: zoom, pan: pan)
+        touchView.refreshArrow()
     }
     // MARK: 捏合缩放（0.8.9：逐帧增量式——每帧只用「上一帧→这一帧」的缩放增量与当前中点重算，
     // 不再依赖手势开始时的快照，避免锚点漂移/夹取造成的左右甩动回弹）

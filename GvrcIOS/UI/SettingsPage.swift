@@ -108,9 +108,10 @@ struct MePage: View {
     }
 
     private var qualityCard: some View {
-        GroupCard {
-            ForEach(QualityPresets.all.indices, id: \.self) { index in
-                let preset = QualityPresets.all[index]
+        let options = (model.quality.hasPrefix("manual:") ? [QualityPresets.byKey(model.quality)] : []) + QualityPresets.all
+        return GroupCard {
+            ForEach(options.indices, id: \.self) { index in
+                let preset = options[index]
                 if index > 0 { RowDivider() }
                 Button {
                     model.setQuality(preset.key)

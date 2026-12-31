@@ -72,11 +72,10 @@ struct QualityPreset: Identifiable {
 }
 
 enum QualityPresets {
-    // 0.8.36：手机默认改为 30fps/8Mbps（均衡）。之前默认 60fps/12Mbps 在 5G/外网/UDP 丢包下很容易堆积卡死。
-    static let defaultKey = "balanced"
+    static let defaultKey = "hd"
     static let all: [QualityPreset] = [
         QualityPreset(key: "smooth", title: "流畅", desc: "30 fps · 4 Mbps · 省流量，适合手机流量/弱网", fps: 30, kbps: 4000),
-        QualityPreset(key: "balanced", title: "均衡（默认）", desc: "30 fps · 8 Mbps · 清晰度与流畅度平衡，外网更稳", fps: 30, kbps: 8000),
+        QualityPreset(key: "balanced", title: "均衡", desc: "30 fps · 8 Mbps · 清晰度与流畅度平衡，外网更稳", fps: 30, kbps: 8000),
         QualityPreset(key: "hd", title: "高清", desc: "60 fps · 12 Mbps · 高帧率高码率，局域网清晰流畅", fps: 60, kbps: 12000),
         QualityPreset(key: "uhd", title: "超清 2K", desc: "60 fps · 20 Mbps · 2K/高分屏满血清晰度，局域网首选", fps: 60, kbps: 20000),
         QualityPreset(key: "esports", title: "电竞 90", desc: "90 fps · 12 Mbps · 高帧率低延迟（对齐 Windows 0.29）", fps: 90, kbps: 12000),
@@ -84,7 +83,19 @@ enum QualityPresets {
     ]
 
     static func byKey(_ key: String?) -> QualityPreset {
-        all.first(where: { $0.key == key }) ?? all.first(where: { $0.key == defaultKey }) ?? all[0]
+        if let match = all.first(where: { $0.key == key }) { return match }
+        if let key = key {
+            let parts = key.split(separator: ":", omittingEmptySubsequences: false)
+            if parts.count == 3, parts[0] == "manual", let fps = Int(parts[1]), let rate = Int(parts[2]),
+               (5...144).contains(fps), (300...30000).contains(rate) {
+                return QualityPreset(key: key, title: "自定义", desc: "\(fps) fps · \(rate) kbps · 会话中设置", fps: fps, kbps: rate)
+            }
+        }
+        return all.first(where: { $0.key == defaultKey }) ?? all[0]
+    }
+
+    static func keyFor(fps: Int, kbps: Int) -> String {
+        all.first(where: { $0.fps == fps && $0.kbps == kbps })?.key ?? ["manual", String(fps), String(kbps)].joined(separator: ":")
     }
 }
 
@@ -185,35 +196,17 @@ enum Prefs {
         }
     }
 
-    /// 0.7.0 起默认高清 60fps·12Mbps；旧版默认 smooth / balanced 一次性迁移，避免继续默认糊。
     static func loadQuality() -> String {
-        let d = UserDefaults.standard
-        let migratedKey = "gvrc.qualityV2Migrated"
-        var q = d.string(forKey: kQuality)
-        if !d.bool(forKey: migratedKey) {
-            if q == nil || q == "smooth" || q == "balanced" {
-                q = QualityPresets.defaultKey
-                d.set(q, forKey: kQuality)
-            }
-            d.set(true, forKey: migratedKey)
-        }
-        // 0.8.36：把老版本默认迁移出来的 60fps/12Mbps 一次性降到更稳的 30fps/8Mbps，之后用户手动改回高清不再覆盖
-        let balancedKey = "gvrc.qualityV3BalancedMigrated"
-        if !d.bool(forKey: balancedKey) {
-            if q == "hd" {
-                q = "balanced"
-                d.set(q, forKey: kQuality)
-            }
-            d.set(true, forKey: balancedKey)
-        }
-        // 0.8.20：白名单直接从 QualityPresets.all 派生，避免新增 esports/pro 档位后重启被静默打回默认高清
-        if let q = q, QualityPresets.all.contains(where: { $0.key == q }) { return q }
-        return QualityPresets.defaultKey
+        QualityPresets.byKey(UserDefaults.standard.string(forKey: kQuality)).key
     }
 
     static func saveQuality(_ key: String) {
-        UserDefaults.standard.set(key, forKey: kQuality)
-        UserDefaults.standard.set(true, forKey: "gvrc.qualityV2Migrated")
+        UserDefaults.standard.set(QualityPresets.byKey(key).key, forKey: kQuality)
+    }
+
+    static var qualityHints: Bool {
+        get { UserDefaults.standard.object(forKey: "gvrc.qualityHints") as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: "gvrc.qualityHints") }
     }
 
     // MARK: - 记住验证码（0.8.3）
@@ -397,7 +390,7 @@ enum SessionPrefs {
 
     // 更多
     static var autoHideToolbar: Int {
-        get { d.integer(forKey: "gvrc.s.autoHide") }
+        get { d.object(forKey: "gvrc.s.autoHide") as? Int ?? 5 }
         set { d.set(newValue, forKey: "gvrc.s.autoHide") }
     }
     static var smartMouse: Bool {

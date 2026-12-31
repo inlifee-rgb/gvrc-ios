@@ -110,12 +110,13 @@ struct SessionScreen: View {
     @State private var retryCode = ""
     @State private var retryInputError = false
     @State private var toolbarVisible = true
+    @State private var mouseOpen = false
     @StateObject private var zoomCtl = ZoomController()
     @State private var gestures = GestureFeedback()
     @Environment(\.verticalSizeClass) private var verticalSizeClass
 
     private var canShowGesture: Bool {
-        engine.state == .connected && !paused && !showSwitch && ops.panel.isEmpty && ops.notice == nil
+        engine.state == .connected && !paused && !showSwitch && ops.panel.isEmpty && ops.notice == nil && (engine.qualityHint == nil || !ops.qualityHints)
     }
     @State private var kbTab = 0      // 0 输入法(inputAccessoryView 页签条) / 1 快捷键 / 2 电脑键盘
     @State private var uiTimer: Timer?
@@ -155,7 +156,7 @@ struct SessionScreen: View {
     }
 
     private var hideHeader: Bool {
-        showKbPanel && (zoomCtl.crowded || zoomCtl.canRestore)
+        (!toolbarVisible && engine.state == .connected) || (showKbPanel && (zoomCtl.crowded || zoomCtl.canRestore))
     }
 
     private var canUseWheel: Bool {
@@ -163,9 +164,14 @@ struct SessionScreen: View {
             !shortcutEditing && ops.panel.isEmpty && !wasBackground && scenePhase == .active
     }
 
+    private func expandMouse(_ open: Bool) {
+        mouseOpen = open && canUseWheel && ops.showWheel
+        zoomCtl.canvas?.touchView.thumbMode(mouseOpen, x: ops.lastNx, y: ops.lastNy)
+        if mouseOpen { gestures.show("中间拖动 · 两侧按键 · 外圈滚动") }
+    }
+
     private func scrollWheel(_ ticks: Int) {
         guard canUseWheel, ops.showWheel else { return }
-        ops.lastActivityAt = Date()
         engine.sendMouse(ops.lastNx, ops.lastNy, buttons: 0, wheel: Int16(ticks * 120))
         gestures.show(ticks > 0 ? "滚轮向上" : "滚轮向下")
     }
@@ -188,7 +194,7 @@ struct SessionScreen: View {
                     scaleFill: ops.scaleFill,
                     topPad: ops.adaptiveSafe ? 52 : 0,
                     viewOnly: ops.viewOnly || engine.state != .connected,
-                    virtualMouse: ops.virtualMouse,
+                    virtualMouse: ops.virtualMouse || (mouseOpen && canUseWheel),
                     smartMouse: ops.smartMouse,
                     freeDrag: showKbPanel && !shortcutEditing,
                     panelTop: panelEdge.map { $0 - geometry.frame(in: .global).minY },
@@ -198,7 +204,7 @@ struct SessionScreen: View {
                         ops.lastNx = nx
                         ops.lastNy = ny
                     },
-                    onActivity: { markActivity() },
+                    onActivity: {},
                     onGesture: gestures.show
                 )
                 .allowsHitTesting(engine.state == .connected && !paused)
@@ -211,16 +217,19 @@ struct SessionScreen: View {
             if canUseWheel && ops.showWheel {
                 GeometryReader { area in
                     let keysBelow = ops.keyMapping && area.size.width < 380
-                    ThumbWheel(onActivity: { ops.lastActivityAt = Date() }, onWheel: scrollWheel)
+                    ThumbWheel(expanded: mouseOpen, barsVisible: toolbarVisible, onExpand: expandMouse,
+                               onMove: { delta in zoomCtl.canvas?.touchView.thumbMove(delta) },
+                               onButton: { key in zoomCtl.canvas?.touchView.thumbButton(key) },
+                               onWheel: scrollWheel)
                         .padding(.leading, ops.keyMapping && !keysBelow ? 166 : 8)
                         .padding(.trailing, ops.showMouseButtons ? 66 : 8)
-                        .padding(.top, 76)
+                        .padding(.top, 8)
                         .padding(.bottom, keysBelow ? 236 : 70)
                 }
             }
 
             // 鼠标按键浮层（「显示鼠标按键」开启时）
-            if engine.state == .connected && ops.showMouseButtons && !ops.viewOnly && !showKbPanel && !shortcutEditing && ops.panel.isEmpty {
+            if !mouseOpen && engine.state == .connected && ops.showMouseButtons && !ops.viewOnly && !showKbPanel && !shortcutEditing && ops.panel.isEmpty {
                 HStack {
                     Spacer(minLength: 0)
                     VStack(spacing: 8) {
@@ -343,6 +352,9 @@ struct SessionScreen: View {
                             }
                         }
                         Spacer(minLength: 0)
+                        if engine.state == .connected && !showKbPanel && !showSwitch {
+                            qualityControl
+                        }
                         if canShowGesture && showKbPanel && verticalSizeClass == .compact {
                             GestureHint(feedback: gestures).frame(width: 98, height: 48)
                         }
@@ -410,6 +422,11 @@ struct SessionScreen: View {
                 sessionPanel.padding(.bottom, 62)
             }
 
+            if engine.state == .connected && !showKbPanel && !shortcutEditing && !showSwitch &&
+                ops.panel.isEmpty && !paused && !toolbarVisible {
+                revealControl
+            }
+
             // 底部四按钮栏：展示所有窗口（Win+Tab） / 显示桌面（Win+D） / 键盘 / 操作（贯穿会话内所有页面）
             if engine.state == .connected && !showKbPanel && !shortcutEditing && toolbarVisible {
                 VStack(spacing: 0) {
@@ -451,6 +468,13 @@ struct SessionScreen: View {
                     .frame(height: 62)
                     .background(Color(hex: 0x000000, alpha: 0.72))
                 }
+            }
+
+            if let rate = engine.qualityHint, ops.qualityHints && engine.state == .connected &&
+                !paused && !wasBackground && !showSwitch && !shortcutEditing && !showKbPanel &&
+                ops.panel.isEmpty && scenePhase == .active {
+                NetworkQualityHint(ops: ops, rate: rate, top: toolbarVisible ? 68 : 4)
+                    .id(rate)
             }
 
             // 键盘面板：0.8.9 输入法页的「输入法/快捷键/电脑键盘/X」页签条改为 UITextField.inputAccessoryView，
@@ -573,12 +597,8 @@ struct SessionScreen: View {
             backTarget?.relay?.stop()
             audio.stopAll()
         }
-        .onReceive(engine.$stats) { _ in
-            if engine.cfg.relayAuto && (ops.fps != engine.cfg.fps || ops.kbps != engine.cfg.kbps) {
-                ops.useVideo(engine.cfg)
-            }
-        }
         .onChange(of: engine.state) { newState in
+            markActivity()
             if newState != .connected {
                 showKbPanel = false
                 if showSwitch { cancelOpeningRelay() }
@@ -633,6 +653,9 @@ struct SessionScreen: View {
                     model.refreshFavoriteCode(curDeviceId)
                 }
             }
+        }
+        .onChange(of: canUseWheel && ops.showWheel) { canUse in
+            if !canUse && mouseOpen { expandMouse(false) }
         }
         .onChange(of: scenePhase) { phase in
             if phase == .background {
@@ -694,7 +717,9 @@ struct SessionScreen: View {
                 ? (files ? min(640, w * 0.68) : min(500, max(432, w * 0.40)))
                 : min(w, files ? 720 : 600)
             let fraction: CGFloat = h < 440 ? 0.96 : (files ? 0.92 : (w >= 600 ? 0.72 : 0.64))
-            let height = wide ? h - gap * 2 : h * fraction
+            let quality = ops.panel == "quickQuality" || ops.panel == "quality"
+            let sheetHeight = quality ? min(h * 0.94, 568) : h * fraction
+            let height = wide ? h - gap * 2 : sheetHeight
             ZStack(alignment: wide ? .bottomTrailing : .bottom) {
                 Color.black.opacity(0.22)
                     .contentShape(Rectangle())
@@ -740,8 +765,8 @@ struct SessionScreen: View {
             PeripheralsPage(ops: ops, onBack: { ops.panel = "ops" })
         case "display":
             DisplayPage(ops: ops, onBack: { ops.panel = "ops" })
-        case "quality":
-            QualityPage(ops: ops, onBack: { ops.panel = "ops" })
+        case "quality", "quickQuality":
+            QualityPage(ops: ops, onBack: { ops.panel = ops.panel == "quality" ? "ops" : "" })
         case "guide":
             GuidePage(onBack: { ops.panel = "more" })
         case "netstat", "signal":
@@ -963,7 +988,7 @@ struct SessionScreen: View {
             let mbps = String(format: "%.1f", s.rxKbps / 1000.0)
             var parts: [String] = []
             if ops.isCloudRelay {
-                parts.append(engine.cfg.relayAuto ? "云端自动" : "云端中继")
+                parts.append("云端中继")
             } else if s.mediaOk {
                 parts.append("UDP")
             }
@@ -1025,11 +1050,11 @@ struct SessionScreen: View {
         if ops.viewOnly { ops.micOn = false }
         engine.start()
         // 预览图只在会话退出那一刻由被控端生成模糊快照；会话期间不再轮询预览画面
-        // 自动隐藏工具栏（无操作 N 秒后隐藏，触摸画面或点击工具栏重新显示）
+        // 远端点击不展开本地菜单，避免挡住操作区域。
         uiTimer?.invalidate()
         uiTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { _ in
             guard engine.state == .connected, ops.autoHide > 0, toolbarVisible,
-                  !paused, ops.panel.isEmpty, !showKbPanel, !shortcutEditing else { return }
+                  !paused, ops.panel.isEmpty, !showKbPanel, !shortcutEditing, !showSwitch, !wasBackground else { return }
             if Date().timeIntervalSince(ops.lastActivityAt) >= Double(ops.autoHide) {
                 toolbarVisible = false
             }
@@ -1048,6 +1073,36 @@ struct SessionScreen: View {
         }
         engine.setClipboardSync(clipboardOn)
         engine.requestDisplays()
+    }
+
+    private var qualityControl: some View {
+        Button {
+            markActivity()
+            ops.open("quickQuality")
+        } label: {
+            Text("画质 · \(SessionBitrates.label(ops.kbps))M")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundColor(.white).lineLimit(1).fixedSize()
+                .padding(.horizontal, 10).padding(.vertical, 8)
+                .background(Color(hex: 0x131620, alpha: 0.78))
+                .clipShape(Capsule()).frame(minHeight: 48).contentShape(Rectangle())
+        }
+        .buttonStyle(PlainButtonStyle())
+    }
+
+    private var revealControl: some View {
+        VStack(spacing: 0) {
+            Spacer(minLength: 0)
+            Button(action: markActivity) {
+                Image(systemName: "chevron.up")
+                    .font(.system(size: 12, weight: .bold)).foregroundColor(.white)
+                    .frame(width: 58, height: 22)
+                    .background(Color(hex: 0x161824, alpha: 0.66)).clipShape(Capsule())
+                    .frame(width: 84, height: 48).contentShape(Rectangle())
+            }
+            .accessibilityLabel("展开控制栏")
+            .buttonStyle(PlainButtonStyle())
+        }
     }
 
     private func markActivity() {
@@ -1173,17 +1228,15 @@ struct SessionScreen: View {
                                deviceKey: String, code: String, relay: CloudRelayTunnel?) {
         showSwitch = false
         let clientName = "GVRC-iOS-" + UIDevice.current.model.replacingOccurrences(of: " ", with: "") + "-v" + (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?")
-        let preset = QualityPresets.byKey(model.quality)
         let newCfg = RemoteConfig(
             host: host,
             port: port,
             mediaPort: mediaPort,
             password: code,
             clientName: clientName,
-            fps: relay != nil ? RelayVideoBudget.initial.fps : (ops.isCloudRelay ? preset.fps : ops.fps),
-            kbps: relay != nil ? RelayVideoBudget.initial.kbps : (ops.isCloudRelay ? preset.kbps : ops.kbps),
-            expectedDeviceId: deviceKey,
-            relayAuto: relay != nil
+            fps: ops.fps,
+            kbps: ops.kbps,
+            expectedDeviceId: deviceKey
         )
         // 记下当前连接，切换失败时可一键切回
         backTarget = SessionSwitchTarget(cfg: engine.cfg, name: curName, deviceId: curDeviceId, relay: activeRelay)
@@ -1225,8 +1278,10 @@ struct SessionScreen: View {
         curName = b.name
         curDeviceId = b.deviceId
         pendingSwitchToast = b.name
-        ops.useVideo(b.cfg)
-        engine.switchHost(to: b.cfg, name: b.name)
+        var restored = b.cfg
+        restored.fps = ops.fps
+        restored.kbps = ops.kbps
+        engine.switchHost(to: restored, name: b.name)
     }
 
     private func exitSession() {

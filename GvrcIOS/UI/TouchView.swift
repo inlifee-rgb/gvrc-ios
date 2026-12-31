@@ -102,6 +102,10 @@ final class RemoteTouchUIView: UIView {
     // 虚拟鼠标状态
     private var curNx: Float = 0.5
     private var curNy: Float = 0.5
+    private(set) var thumbActive = false
+    private(set) var thumbHeld: UInt8 = 0
+    private var thumbGeneration = -1
+    private var ignoreUntilDown = false
     private var vmMoved: CGFloat = 0
     private var movedSinceDown = false
     // 双指手势（捏合缩放 / 平移滚轮）
@@ -123,6 +127,60 @@ final class RemoteTouchUIView: UIView {
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    func thumbMode(_ active: Bool, x: Float, y: Float) {
+        guard active != thumbActive else { return }
+        thumbButton(0)
+        resetGesture()
+        ignoreUntilDown = true
+        thumbActive = active
+        guard active else { onDot?(nil); return }
+        _ = onTouchDown?()
+        virtualMouse = true
+        let point = viewport.screenPoint(nx: x, ny: y)
+        if bounds.contains(point) {
+            curNx = x
+            curNy = y
+        } else {
+            let a = viewport.normalized(.zero)
+            let b = viewport.normalized(CGPoint(x: bounds.width, y: bounds.height))
+            curNx = (a.0 + b.0) / 2
+            curNy = (a.1 + b.1) / 2
+        }
+        onCursor?(curNx, curNy)
+        refreshArrow()
+    }
+
+    func thumbButton(_ button: UInt8) {
+        if button == 0 {
+            if thumbHeld != 0 && thumbGeneration == engine.connectionGeneration {
+                engine.sendMouse(curNx, curNy, buttons: 0)
+            }
+            thumbHeld = 0
+        } else {
+            guard thumbActive, !viewOnly, !engine.paused, thumbHeld == 0, mode == .none, !consumingMulti else { return }
+            thumbGeneration = engine.connectionGeneration
+            thumbHeld = button
+            engine.sendMouse(curNx, curNy, buttons: button)
+            onGesture?(button == 1 ? "鼠标左键" : "鼠标右键")
+        }
+        refreshArrow()
+    }
+
+    func thumbMove(_ delta: CGPoint) {
+        guard thumbActive, !viewOnly, !engine.paused, thumbHeld == 0 || thumbGeneration == engine.connectionGeneration else { return }
+        let point = viewport.screenPoint(nx: curNx, ny: curNy)
+        let x = max(0, min(bounds.width, point.x + delta.x * 1.6))
+        let y = max(0, min(bounds.height, point.y + delta.y * 1.6))
+        (curNx, curNy) = viewport.normalized(CGPoint(x: x, y: y))
+        engine.sendMouse(curNx, curNy, buttons: thumbHeld)
+        onCursor?(curNx, curNy)
+        refreshArrow()
+    }
+
+    func refreshArrow() {
+        if thumbActive { onDot?(viewport.screenPoint(nx: curNx, ny: curNy)) }
     }
 
     private func sendMouse(_ p: CGPoint, buttons: UInt8, wheel: Int16 = 0) {
@@ -261,6 +319,8 @@ final class RemoteTouchUIView: UIView {
     }
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        ignoreUntilDown = thumbHeld != 0
+        guard !ignoreUntilDown else { return }
         let catching = onTouchDown?() ?? false
         panSamples.removeAll(keepingCapacity: true)
         onActivity?()
@@ -306,6 +366,7 @@ final class RemoteTouchUIView: UIView {
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard !ignoreUntilDown, thumbHeld == 0 else { return }
         onActivity?()
         let active = activeTouches(event, touches)
         if consumingMulti {
@@ -376,6 +437,7 @@ final class RemoteTouchUIView: UIView {
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard !ignoreUntilDown, thumbHeld == 0 else { return }
         let active = activeTouches(event, touches)
         if consumingMulti {
             endTwo(touches)
@@ -503,6 +565,11 @@ final class RemoteTouchUIView: UIView {
         lastPoint = p
         vmMoved += abs(dx) + abs(dy)
         if vmMoved > slop { movedSinceDown = true }
+        if thumbActive {
+            thumbMove(CGPoint(x: dx, y: dy))
+            if movedSinceDown { onGesture?("移动指针") }
+            return
+        }
         // 灵敏度：整屏宽滑动 ≈ 移动 1.6 屏指针距离
         let speed: Float = 1.6
         let w = Float(max(bounds.width, 1))

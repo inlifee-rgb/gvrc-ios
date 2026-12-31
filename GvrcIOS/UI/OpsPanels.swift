@@ -126,13 +126,26 @@ final class OpsState: ObservableObject {
     @Published var fps = 30
     @Published var kbps = 8000
     @Published var customBitrate = SessionPrefs.customBitrate
-    @Published var autoQuality = false
+    @Published var qualityHints = Prefs.qualityHints
 
     func useVideo(_ cfg: RemoteConfig) {
         fps = cfg.fps
         kbps = cfg.kbps
-        autoQuality = cfg.relayAuto
     }
+
+    func selectVideo(fps: Int, kbps: Int) {
+        self.fps = fps
+        self.kbps = kbps
+        Prefs.saveQuality(QualityPresets.keyFor(fps: fps, kbps: kbps))
+        engine.setVideo(fps: fps, kbps: kbps)
+    }
+
+    func enableQualityHints(_ enabled: Bool) {
+        qualityHints = enabled
+        Prefs.qualityHints = enabled
+        engine.dismissQualityHint()
+    }
+
     @Published var colorMode = SessionPrefs.colorMode
 
     private var noticeWork: DispatchWorkItem?
@@ -791,7 +804,7 @@ struct OpsMainPage: View {
                             }
                         }
                         OpsDivider()
-                        OpsSwitchRow(title: "单手滚轮", sub: "点小鼠标展开滚轮，拖动小鼠标可换位置", isOn: $ops.showWheel) { v in
+                        OpsSwitchRow(title: "单手滚轮", sub: "轻点展开，拖动上方把手换位置，闲置时自动变淡", isOn: $ops.showWheel) { v in
                             SessionPrefs.showWheel = v
                         }
                         OpsDivider()
@@ -929,14 +942,14 @@ struct MorePage: View {
         .overlay {
             if showAutoHide {
                 ChoiceSheet(
-                    title: "自动隐藏工具栏",
-                    options: [("不隐藏", "工具栏常驻显示"), ("3 秒", "无操作 3 秒后自动隐藏工具栏"), ("5 秒", "无操作 5 秒后自动隐藏工具栏"), ("10 秒", "无操作 10 秒后自动隐藏工具栏")],
+                    title: "自动隐藏上下栏",
+                    options: [("不隐藏", "顶部信息和底栏常驻显示"), ("3 秒", "3 秒后自动隐藏上下栏"), ("5 秒", "5 秒后自动隐藏上下栏"), ("10 秒", "10 秒后自动隐藏上下栏")],
                     selected: autoHideValues.firstIndex(of: ops.autoHide) ?? 0,
                     onSelect: { i in
                         showAutoHide = false
                         ops.autoHide = autoHideValues[i]
                         SessionPrefs.autoHideToolbar = ops.autoHide
-                        ops.toast(ops.autoHide == 0 ? "工具栏将常驻显示" : "无操作 \(ops.autoHide) 秒后自动隐藏工具栏")
+                        ops.toast(ops.autoHide == 0 ? "上下栏将常驻显示" : "\(ops.autoHide) 秒后自动隐藏上下栏")
                     },
                     onDismiss: { showAutoHide = false }
                 )
@@ -1294,14 +1307,6 @@ struct DisplayPage: View {
 
 // MARK: - 图10 画质
 
-private func autoBitrate(_ fps: Int, relay: Bool) -> Int {
-    if relay || fps <= 15 { return 1500 }
-    if fps >= 144 { return 30000 }
-    if fps >= 90 { return 20000 }
-    if fps >= 60 { return 12000 }
-    return 8000
-}
-
 // The two low-bandwidth profiles must also be representable by the manual slider.
 enum SessionBitrates {
     static let regular = Array(stride(from: 1000, through: 30000, by: 500))
@@ -1319,12 +1324,72 @@ enum SessionBitrates {
     }
 }
 
+struct NetworkQualityHint: View {
+    @ObservedObject var ops: OpsState
+    let rate: Int
+    let top: CGFloat
+    @State private var open = false
+    @State private var mute = false
+
+    private func answer(_ accept: Bool) {
+        guard ops.qualityHints, ops.engine.qualityHint == rate, ops.engine.state == .connected,
+              !ops.engine.paused, ops.panel.isEmpty else { return }
+        if accept {
+            ops.selectVideo(fps: ops.fps, kbps: rate)
+            ops.toast("已固定为 \(SessionBitrates.label(rate)) Mbps")
+        } else {
+            ops.engine.dismissQualityHint()
+        }
+        if mute { ops.enableQualityHints(false) }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if open {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("网络持续波动").font(.system(size: 16, weight: .semibold))
+                    Text("建议从 \(SessionBitrates.label(ops.kbps)) 降至 \(SessionBitrates.label(rate)) Mbps，保留 \(ops.fps) 帧目标。切换后会记住新画质。")
+                        .font(.system(size: 13)).foregroundColor(.white.opacity(0.82)).fixedSize(horizontal: false, vertical: true)
+                    Button { mute.toggle() } label: {
+                        Label("下次不再提醒", systemImage: mute ? "checkmark.square.fill" : "square")
+                            .frame(minHeight: 40)
+                    }
+                    .accessibilityValue(mute ? "已勾选" : "未勾选")
+                    HStack(spacing: 18) {
+                        Spacer(minLength: 0)
+                        Button("保持当前") { answer(false) }.frame(minHeight: 44)
+                        Button("切换到 \(SessionBitrates.label(rate))M") { answer(true) }
+                            .foregroundColor(Color(hex: 0xBDB3FF)).frame(minHeight: 44)
+                    }
+                }
+                .font(.system(size: 14, weight: .medium)).foregroundColor(.white)
+                .padding(.horizontal, 16).padding(.vertical, 10).frame(maxWidth: 340)
+                .background(Color(hex: 0x1B1B25, alpha: 0.97))
+                .clipShape(RoundedRectangle(cornerRadius: 18))
+                .contentShape(Rectangle()).onTapGesture { }
+            } else {
+                Button {
+                    open = true
+                } label: {
+                    Text("网络波动 · 查看建议  ›").font(.system(size: 13, weight: .medium))
+                        .foregroundColor(Color(hex: 0xFFE0A0))
+                        .padding(.horizontal, 16).frame(minHeight: 44)
+                        .background(Color(hex: 0x252331, alpha: 0.94)).clipShape(Capsule())
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 12).padding(.top, top)
+        .buttonStyle(PlainButtonStyle())
+    }
+}
+
 struct QualityPage: View {
     @ObservedObject var ops: OpsState
     let onBack: () -> Void
     @State private var draft: Int?
     private let presets: [(String, Int)] = [
-        ("自动", 0), ("省流 1.5M", 1500), ("流畅 4M", 4000), ("均衡 8M", 8000),
+        ("省流 1.5M", 1500), ("流畅 4M", 4000), ("均衡 8M", 8000),
         ("高清 12M", 12000), ("超清 20M", 20000), ("原画 30M", 30000)
     ]
 
@@ -1333,24 +1398,16 @@ struct QualityPage: View {
         SessionBitrates.label(rate)
     }
     private var preset: String {
-        ops.autoQuality ? "自动" : (presets.first { $0.1 == ops.kbps }?.0 ?? "")
+        presets.first { $0.1 == ops.kbps }?.0 ?? ""
     }
 
     private func apply(fps: Int, kbps: Int) {
         draft = nil
-        let relayAuto = ops.isCloudRelay && ops.autoQuality
-        let useFps = relayAuto ? RelayVideoBudget.initial.fps : fps
-        let useRate = relayAuto ? RelayVideoBudget.initial.kbps : kbps
-        ops.engine.setVideo(fps: useFps, kbps: useRate, relayAuto: relayAuto)
-        ops.fps = ops.engine.cfg.fps
-        ops.kbps = ops.engine.cfg.kbps
-        if ops.isCloudRelay && kbps > 2000 {
-            ops.toast("已固定画质，若云端卡顿可切回自动")
-        }
+        ops.selectVideo(fps: fps, kbps: kbps)
     }
 
     private var customSlider: some View {
-        let rates = ops.isCloudRelay ? SessionBitrates.relay : SessionBitrates.regular
+        let rates = SessionBitrates.relay
         return VStack(alignment: .leading, spacing: 4) {
             HStack {
                 Text("码率").font(.system(size: 13)).foregroundColor(Glass.ink)
@@ -1364,7 +1421,6 @@ struct QualityPage: View {
                 guard !editing, let value = draft else { return }
                 draft = nil
                 guard value != ops.kbps else { return }
-                ops.autoQuality = false
                 apply(fps: ops.fps, kbps: value)
             })
             .accentColor(Glass.accent)
@@ -1375,13 +1431,12 @@ struct QualityPage: View {
 
     private var options: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("本次连接 · 目标 \(ops.fps) 帧 / \(rateLabel) Mbps")
+            Text("固定画质 · 目标 \(ops.fps) 帧 / \(rateLabel) Mbps")
                 .font(.system(size: 13)).foregroundColor(Glass.ink)
-            QualityGrid(items: (ops.isCloudRelay ? [15, 20, 24, 30, 60, 90, 144] : [15, 30, 60, 90, 144]).map { "\($0) 帧" },
+            QualityGrid(items: [15, 20, 24, 30, 60, 90, 144].map { "\($0) 帧" },
                         selected: "\(ops.fps) 帧", shortLabels: true, onSelect: { label in
                 guard let part = label.split(separator: " ").first, let f = Int(part) else { return }
-                if ops.isCloudRelay { ops.autoQuality = false }
-                apply(fps: f, kbps: ops.autoQuality ? autoBitrate(f, relay: ops.isCloudRelay) : ops.kbps)
+                apply(fps: f, kbps: ops.kbps)
             })
             SegTabs(options: ["预设画质", "自定义码率"], selected: ops.customBitrate ? 1 : 0, onSelect: { i in
                 draft = nil
@@ -1393,14 +1448,29 @@ struct QualityPage: View {
             } else {
                 QualityGrid(items: presets.map { $0.0 }, selected: preset, shortLabels: false, onSelect: { label in
                     guard let k = presets.first(where: { $0.0 == label })?.1 else { return }
-                    ops.autoQuality = k == 0
-                    apply(fps: ops.fps, kbps: k == 0 ? autoBitrate(ops.fps, relay: ops.isCloudRelay) : k)
+                    apply(fps: ops.fps, kbps: k)
                 })
             }
             let mb = Int((Double(rate) * 60 / 8 / 1000).rounded())
-            Text("预计 \(mb) MB/分钟，实际画质会随网络变化").font(.system(size: 12)).foregroundColor(Glass.muted)
-            Text(ops.isCloudRelay ? "自动会根据网络和本地排队调整，手动选帧率或码率后固定。重连保留本次设置。" : "断线重连保留本次调整，新连接使用「我的」中的画质。")
+            Text("约 \(mb) MB/分钟 · 已保存在本机，重连和切换电脑沿用")
                 .font(.system(size: 12)).foregroundColor(Glass.muted)
+            Button {
+                ops.enableQualityHints(!ops.qualityHints)
+            } label: {
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("网络波动提醒").font(.system(size: 15, weight: .medium)).foregroundColor(Glass.ink)
+                        Text("仅在持续卡顿时建议降低码率，由你确认后切换")
+                            .font(.system(size: 12)).foregroundColor(Glass.muted).multilineTextAlignment(.leading)
+                    }
+                    Spacer(minLength: 4)
+                    Toggle("", isOn: .constant(ops.qualityHints))
+                        .labelsHidden().toggleStyle(SwitchToggleStyle(tint: Glass.accent))
+                        .allowsHitTesting(false).accessibilityHidden(true)
+                }
+                .padding(.vertical, 6).contentShape(Rectangle())
+            }
+            .buttonStyle(PlainButtonStyle()).accessibilityValue(ops.qualityHints ? "开" : "关")
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 12)
@@ -1433,7 +1503,8 @@ struct GuidePage: View {
                 VStack(spacing: 0) {
                     OpsGroupLabel("单手操作")
                     OpsCard {
-                        OpsRow(title: "单手滚轮", sub: "点小鼠标展开。沿圆环顺时针向下滚，逆时针向上滚，点中间收起。拖动小鼠标可换位置")
+                        OpsRow(title: "显示控制栏", sub: "点底部中央的箭头唤回上下栏。顶部可随时更改画质。")
+                OpsRow(title: "单手滚轮", sub: "小鼠标和展开后的上方把手都能拖动换位置。中间拖动移指针，轻点收起。两侧弧区分别是左右键，按住可拖选。外圈顺时针下滚，逆时针上滚。")
                         OpsDivider()
                         OpsRow(title: "键盘贴边", sub: "打开键盘时画面自动贴近面板。手动拖动后保留你选的位置")
                     }
