@@ -282,15 +282,15 @@ final class ThumbWheelView: UIView {
         let threshold: CGFloat = options.expanded ? 4 : 10
         let from = dragged ? previous : start
         if hypot(dx, dy) > threshold { dragged = true }
-        if repositioning || zone == .pad {
+        if repositioning {
             if dragged {
                 let target = CGPoint(x: initialCenter.x + dx, y: initialCenter.y + dy)
                 place(layout.clamp(target))
-                // Move both together from the first significant delta. A grip
-                // drag still repositions the controls without moving the cursor.
-                if zone == .pad && p != from {
-                    onPadMove?(CGPoint(x: p.x - from.x, y: p.y - from.y))
-                }
+            }
+        } else if zone == .pad {
+            // The center is a trackpad. Only the grip can move the open controls.
+            if dragged && p != from {
+                onPadMove?(CGPoint(x: p.x - from.x, y: p.y - from.y))
             }
         } else if zone == .ring {
             sample(p)
@@ -310,7 +310,7 @@ final class ThumbWheelView: UIView {
         advance(touch.location(in: superview))
         let open = !options.expanded
         let toggle = !dragged && (open || zone == .pad)
-        if (repositioning || zone == .pad) && dragged {
+        if repositioning && dragged {
             anchor = layout.fraction(CGPoint(x: frame.midX, y: frame.maxY - layout.radius))
             defaults.set(Double(anchor.x), forKey: xKey)
             defaults.set(Double(anchor.y), forKey: yKey)
@@ -348,7 +348,7 @@ final class ThumbWheelView: UIView {
         let open = options.expanded
         accessibilityIdentifier = open ? "remote.mouse.disk" : "remote.mouse.launcher"
         accessibilityLabel = open ? "单手鼠标" : "单手滚轮"
-        accessibilityHint = open ? "拖动中心点移动鼠标，两侧按键，外圈滚动。轻点外侧收起" : "轻点展开，拖动换位置"
+        accessibilityHint = open ? "拖中心控制鼠标，拖上方把手换位置。两侧按键，外圈滚动，轻点外侧收起" : "轻点展开，拖动换位置"
         var actions = [UIAccessibilityCustomAction]()
         if open {
             for (name, key) in [("鼠标左键", UInt8(1)), ("鼠标右键", UInt8(2))] {

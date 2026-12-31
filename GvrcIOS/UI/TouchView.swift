@@ -176,16 +176,39 @@ final class RemoteTouchUIView: UIView {
         refreshArrow()
     }
 
-    func thumbMove(_ delta: CGPoint, withPad: Bool = false) {
-        guard thumbActive, !viewOnly, !engine.paused, thumbHeld == 0 || thumbGeneration == engine.connectionGeneration else { return }
-        let point = viewport.screenPoint(nx: curNx, ny: curNy)
-        let gain: CGFloat = withPad ? 1 : 1.6
-        let x = max(0, min(bounds.width, point.x + delta.x * gain))
-        let y = max(0, min(thumbBottom ?? bounds.height, point.y + delta.y * gain))
-        (curNx, curNy) = viewport.normalized(CGPoint(x: x, y: y))
+    // When the desktop fits, move the arrow. Once zoomed, move the texture
+    // beneath the same tip. Clamp the remote point first so reaching a desktop
+    // edge stops the pan immediately and reversing never has a dead zone.
+    private var followsPointer: Bool {
+        viewport.zoom > 1.001 || viewport.contentSize.width > bounds.width + 1 ||
+            viewport.contentSize.height > bounds.height + 1
+    }
+
+    private func visibleTip(_ point: CGPoint) -> CGPoint {
+        CGPoint(x: max(0, min(bounds.width, point.x)),
+                y: max(0, min(thumbBottom ?? bounds.height, point.y)))
+    }
+
+    private func movePointer(_ delta: CGPoint, gain: CGFloat) {
+        guard delta != .zero else { return }
+        let old = viewport.screenPoint(nx: curNx, ny: curNy)
+        let pin = visibleTip(old)
+        let target = CGPoint(x: pin.x + delta.x * gain, y: pin.y + delta.y * gain)
+        let follow = followsPointer
+        (curNx, curNy) = viewport.normalized(follow ? target : visibleTip(target))
+        if follow {
+            let projected = viewport.screenPoint(nx: curNx, ny: curNy)
+            let shift = CGPoint(x: pin.x - projected.x, y: pin.y - projected.y)
+            if shift != .zero { onPan?(shift) }
+        }
         engine.sendMouse(curNx, curNy, buttons: vmDragging ? 1 : thumbHeld)
         onCursor?(curNx, curNy)
-        refreshArrow()
+        onDot?(viewport.screenPoint(nx: curNx, ny: curNy))
+    }
+
+    func thumbMove(_ delta: CGPoint, withPad: Bool = false) {
+        guard thumbActive, !viewOnly, !engine.paused, thumbHeld == 0 || thumbGeneration == engine.connectionGeneration else { return }
+        movePointer(delta, gain: withPad ? 1 : 1.6)
     }
 
     func refreshArrow() {
@@ -333,6 +356,8 @@ final class RemoteTouchUIView: UIView {
         case .pending:
             return
         case .pinch:
+            // Preserve the visible hot spot across pinch, without sending input.
+            let pin = virtualMouse && !viewOnly ? visibleTip(viewport.screenPoint(nx: curNx, ny: curNy)) : nil
             if deciding { onZoomBegan?(motion.mid) }
             let before = viewport.zoom
             // 1× 继续捏小不能只移动中点，否则画面会偏移且没有还原按钮。
@@ -340,6 +365,11 @@ final class RemoteTouchUIView: UIView {
                 onPan?(CGPoint(x: m.x - prevMid.x, y: m.y - prevMid.y))
             }
             if prevDist > 1 && distance > 1 { onZoomDelta?(distance / prevDist, m) }
+            if let pin {
+                (curNx, curNy) = viewport.normalized(pin)
+                onCursor?(curNx, curNy)
+                onDot?(viewport.screenPoint(nx: curNx, ny: curNy))
+            }
             if before != viewport.zoom { onGesture?(viewport.zoom > before ? "放大画面" : "缩小画面") }
             prevDist = distance
             prevMid = m
@@ -642,8 +672,10 @@ final class RemoteTouchUIView: UIView {
         let dx = p.x - lastPoint.x
         let dy = p.y - lastPoint.y
         lastPoint = p
-        if thumbActive {
-            thumbMove(CGPoint(x: dx, y: dy))
+        if thumbActive || followsPointer {
+            let delta = CGPoint(x: dx, y: dy)
+            if thumbActive { thumbMove(delta) }
+            else { movePointer(delta, gain: 1.6) }
             if !vmDragging && movedSinceDown { onGesture?("移动指针") }
             return
         }

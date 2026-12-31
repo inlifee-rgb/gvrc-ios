@@ -496,7 +496,8 @@ final class RemoteCanvasUIView: UIView {
     // MARK: 单指平移（容器坐标增量直接加到 pan，1:1 跟手）
 
     private func panBy(_ delta: CGPoint) {
-        guard zoom > 1.001 || freeDrag || manuallyMoved || pinching else { return }
+        guard zoom > 1.001 || freeDrag || manuallyMoved || pinching ||
+              (scaleFill && touchView.virtualMouse) else { return }
         if delta != .zero { keyboardDock = nil }
         if !pinching && delta != .zero { setMoved(true) }
         pan = clampedPan(CGSize(width: pan.width + delta.x, height: pan.height + delta.y), for: zoom)
