@@ -512,8 +512,10 @@ final class RemoteCanvasUIView: UIView {
         lastCursorY = nil
         setMoved(false)
         pinching = false
-        pan = .zero
+        // Fill uses the full viewport center. Fit may have shifted the image
+        // upward to clear the bottom controls, especially in landscape.
         zoom = fillZoom
+        pan = zoom > 1.001 ? CGSize(width: 0, height: (bounds.height + topPad) / 2 - contentCenter.y) : .zero
         applyTransform()
         zoomController?.update(zoom)
     }
