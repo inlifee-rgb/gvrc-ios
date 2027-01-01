@@ -81,6 +81,7 @@ final class RemoteTouchUIView: UIView {
     var onThumbDismiss: (() -> Void)?
     var onThumbStart: ((CGRect) -> CGPoint?)?
     var thumbBottom: CGFloat?
+    var pointerSafeArea: CGRect?
     var onGesture: ((String) -> Void)?
     /// 0.8.4：触点提示位置（nil=隐藏）。触屏模式跟随手指；虚拟鼠标模式显示远端指针位置。
     var onDot: ((CGPoint?) -> Void)?
@@ -176,30 +177,58 @@ final class RemoteTouchUIView: UIView {
         refreshArrow()
     }
 
-    // When the desktop fits, move the arrow. Once zoomed, move the texture
-    // beneath the same tip. Clamp the remote point first so reaching a desktop
-    // edge stops the pan immediately and reversing never has a dead zone.
-    private var followsPointer: Bool {
-        viewport.zoom > 1.001 || viewport.contentSize.width > bounds.width + 1 ||
+    // Once the pointer enters the edge band, reveal only content which is
+    // actually offscreen. The axes are independent. Reversing releases the
+    // pointer immediately, even if it started inside the band.
+    static func edgePan(from old: CGFloat, to tip: CGFloat, imageMin: CGFloat, imageMax: CGFloat,
+                        low: CGFloat, high: CGFloat) -> CGFloat {
+        guard high > low else { return 0 }
+        let band = min(30, (high - low) * 0.1)
+        if tip < old || tip < low {
+            let limit = old < low - 0.001 ? low + band : max(low, min(old, low + band))
+            let reveal = min(limit - tip, low - imageMin)
+            if reveal > 0.001 { return reveal }
+        }
+        if tip > old || tip > high {
+            let limit = old > high + 0.001 ? high - band : min(high, max(old, high - band))
+            let reveal = min(tip - limit, imageMax - high)
+            if reveal > 0.001 { return -reveal }
+        }
+        return 0
+    }
+
+    private var canRevealDesktop: Bool {
+        freeDrag || viewport.zoom > 1.001 || viewport.contentSize.width > bounds.width + 1 ||
             viewport.contentSize.height > bounds.height + 1
     }
 
     private func visibleTip(_ point: CGPoint) -> CGPoint {
-        CGPoint(x: max(0, min(bounds.width, point.x)),
-                y: max(0, min(thumbBottom ?? bounds.height, point.y)))
+        let safe = pointerSafeArea ?? bounds
+        let bottom = min(safe.maxY, thumbBottom ?? bounds.height)
+        return CGPoint(x: max(safe.minX, min(safe.maxX, point.x)),
+                       y: max(safe.minY, min(bottom, point.y)))
     }
 
     private func movePointer(_ delta: CGPoint, gain: CGFloat) {
         guard delta != .zero else { return }
         let old = viewport.screenPoint(nx: curNx, ny: curNy)
-        let pin = visibleTip(old)
-        let target = CGPoint(x: pin.x + delta.x * gain, y: pin.y + delta.y * gain)
-        let follow = followsPointer
-        (curNx, curNy) = viewport.normalized(follow ? target : visibleTip(target))
-        if follow {
-            let projected = viewport.screenPoint(nx: curNx, ny: curNy)
-            let shift = CGPoint(x: pin.x - projected.x, y: pin.y - projected.y)
-            if shift != .zero { onPan?(shift) }
+        // Update the remote target first. Never carry beyond-desktop motion
+        // forward into the next swipe, or change the perpendicular coordinate.
+        let width = max(1, viewport.contentSize.width * viewport.zoom)
+        let height = max(1, viewport.contentSize.height * viewport.zoom)
+        curNx = max(0, min(1, curNx + Float(delta.x * gain / width)))
+        curNy = max(0, min(1, curNy + Float(delta.y * gain / height)))
+        if canRevealDesktop {
+            let safe = pointerSafeArea ?? bounds
+            let bottom = min(safe.maxY, thumbBottom ?? bounds.height)
+            let tip = viewport.screenPoint(nx: curNx, ny: curNy)
+            let start = viewport.screenPoint(nx: 0, ny: 0)
+            let end = viewport.screenPoint(nx: 1, ny: 1)
+            let dx = Self.edgePan(from: old.x, to: tip.x, imageMin: start.x, imageMax: end.x,
+                                  low: safe.minX, high: safe.maxX)
+            let dy = Self.edgePan(from: old.y, to: tip.y, imageMin: start.y, imageMax: end.y,
+                                  low: safe.minY, high: bottom)
+            if dx != 0 || dy != 0 { onPan?(CGPoint(x: dx, y: dy)) }
         }
         engine.sendMouse(curNx, curNy, buttons: vmDragging ? 1 : thumbHeld)
         onCursor?(curNx, curNy)
@@ -665,6 +694,10 @@ final class RemoteTouchUIView: UIView {
             engine.sendMouse(curNx, curNy, buttons: 1)
             onGesture?("左键拖动")
         }
+        advanceVirtualPointer(to: p)
+    }
+
+    private func advanceVirtualPointer(to p: CGPoint) {
         // Keep the pointer still through the tap slop. A tap outside the disk
         // is local, and a real drag must retain its entire initial displacement.
         if hypot(p.x - downPoint.x, p.y - downPoint.y) > slop { movedSinceDown = true }
@@ -672,7 +705,7 @@ final class RemoteTouchUIView: UIView {
         let dx = p.x - lastPoint.x
         let dy = p.y - lastPoint.y
         lastPoint = p
-        if thumbActive || followsPointer {
+        if thumbActive || canRevealDesktop {
             let delta = CGPoint(x: dx, y: dy)
             if thumbActive { thumbMove(delta) }
             else { movePointer(delta, gain: 1.6) }
@@ -698,6 +731,14 @@ final class RemoteTouchUIView: UIView {
             return
         }
         let now = touches.first?.timestamp ?? downAt
+        // The final sample can be delivered only in touchesEnded. Keep the
+        // button down for that last delta, and leave tap jitter local.
+        if let t = touches.first, !viewOnly, !engine.paused, mode == .pending || vmDragging {
+            let p = t.location(in: self)
+            if p != lastPoint && (vmDragging || movedSinceDown || hypot(p.x - downPoint.x, p.y - downPoint.y) > slop) {
+                advanceVirtualPointer(to: p)
+            }
+        }
         if vmDragging { releaseDrag() }
         if !viewOnly && mode == .pending && !movedSinceDown && now - downAt < holdDelay {
             if thumbActive {

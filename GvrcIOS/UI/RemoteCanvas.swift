@@ -180,6 +180,8 @@ final class RemoteCanvasUIView: UIView {
         arrowLayer.lineWidth = 1.5
         arrowLayer.lineJoin = .round
         arrowLayer.isHidden = true
+        // Keep the non-interactive arrow visible as it crosses the fixed pad.
+        arrowLayer.zPosition = 1
         layer.addSublayer(arrowLayer)
         addSubview(touchView)
         // Both input views live in the same stationary coordinate space. The
@@ -251,7 +253,6 @@ final class RemoteCanvasUIView: UIView {
 
     private func layoutMouse() {
         let safe = controlBounds
-        touchView.thumbBottom = max(1, safe.maxY - 62)
         mouse.configure(mouseOptions, safe: safe)
     }
 
@@ -370,7 +371,15 @@ final class RemoteCanvasUIView: UIView {
         guard size.width > 1, size.height > 1 else { return }
         // Fit keeps the remote taskbar above the persistent controls. Leave
         // portrait letterboxing centered and explicit fill mode unchanged.
-        let bottom = scaleFill ? size.height : max(topPad + 1, controlBounds.maxY - 62)
+        let safe = controlBounds
+        let toolbarTop = max(topPad + 1, safe.maxY - 62)
+        let pointerTop = max(safe.minY, topPad)
+        let inputEdge = freeDrag ? (panelTop ?? inputTop) : nil
+        let visibleBottom = inputEdge.flatMap { $0 > 0 && $0 <= size.height ? $0 : nil } ?? toolbarTop
+        touchView.thumbBottom = max(1, min(safe.maxY, visibleBottom))
+        touchView.pointerSafeArea = CGRect(x: safe.minX, y: pointerTop, width: safe.width,
+                                            height: max(1, safe.maxY - pointerTop))
+        let bottom = scaleFill ? size.height : toolbarTop
         let availH = max(bottom - topPad, 1)
         let ratio = max(videoW / max(videoH, 1), 0.01)
         let screenRatio = size.width / availH
@@ -422,8 +431,8 @@ final class RemoteCanvasUIView: UIView {
                 arrowLayer.position = point
                 arrowLayer.fillColor = touchView.thumbHeld == 0 ? UIColor.white.cgColor :
                     UIColor(red: 0.78, green: 0.72, blue: 1, alpha: 1).cgColor
-                let bottom = touchView.thumbActive ? (touchView.thumbBottom ?? bounds.height) : bounds.height
-                arrowLayer.setAffineTransform(CGAffineTransform(scaleX: point.x > bounds.width - 20 ? -1 : 1,
+                let bottom = touchView.thumbBottom ?? bounds.height
+                arrowLayer.setAffineTransform(CGAffineTransform(scaleX: point.x > (touchView.pointerSafeArea?.maxX ?? bounds.width) - 20 ? -1 : 1,
                                                                 y: point.y > bottom - 26 ? -1 : 1))
             } else { dotLayer.position = point }
         }
