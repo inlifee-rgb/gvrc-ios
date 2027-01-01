@@ -571,7 +571,8 @@ enum AccountAPI {
     static let origin = "https://app.dorimi.cn:61625"
     static let baseURL = origin + "/api/v1"
 
-    private static func request(_ path: String, method: String, token: String?, body: [String: Any]?, completion: @escaping (Result<[String: Any], AccountError>) -> Void) {
+    private static func request(_ path: String, method: String, token: String?, body: [String: Any]?, timeout: TimeInterval = 15,
+                                completion: @escaping (Result<[String: Any], AccountError>) -> Void) {
         guard let url = URL(string: baseURL + path) else {
             completion(.failure(AccountError("账号服务地址无效")))
             return
@@ -579,7 +580,7 @@ enum AccountAPI {
         var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
         req.setValue("no-cache", forHTTPHeaderField: "Cache-Control")
         req.httpMethod = method
-        req.timeoutInterval = 15
+        req.timeoutInterval = timeout
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         if let token = token, !token.isEmpty {
             req.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
@@ -665,6 +666,11 @@ enum AccountAPI {
     /// 0.8.89：拉取无限猫后台托管的语音输入配置（Key 由后台统一管理）。
     static func fetchVoiceConfig(token: String, completion: @escaping (Result<[String: Any], AccountError>) -> Void) {
         request("/client-config", method: "GET", token: token, body: nil, completion: completion)
+    }
+
+    /// 0.8.90：把实时识别出的整段文字交给无限猫本地 AI 整理（去口头禅/改口/补标点）。
+    static func polishVoice(token: String, text: String, completion: @escaping (Result<[String: Any], AccountError>) -> Void) {
+        request("/voice/polish", method: "POST", token: token, body: ["text": text], timeout: 45, completion: completion)
     }
 
     static func previewEndpoint(_ path: String, origin: String) -> URL? {
