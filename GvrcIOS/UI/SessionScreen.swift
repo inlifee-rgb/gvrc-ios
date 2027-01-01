@@ -181,6 +181,13 @@ struct SessionScreen: View {
     }
     private var paused: Bool { engine.state == .connected && (ops.privacy || engine.stats.videoPaused) }
 
+    /// 0.8.86：语音输入不可用时的提示（仅观看 / 远控麦克风正占用麦克风）。
+    private var voiceBlockedHint: String? {
+        if ops.viewOnly { return "仅观看已开启，关闭后可控制电脑" }
+        if ops.micOn || audio.micOn { return "请先关闭远控麦克风再使用语音输入" }
+        return nil
+    }
+
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
@@ -497,6 +504,34 @@ struct SessionScreen: View {
             }
 
             if showSwitch && engine.state == .connected { switchPanel }
+
+            // 语音输入浮层（0.8.86）：右下角悬浮麦，不遮挡远程画面；识别结果先进入独立输入框，修改后点「发送」同步到被控端。
+            if engine.state == .connected && !showSwitch {
+                VoiceInputOverlay(
+                    available: !showKbPanel && ops.panel.isEmpty && !paused && !shortcutEditing &&
+                        !wasBackground && scenePhase == .active,
+                    blockedHint: voiceBlockedHint,
+                    onHideKeyboard: { hideKeyboard() },
+                    onToast: { ops.toast($0) },
+                    onSend: { text in
+                        guard engine.state == .connected else { ops.toast("未连接，无法发送语音"); return false }
+                        if ops.viewOnly { ops.toast("仅观看已开启，关闭后可控制电脑"); return false }
+                        if ops.privacy || engine.stats.videoPaused || engine.paused { ops.toast("请先恢复远程画面"); return false }
+                        let generation = engine.connectionGeneration
+                        guard engine.sendTextEdit(previous: "", current: text, generation: generation) else {
+                            ops.toast("发送失败，请确认连接状态后重试")
+                            return false
+                        }
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
+                            guard engine.connectionGeneration == generation, engine.state == .connected,
+                                  !ops.viewOnly, !engine.paused, !ops.privacy else { return }
+                            Keys.enter(engine)
+                        }
+                        ops.toast("已发送到远端")
+                        return true
+                    }
+                )
+            }
 
             // 提示条（画质切换 / 剪贴板同步 / 文件进度）—— 最上层
             if let n = ops.notice {
