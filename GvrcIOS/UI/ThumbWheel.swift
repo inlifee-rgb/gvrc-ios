@@ -297,8 +297,9 @@ final class ThumbWheelView: UIView {
             }
         } else if zone == .ring {
             sample(p)
-        } else if dragged && p != previous {
-            onMove?(CGPoint(x: p.x - previous.x, y: p.y - previous.y))
+        } else if dragged && p != from {
+            // Keep the entire first stroke when a held button becomes a drag.
+            onMove?(CGPoint(x: p.x - from.x, y: p.y - from.y))
         }
         previous = p
     }
