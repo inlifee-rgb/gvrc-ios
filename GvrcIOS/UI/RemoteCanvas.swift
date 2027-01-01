@@ -465,7 +465,7 @@ final class RemoteCanvasUIView: UIView {
         contentView.transform = CGAffineTransform(scaleX: totalScale, y: totalScale)
         CATransaction.commit()
         touchView.viewport = TouchViewport(contentSize: contentSize, center: contentCenter, zoom: zoom, pan: pan)
-        touchView.refreshArrow()
+        touchView.refreshArrow(wasVisible: !arrowLayer.isHidden)
     }
     // MARK: 捏合缩放（0.8.9：逐帧增量式——每帧只用「上一帧→这一帧」的缩放增量与当前中点重算，
     // 不再依赖手势开始时的快照，避免锚点漂移/夹取造成的左右甩动回弹）

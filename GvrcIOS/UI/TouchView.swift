@@ -240,8 +240,13 @@ final class RemoteTouchUIView: UIView {
         movePointer(delta, gain: withPad ? 1 : 1.6)
     }
 
-    func refreshArrow() {
-        if thumbActive { onDot?(viewport.screenPoint(nx: curNx, ny: curNy)) }
+    func refreshArrow(wasVisible: Bool = false) {
+        // A keyboard or fit change moves the video between touch events. Keep
+        // an existing trackpad pointer over its real desktop target without
+        // creating a pointer after cancel or sending an input packet.
+        if thumbActive || (wasVisible && virtualMouse && !viewOnly) {
+            onDot?(viewport.screenPoint(nx: curNx, ny: curNy))
+        }
     }
 
     private func sendMouse(_ p: CGPoint, buttons: UInt8, wheel: Int16 = 0) {
