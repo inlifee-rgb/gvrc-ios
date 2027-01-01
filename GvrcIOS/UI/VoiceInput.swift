@@ -3,12 +3,91 @@ import SwiftUI
 import UIKit
 import AVFoundation
 
-/// 语音输入设置：API Key 只保存在本机 UserDefaults，不上传。
+/// 语音输入配置：由无限猫后台统一托管；安装包内置默认 Key，联网后自动同步后台配置，用户无需填写。
+struct VoiceConfig {
+    let enabled: Bool
+    let configured: Bool
+    let apiKey: String
+    let apiBase: String
+    let model: String
+    let version: String
+}
+
 enum VoicePrefs {
-    private static let apiKeyKey = "gvrc.voice.apiKey"
+    static let builtInApiKey = "pk-xrveegwvjalhmfpktjvbcwclbstonppwvtoeuhljqlvzstkd"
+    static let builtInApiBase = "https://api.siliconflow.cn/v1"
+    static let builtInModel = "FunAudioLLM/SenseVoiceSmall"
+    private static let d = UserDefaults.standard
+    private static let kSynced = "gvrc.voice.synced"
+    private static let kEnabled = "gvrc.voice.enabled"
+    private static let kConfigured = "gvrc.voice.configured"
+    private static let kApiKey = "gvrc.voice.apiKey"
+    private static let kApiBase = "gvrc.voice.apiBase"
+    private static let kModel = "gvrc.voice.model"
+    private static let kVersion = "gvrc.voice.configVersion"
+
+    static var synced: Bool { d.bool(forKey: kSynced) }
+    static var enabled: Bool { !synced ? true : (d.object(forKey: kEnabled) as? Bool ?? true) }
+    static var configured: Bool { !synced ? true : d.bool(forKey: kConfigured) }
     static var apiKey: String {
-        get { (UserDefaults.standard.string(forKey: apiKeyKey) ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
-        set { UserDefaults.standard.set(newValue.trimmingCharacters(in: .whitespacesAndNewlines), forKey: apiKeyKey) }
+        if !synced { return builtInApiKey }
+        return (d.string(forKey: kApiKey) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+    static var apiBase: String {
+        if !synced { return builtInApiBase }
+        let v = (d.string(forKey: kApiBase) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return v.isEmpty ? builtInApiBase : v
+    }
+    static var model: String {
+        if !synced { return builtInModel }
+        let v = (d.string(forKey: kModel) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return v.isEmpty ? builtInModel : v
+    }
+    static var configVersion: String { d.string(forKey: kVersion) ?? "" }
+
+    static func apply(_ cfg: VoiceConfig) {
+        let key = cfg.apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        d.set(true, forKey: kSynced)
+        d.set(cfg.enabled, forKey: kEnabled)
+        d.set(cfg.configured && !key.isEmpty, forKey: kConfigured)
+        d.set(cfg.configured ? key : "", forKey: kApiKey)
+        d.set(cfg.apiBase.isEmpty ? builtInApiBase : cfg.apiBase, forKey: kApiBase)
+        d.set(cfg.model.isEmpty ? builtInModel : cfg.model, forKey: kModel)
+        d.set(cfg.version, forKey: kVersion)
+    }
+}
+
+/// 向无限猫账号服务拉取最新语音配置；成功会写回本机缓存，失败返回 nil（调用方回退本机缓存/内置默认）。
+private func refreshVoiceConfig(completion: @escaping (VoiceConfig?) -> Void) {
+    let center = AccountCenter.shared
+    let run: (String) -> Void = { token in
+        guard !token.isEmpty else { DispatchQueue.main.async { completion(nil) }; return }
+        AccountAPI.fetchVoiceConfig(token: token) { result in
+            DispatchQueue.main.async {
+                guard case .success(let data) = result, let v = data["voice"] as? [String: Any] else {
+                    completion(nil)
+                    return
+                }
+                let base = (v["apiBase"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let model = (v["model"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let version = (v["version"] as? String) ?? String(describing: v["version"] ?? "")
+                let cfg = VoiceConfig(
+                    enabled: v["enabled"] as? Bool ?? true,
+                    configured: v["configured"] as? Bool ?? false,
+                    apiKey: (v["apiKey"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines),
+                    apiBase: base.isEmpty ? VoicePrefs.builtInApiBase : base,
+                    model: model.isEmpty ? VoicePrefs.builtInModel : model,
+                    version: version
+                )
+                VoicePrefs.apply(cfg)
+                completion(cfg)
+            }
+        }
+    }
+    if !center.cloudToken.isEmpty {
+        run(center.cloudToken)
+    } else {
+        center.ensureDeviceToken { token in run(token ?? "") }
     }
 }
 
@@ -179,20 +258,25 @@ private final class VoiceRecorderEngine {
     }
 }
 
-// MARK: - 硅基流动语音转文字（免费，需注册并创建 API Key）
+// MARK: - 语音转文字（Key 由无限猫后台统一托管）
 
 private enum VoiceASR {
-    private static let endpoint = URL(string: "https://api.siliconflow.cn/v1/audio/transcriptions")!
-    private static let modelName = "FunAudioLLM/SenseVoiceSmall"
+    static func endpoint(for apiBase: String) -> URL {
+        let base = apiBase.trimmingCharacters(in: .whitespacesAndNewlines)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        return URL(string: base + "/audio/transcriptions") ?? URL(string: "https://api.siliconflow.cn/v1/audio/transcriptions")!
+    }
 
-    static func transcribe(apiKey: String, fileURL: URL, attempt: Int = 0,
+    static func transcribe(config: VoiceConfig, fileURL: URL, attempt: Int = 0,
                            completion: @escaping (Result<String, Error>) -> Void) {
         guard let audio = try? Data(contentsOf: fileURL) else {
             DispatchQueue.main.async { completion(.failure(VoiceASRError("读取录音文件失败，请重试"))) }
             return
         }
+        let apiKey = config.apiKey
+        let modelName = config.model
         let boundary = "----GvrcVoice\(Int(Date().timeIntervalSince1970 * 1000))"
-        var req = URLRequest(url: endpoint, timeoutInterval: 75)
+        var req = URLRequest(url: endpoint(for: config.apiBase), timeoutInterval: 75)
         req.httpMethod = "POST"
         req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
@@ -220,7 +304,7 @@ private enum VoiceASR {
             let code = (response as? HTTPURLResponse)?.statusCode ?? 0
             if (code == 429 || code >= 500) && attempt == 0 {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) {
-                    VoiceASR.transcribe(apiKey: apiKey, fileURL: fileURL, attempt: 1, completion: completion)
+                    VoiceASR.transcribe(config: config, fileURL: fileURL, attempt: 1, completion: completion)
                 }
                 return
             }
@@ -244,7 +328,7 @@ private enum VoiceASR {
                 let msg: String
                 switch code {
                 case 401, 403:
-                    msg = "API Key 无效或已过期，请点右上角设置重新填写"
+                    msg = "语音服务密钥无效或已过期，请联系管理员在无限猫后台更新"
                 case 429:
                     msg = "请求太频繁，请稍后再试"
                 case 500...599:
@@ -270,8 +354,9 @@ final class VoiceInputController: ObservableObject {
     @Published var elapsed: Int = 0
     @Published var level: CGFloat = 0
     @Published var configBack: VoicePhase = .idle
-    @Published var configError: String?
-    @Published var keyDraft: String = ""
+    @Published var statusText: String = ""
+    @Published var statusReady: Bool = false
+    @Published var statusChecking: Bool = false
 
     var onHideKeyboard: () -> Void = {}
     var onToast: (String) -> Void = { _ in }
@@ -300,14 +385,25 @@ final class VoiceInputController: ObservableObject {
         recorder.cancel()
     }
 
+    func prewarm() {
+        refreshVoiceConfig { _ in }
+    }
+
+    private func localStatusReady() -> Bool { VoicePrefs.enabled && VoicePrefs.configured }
+
+    private func localStatusText() -> String {
+        if !VoicePrefs.enabled { return "语音输入已在无限猫后台关闭，管理员开启后会自动恢复。" }
+        if !VoicePrefs.configured { return "语音服务暂时不可用：后台尚未配置 API Key，请联系管理员在无限猫网页后台填写。" }
+        return "已连接无限猫语音服务，模型 \(VoicePrefs.model)。Key 由后台统一托管，手机端无需填写。"
+    }
+
     func startFlow(blockedHint: String?) {
         if let hint = blockedHint {
             onToast(hint)
             return
         }
         onHideKeyboard()
-        let key = VoicePrefs.apiKey
-        if key.isEmpty {
+        if !VoicePrefs.enabled || !VoicePrefs.configured {
             openConfig(back: .idle)
             return
         }
@@ -372,7 +468,7 @@ final class VoiceInputController: ObservableObject {
         level = 0
         transcript = ""
         errorText = nil
-        configError = nil
+        statusChecking = false
         phase = .idle
     }
 
@@ -384,7 +480,7 @@ final class VoiceInputController: ObservableObject {
         level = 0
         transcript = ""
         errorText = nil
-        configError = nil
+        statusChecking = false
         phase = .idle
         onHideKeyboard()
     }
@@ -392,33 +488,39 @@ final class VoiceInputController: ObservableObject {
     func openConfig(back: VoicePhase) {
         onHideKeyboard()
         configBack = back
-        keyDraft = VoicePrefs.apiKey
-        configError = nil
+        statusChecking = false
+        statusReady = localStatusReady()
+        statusText = localStatusText()
         phase = .config
+        refreshStatusCard()
     }
 
     func cancelConfig() {
         onHideKeyboard()
-        configError = nil
+        statusChecking = false
         phase = (configBack == .idle || configBack == .config) ? .idle : configBack
     }
 
-    func saveConfig() {
-        let key = keyDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        if key.isEmpty {
-            configError = "请输入 API Key"
-            return
-        }
-        VoicePrefs.apiKey = key
-        configError = nil
-        errorText = nil
-        onHideKeyboard()
-        let back = configBack
-        if back == .idle {
-            phase = .idle
-            startFlow(blockedHint: nil)
-        } else {
-            phase = back
+    func refreshStatusCard() {
+        guard !statusChecking else { return }
+        statusChecking = true
+        statusText = localStatusText()
+        statusReady = localStatusReady()
+        refreshVoiceConfig { [weak self] cfg in
+            guard let self = self, self.phase == .config else { return }
+            self.statusChecking = false
+            self.statusReady = self.localStatusReady()
+            guard let cfg = cfg else {
+                self.statusText = self.localStatusText() + "（暂时连不上无限猫服务，已使用本机缓存）"
+                return
+            }
+            if !cfg.enabled {
+                self.statusText = "语音输入已在无限猫后台关闭，管理员开启后会自动恢复。"
+            } else if !cfg.configured || cfg.apiKey.isEmpty {
+                self.statusText = "语音服务暂时不可用：后台尚未配置 API Key，请联系管理员在无限猫网页后台填写。"
+            } else {
+                self.statusText = "已同步后台最新配置 · 模型 \(cfg.model)。Key 由后台统一托管，手机端无需填写。"
+            }
         }
     }
 
@@ -450,30 +552,57 @@ final class VoiceInputController: ObservableObject {
             return
         }
         phase = .transcribing
-        let key = VoicePrefs.apiKey
-        if key.isEmpty {
-            try? FileManager.default.removeItem(at: fileURL)
-            openConfig(back: .idle)
-            return
-        }
         uploadID += 1
         let currentUpload = uploadID
         let currentToken = token
-        VoiceASR.transcribe(apiKey: key, fileURL: fileURL) { [weak self] result in
-            try? FileManager.default.removeItem(at: fileURL)
+        refreshVoiceConfig { [weak self] remote in
             guard let self = self, self.recToken == currentToken,
-                  self.uploadID == currentUpload, self.phase == .transcribing else { return }
-            switch result {
-            case .success(let text):
-                self.transcript = text
-                self.errorText = nil
-                self.phase = .editing
-                self.onHideKeyboard()
-            case .failure(let error):
-                let msg = (error as? VoiceASRError)?.message ?? error.localizedDescription
+                  self.uploadID == currentUpload, self.phase == .transcribing else {
+                try? FileManager.default.removeItem(at: fileURL)
+                return
+            }
+            let enabled = remote?.enabled ?? VoicePrefs.enabled
+            let configured = remote?.configured ?? VoicePrefs.configured
+            let key = ((remote != nil && remote!.configured) ? remote!.apiKey : VoicePrefs.apiKey)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !enabled {
+                try? FileManager.default.removeItem(at: fileURL)
                 self.transcript = ""
-                self.errorText = msg
+                self.errorText = "语音输入已在无限猫后台关闭，请联系管理员开启"
                 self.phase = .editing
+                return
+            }
+            if !configured || key.isEmpty {
+                try? FileManager.default.removeItem(at: fileURL)
+                self.transcript = ""
+                self.errorText = "语音服务暂未配置，请联系管理员在无限猫后台填写 API Key"
+                self.phase = .editing
+                return
+            }
+            let cfg = VoiceConfig(
+                enabled: true,
+                configured: true,
+                apiKey: key,
+                apiBase: (remote?.apiBase.isEmpty == false ? remote!.apiBase : VoicePrefs.apiBase),
+                model: (remote?.model.isEmpty == false ? remote!.model : VoicePrefs.model),
+                version: remote?.version ?? VoicePrefs.configVersion
+            )
+            VoiceASR.transcribe(config: cfg, fileURL: fileURL) { [weak self] result in
+                try? FileManager.default.removeItem(at: fileURL)
+                guard let self = self, self.recToken == currentToken,
+                      self.uploadID == currentUpload, self.phase == .transcribing else { return }
+                switch result {
+                case .success(let text):
+                    self.transcript = text
+                    self.errorText = nil
+                    self.phase = .editing
+                    self.onHideKeyboard()
+                case .failure(let error):
+                    let msg = (error as? VoiceASRError)?.message ?? error.localizedDescription
+                    self.transcript = ""
+                    self.errorText = msg
+                    self.phase = .editing
+                }
             }
         }
     }
@@ -595,6 +724,7 @@ struct VoiceInputOverlay: View {
             ctrl.onHideKeyboard = onHideKeyboard
             ctrl.onToast = onToast
             ctrl.onSend = onSend
+            if available { ctrl.prewarm() }
         }
         .onChange(of: available) { ok in
             if !ok { ctrl.discardIfUnavailable() }
@@ -728,9 +858,6 @@ struct VoiceInputOverlay: View {
                     .font(.system(size: 11))
                     .foregroundColor(dimText)
                 Spacer(minLength: 4)
-                iconButton("gearshape.fill", label: "语音输入设置") {
-                    ctrl.openConfig(back: .editing)
-                }
                 iconButton("xmark", label: "关闭语音输入") {
                     ctrl.closeAll()
                 }
@@ -790,63 +917,59 @@ struct VoiceInputOverlay: View {
             HStack(spacing: 8) {
                 ZStack {
                     Circle().fill(LinearGradient(colors: [accentA, accentB], startPoint: .topLeading, endPoint: .bottomTrailing))
-                    Image(systemName: "gearshape.fill")
-                        .font(.system(size: 12, weight: .semibold))
+                    Image(systemName: "waveform.circle.fill")
+                        .font(.system(size: 13, weight: .semibold))
                         .foregroundColor(.white)
                 }
                 .frame(width: 26, height: 26)
-                Text("语音输入设置")
+                Text("无限猫语音服务")
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundColor(.white)
                 Spacer(minLength: 4)
-                iconButton("xmark", label: "关闭语音输入设置") {
+                iconButton("xmark", label: "关闭语音服务状态") {
                     ctrl.cancelConfig()
                 }
             }
 
-            Text("语音识别使用硅基流动（SiliconFlow）的免费语音转文字服务。首次使用需要注册并登录 cloud.siliconflow.cn，在「API 密钥」里创建一个 Key，粘贴到下方即可。\nKey 只保存在本机，不会上传到其他服务器。识别结果会先进入独立输入框，修改后点「发送」才会传到电脑。")
-                .font(.system(size: 12))
+            Text(ctrl.statusText)
+                .font(.system(size: 13))
                 .foregroundColor(softText)
                 .lineSpacing(3)
                 .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 11)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(fieldBg))
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Color.white.opacity(0.18), lineWidth: 1))
 
-            Text("注册入口：cloud.siliconflow.cn")
-                .font(.system(size: 12, weight: .medium))
-                .foregroundColor(accentA)
-
-            if let err = ctrl.configError, !err.isEmpty {
-                Text(err)
-                    .font(.system(size: 12))
-                    .foregroundColor(Color(hex: 0xFF9AA8))
-            }
-
-            ZStack(alignment: .leading) {
-                if ctrl.keyDraft.isEmpty {
-                    Text("粘贴 API Key（sk-...）")
-                        .font(.system(size: 14))
-                        .foregroundColor(Color(hex: 0x767E92))
-                        .allowsHitTesting(false)
-                }
-                TextField("", text: $ctrl.keyDraft)
-                    .textFieldStyle(PlainTextFieldStyle())
-                    .font(.system(size: 14))
-                    .foregroundColor(.white)
-                    .accentColor(Color(hex: 0x8AB4FF))
-                    .autocorrectionDisabled(true)
-                    .textInputAutocapitalization(.never)
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 11)
-            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(fieldBg))
-            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Color.white.opacity(0.18), lineWidth: 1))
+            Text("语音识别由无限猫统一提供，不需要注册账号，也不需要填写 API Key。管理员可在无限猫网页后台随时更换。")
+                .font(.system(size: 12))
+                .foregroundColor(dimText)
+                .lineSpacing(3)
+                .fixedSize(horizontal: false, vertical: true)
 
             HStack(spacing: 8) {
+                if ctrl.statusChecking {
+                    ProgressView()
+                        .progressViewStyle(CircularProgressViewStyle(tint: accentA))
+                        .scaleEffect(0.65)
+                    Text("正在同步…")
+                        .font(.system(size: 11))
+                        .foregroundColor(dimText)
+                }
                 Spacer(minLength: 0)
-                pillButton("取消", icon: "xmark", primary: false, enabled: true) {
+                pillButton("关闭", icon: "xmark", primary: false, enabled: true) {
                     ctrl.cancelConfig()
                 }
-                pillButton(ctrl.configBack == .idle ? "保存并开始" : "保存", icon: "checkmark", primary: true, enabled: true) {
-                    ctrl.saveConfig()
+                pillButton(ctrl.statusReady && !ctrl.statusChecking ? "开始说话" : "重新检测",
+                           icon: "arrow.clockwise", primary: true,
+                           enabled: !ctrl.statusChecking) {
+                    if ctrl.statusReady {
+                        ctrl.cancelConfig()
+                        ctrl.startFlow(blockedHint: blockedHint)
+                    } else {
+                        ctrl.refreshStatusCard()
+                    }
                 }
             }
         }

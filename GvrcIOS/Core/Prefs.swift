@@ -662,6 +662,11 @@ enum AccountAPI {
         }
     }
 
+    /// 0.8.89：拉取无限猫后台托管的语音输入配置（Key 由后台统一管理）。
+    static func fetchVoiceConfig(token: String, completion: @escaping (Result<[String: Any], AccountError>) -> Void) {
+        request("/client-config", method: "GET", token: token, body: nil, completion: completion)
+    }
+
     static func previewEndpoint(_ path: String, origin: String) -> URL? {
         guard !path.isEmpty, !path.hasPrefix("//"), !path.contains("\\"),
               let base = URL(string: origin), base.scheme == "https",
