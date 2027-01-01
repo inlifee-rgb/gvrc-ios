@@ -525,7 +525,16 @@ private struct VoiceTextView: UIViewRepresentable {
 
 // MARK: - 远程会话语音输入浮层
 
+enum VoiceDock {
+    static let width: CGFloat = 64
+    static let side: CGFloat = 48
+    static let trailing = (width - side) / 2
+    static let bottom = (62 - side) / 2
+}
+
 struct VoiceInputOverlay: View {
+    let docked: Bool
+    let onActivate: () -> Void
     let available: Bool
     let blockedHint: String?
     let onHideKeyboard: () -> Void
@@ -546,22 +555,23 @@ struct VoiceInputOverlay: View {
         ZStack(alignment: .bottom) {
             if available {
                 switch ctrl.phase {
-                case .idle:
-                    HStack(spacing: 0) {
-                        Spacer(minLength: 0)
-                        micButton(recording: false)
-                            .padding(.trailing, 16)
-                    }
-                    .padding(.bottom, 76)
-                case .recording:
+                case .idle, .recording:
                     HStack(alignment: .bottom, spacing: 8) {
                         Spacer(minLength: 0)
-                        recordingPill
-                            .padding(.bottom, 9)
-                        micButton(recording: true)
-                            .padding(.trailing, 16)
+                        if ctrl.phase == .recording && !docked {
+                            recordingPill.padding(.bottom, 9)
+                        }
+                        micButton(recording: ctrl.phase == .recording)
+                            .padding(.trailing, docked ? VoiceDock.trailing : 16)
                     }
-                    .padding(.bottom, 76)
+                    .padding(.bottom, docked ? VoiceDock.bottom : 76)
+                    if ctrl.phase == .recording && docked {
+                        recordingPill
+                            .frame(maxWidth: .infinity, alignment: .trailing)
+                            .padding(.trailing, 12)
+                            .padding(.bottom, 72)
+                            .allowsHitTesting(false)
+                    }
                 case .transcribing:
                     transcribingCard
                         .frame(maxWidth: 520)
@@ -617,6 +627,7 @@ struct VoiceInputOverlay: View {
 
     private func micButton(recording: Bool) -> some View {
         Button(action: {
+            onActivate()
             if recording {
                 ctrl.finishRecording()
             } else {
@@ -633,11 +644,13 @@ struct VoiceInputOverlay: View {
                 Circle()
                     .stroke(Color.white.opacity(0.38), lineWidth: 1)
                 Image(systemName: recording ? "stop.fill" : "mic.fill")
-                    .font(.system(size: recording ? 20 : 23, weight: .semibold))
+                    .font(.system(size: docked ? 20 : (recording ? 20 : 23), weight: .semibold))
                     .foregroundColor(.white)
             }
-            .frame(width: 54, height: 54)
-            .shadow(color: (recording ? Color(hex: 0xFF4D67) : accentB).opacity(0.55), radius: 12, x: 0, y: 5)
+            .frame(width: docked ? VoiceDock.side : 54, height: docked ? VoiceDock.side : 54)
+            .contentShape(Circle())
+            .shadow(color: (recording ? Color(hex: 0xFF4D67) : accentB).opacity(docked ? 0.2 : 0.55),
+                    radius: docked ? 3 : 12, x: 0, y: docked ? 1 : 5)
             .scaleEffect(recording ? (pulse ? 1.05 : 0.97) : 1.0)
         }
         .buttonStyle(PlainButtonStyle())

@@ -159,6 +159,9 @@ struct SessionScreen: View {
         (!headerVisible && engine.state == .connected) || (showKbPanel && (zoomCtl.crowded || zoomCtl.canRestore))
     }
 
+    // Keep the four controls stationary when opening the pad or moving the cursor.
+    private var dockVoice: Bool { ops.showWheel || ops.virtualMouse }
+
     private var canUseWheel: Bool {
         engine.state == .connected && !ops.viewOnly && !paused && !showSwitch && !showKbPanel &&
             !shortcutEditing && ops.panel.isEmpty && !wasBackground && scenePhase == .active
@@ -460,6 +463,7 @@ struct SessionScreen: View {
                             }
                         }
                     }
+                    .padding(.trailing, dockVoice ? VoiceDock.width : 0)
                     .frame(height: 62)
                     .background(Color(hex: 0x000000, alpha: 0.72))
                 }
@@ -505,9 +509,11 @@ struct SessionScreen: View {
 
             if showSwitch && engine.state == .connected { switchPanel }
 
-            // 语音输入浮层（0.8.86）：右下角悬浮麦，不遮挡远程画面；识别结果先进入独立输入框，修改后点「发送」同步到被控端。
+            // 启用鼠标时把语音入口放进底栏，避免挡住右下角的指针和圆盘。
             if engine.state == .connected && !showSwitch {
                 VoiceInputOverlay(
+                    docked: dockVoice,
+                    onActivate: dismissMouse,
                     available: !showKbPanel && ops.panel.isEmpty && !paused && !shortcutEditing &&
                         !wasBackground && scenePhase == .active,
                     blockedHint: voiceBlockedHint,
